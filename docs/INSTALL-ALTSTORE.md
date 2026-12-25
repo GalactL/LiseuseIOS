@@ -27,7 +27,7 @@ Avec un compte Apple gratuit, Apple impose deux limites :
 - **3 applications actives** maximum en même temps sur ton appareil (en comptant AltStore lui-même).
 - **10 App IDs** maximum enregistrés sur une période de **7 jours**.
 
-Pour respecter ces limites, **Liseuse** est construite comme une **cible unique sans extension iOS** (pas de *Share Extension* ni de *Widget*). Elle ne consomme donc qu'**1 seul App ID** : avec AltStore installé, il te reste **2 emplacements disponibles** pour d'autres applications.
+Pour respecter ces limites, **Liseuse** est construite comme une **cible unique sans extension iOS** (pas de *Share Extension* ni de *Widget*). Elle ne consomme donc qu'**1 seul App ID** : avec AltStore (1) et Liseuse (1) installés, il te reste **1 emplacement disponible** pour une autre application.
 
 *(Tu peux tout de même importer des PDF depuis d'autres apps grâce à l'option iOS « Ouvrir dans Liseuse », gérée directement par l'application principale.)*
 
