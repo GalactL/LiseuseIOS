@@ -115,6 +115,7 @@ jobs:
             -scheme Liseuse \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath build/ReleaseDerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -192,6 +193,10 @@ jobs:
           arbitrary_loads = ats.get("NSAllowsArbitraryLoads")
           assert arbitrary_loads is False, (
               f"Expected NSAppTransportSecurity.NSAllowsArbitraryLoads is False, got {arbitrary_loads!r}"
+          )
+          extra_ats_keys = set(ats.keys()) - {"NSAllowsArbitraryLoads"}
+          assert not extra_ats_keys, (
+              f"Unexpected ATS exception keys in Info.plist: {sorted(extra_ats_keys)}"
           )
 
           plugins_dir = app_dir / "PlugIns"
