@@ -1,5 +1,6 @@
 {
   "name": "Liseuse",
+  "identifier": "com.galactl.liseuse.source",
   "subtitle": "Liseuse PDF minimaliste et 100 % locale pour iOS.",
   "description": "Source AltStore Classic officielle pour installer et mettre à jour Liseuse sur iPhone et iPad (iOS 18.0+).",
   "iconURL": "https://raw.githubusercontent.com/GalactL/LiseuseIOS/altstore/icon.png",
@@ -21,6 +22,15 @@
       "category": "lifestyle",
       "screenshots": [],
       "versions": [
+        {
+          "version": "0.1.0",
+          "buildVersion": "3",
+          "date": "2026-12-25T22:58:19Z",
+          "localizedDescription": "Version 0.1.0 (build 3) — chore(altstore): add source identifier for AltStore Classic 2.3+ and clarify PAL note",
+          "downloadURL": "https://github.com/GalactL/LiseuseIOS/releases/download/v0.1.0-b3/Liseuse.ipa",
+          "size": 38821,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "0.1.0",
           "buildVersion": "2",
