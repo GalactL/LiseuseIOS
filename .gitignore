@@ -1,0 +1,17 @@
+# Xcode generated project & workspace
+*.xcodeproj/
+*.xcworkspace/
+
+# Build & DerivedData artifacts
+DerivedData/
+build/
+.build/
+*.ipa
+
+# Xcode user state
+*.xcuserstate
+xcuserdata/
+
+# macOS & editor noise
+.DS_Store
+*.swp
