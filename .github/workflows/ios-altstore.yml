@@ -1,0 +1,215 @@
+name: Build iOS AltStore (.ipa)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-altstore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test Simulator & Build Unsigned AltStore IPA
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+          if [ ! -d "Liseuse.xcodeproj" ] || [ ! -f "Liseuse.xcodeproj/project.pbxproj" ]; then
+            echo "::error::Liseuse.xcodeproj was not generated cleanly by XcodeGen."
+            exit 1
+          fi
+
+      - name: Select available iOS Simulator
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          result = subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          data = json.loads(result.stdout)
+          devices_by_runtime = data.get("devices", {})
+
+          ios_runtime_re = re.compile(r"SimRuntime\.iOS-(\d+(?:-\d+)*)$")
+          candidates = []
+
+          for runtime_id, devices in devices_by_runtime.items():
+              match = ios_runtime_re.search(runtime_id)
+              if not match:
+                  continue
+              version_tuple = tuple(int(part) for part in match.group(1).split("-"))
+              for device in devices:
+                  name = device.get("name", "")
+                  udid = device.get("udid", "")
+                  is_available = device.get("isAvailable", True)
+                  if not is_available or not udid or "iPhone" not in name:
+                      continue
+                  is_booted = device.get("state") == "Booted"
+                  candidates.append((version_tuple, is_booted, name, udid, runtime_id))
+
+          if not candidates:
+              available_runtimes = sorted(devices_by_runtime.keys())
+              print(
+                  "ERROR: No available iPhone iOS Simulator found. "
+                  f"Available runtimes: {available_runtimes}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          version_tuple, _, name, udid, runtime_id = candidates[0]
+          version_str = ".".join(str(part) for part in version_tuple)
+          print(f"Selected iOS Simulator: {name} (iOS {version_str}, UDID={udid}, runtime={runtime_id})")
+
+          github_env = os.environ.get("GITHUB_ENV")
+          if not github_env:
+              print("ERROR: GITHUB_ENV is not set.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(github_env, "a", encoding="utf-8") as env_file:
+              env_file.write(f"SIMULATOR_UDID={udid}\n")
+          PY
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Liseuse.xcodeproj \
+            -scheme Liseuse \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release app for iOS
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Liseuse.xcodeproj \
+            -scheme Liseuse \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ReleaseDerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned Liseuse.ipa for AltStore Classic
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ReleaseDerivedData/Build/Products/Release-iphoneos/Liseuse.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "::error::Expected Release app bundle not found at ${APP_PATH}"
+            exit 1
+          fi
+          rm -rf build/ipa dist
+          mkdir -p build/ipa/Payload dist
+          cp -R "${APP_PATH}" build/ipa/Payload/Liseuse.app
+          (cd build/ipa && zip -r -y ../../dist/Liseuse.ipa Payload)
+          if [ ! -f "dist/Liseuse.ipa" ]; then
+            echo "::error::Failed to create dist/Liseuse.ipa"
+            exit 1
+          fi
+
+      - name: Verify AltStore Classic .ipa compliance
+        run: |
+          set -euo pipefail
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          unzip -q dist/Liseuse.ipa -d "${VERIFY_DIR}"
+
+          VERIFY_DIR="${VERIFY_DIR}" python3 - <<'PY'
+          import os
+          import plistlib
+          from pathlib import Path
+
+          verify_dir = Path(os.environ["VERIFY_DIR"])
+          app_dir = verify_dir / "Payload" / "Liseuse.app"
+          info_plist_path = app_dir / "Info.plist"
+
+          assert app_dir.is_dir(), f"Missing app bundle in IPA: {app_dir}"
+          assert info_plist_path.is_file(), f"Missing Info.plist: {info_plist_path}"
+
+          with info_plist_path.open("rb") as f:
+              plist = plistlib.load(f)
+
+          region = plist.get("CFBundleDevelopmentRegion")
+          assert region == "fr", (
+              f"Expected CFBundleDevelopmentRegion == 'fr', got {region!r}"
+          )
+
+          doc_types = plist.get("CFBundleDocumentTypes", [])
+          assert isinstance(doc_types, list), (
+              f"Expected CFBundleDocumentTypes to be a list, got {type(doc_types).__name__}"
+          )
+          content_types = [
+              content_type
+              for doc_type in doc_types
+              if isinstance(doc_type, dict)
+              for content_type in doc_type.get("LSItemContentTypes", [])
+          ]
+          assert "com.adobe.pdf" in content_types, (
+              "Expected 'com.adobe.pdf' in CFBundleDocumentTypes[*].LSItemContentTypes, "
+              f"got {content_types!r}"
+          )
+
+          in_place = plist.get("LSSupportsOpeningDocumentsInPlace")
+          assert in_place is True, (
+              f"Expected LSSupportsOpeningDocumentsInPlace is True, got {in_place!r}"
+          )
+
+          ats = plist.get("NSAppTransportSecurity")
+          assert isinstance(ats, dict), (
+              f"Expected NSAppTransportSecurity dict, got {ats!r}"
+          )
+          arbitrary_loads = ats.get("NSAllowsArbitraryLoads")
+          assert arbitrary_loads is False, (
+              f"Expected NSAppTransportSecurity.NSAllowsArbitraryLoads is False, got {arbitrary_loads!r}"
+          )
+
+          plugins_dir = app_dir / "PlugIns"
+          assert not plugins_dir.exists(), (
+              f"AltStore Classic compliance failure: PlugIns directory must not exist ({plugins_dir})"
+          )
+          appex_dirs = [p for p in app_dir.rglob("*.appex") if p.is_dir()]
+          assert not appex_dirs, (
+              f"AltStore Classic compliance failure: found .appex bundles: {appex_dirs}"
+          )
+
+          print("AltStore Classic .ipa compliance verification passed.")
+          PY
+
+      - name: Upload Liseuse.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Liseuse-ipa
+          path: dist/Liseuse.ipa
+          retention-days: 30
+          if-no-files-found: error
