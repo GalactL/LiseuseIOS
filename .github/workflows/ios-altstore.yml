@@ -26,6 +26,69 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure Xcode 16+ is selected
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob
+          import plistlib
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def parse_xcode_version(text: str):
+              match = re.search(r"Xcode\s+(\d+(?:\.\d+)*)", text)
+              if not match:
+                  return ()
+              return tuple(int(part) for part in match.group(1).split("."))
+
+          current = subprocess.run(
+              ["xcodebuild", "-version"],
+              capture_output=True,
+              text=True,
+          )
+          current_ver = parse_xcode_version(current.stdout) if current.returncode == 0 else ()
+
+          if not current_ver or current_ver[0] < 16:
+              candidates = []
+              discovered = []
+              for app_str in sorted(glob.glob("/Applications/Xcode*.app")):
+                  app_path = Path(app_str)
+                  plist_path = app_path / "Contents" / "Info.plist"
+                  ver = ()
+                  if plist_path.is_file():
+                      try:
+                          with plist_path.open("rb") as f:
+                              info = plistlib.load(f)
+                          short_ver = str(info.get("CFBundleShortVersionString", "")).strip()
+                          if short_ver:
+                              ver = tuple(int(part) for part in re.findall(r"\d+", short_ver))
+                      except Exception:
+                          ver = ()
+                  discovered.append((app_str, ver))
+                  if ver and ver[0] >= 16:
+                      candidates.append((ver, app_str))
+
+              if not candidates:
+                  print(
+                      "ERROR: No Xcode 16+ installation found on runner. "
+                      f"Current: {current.stdout.strip()!r}. "
+                      f"Available /Applications/Xcode*.app: {discovered}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+              candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+              selected_ver, selected_app = candidates[0]
+              dev_dir = f"{selected_app}/Contents/Developer"
+              version_str = ".".join(str(part) for part in selected_ver)
+              print(f"Switching Xcode to {selected_app} (version {version_str})")
+              subprocess.run(["sudo", "xcode-select", "-s", dev_dir], check=True)
+
+          subprocess.run(["xcodebuild", "-version"], check=True)
+          PY
+
       - name: Install XcodeGen and generate Xcode project
         run: |
           set -euo pipefail
@@ -65,6 +128,10 @@ jobs:
               if not match:
                   continue
               version_tuple = tuple(int(part) for part in match.group(1).split("-"))
+              if len(version_tuple) == 1:
+                  version_tuple = (version_tuple[0], 0)
+              if version_tuple < (18, 0):
+                  continue
               for device in devices:
                   name = device.get("name", "")
                   udid = device.get("udid", "")
@@ -77,7 +144,7 @@ jobs:
           if not candidates:
               available_runtimes = sorted(devices_by_runtime.keys())
               print(
-                  "ERROR: No available iPhone iOS Simulator found. "
+                  "ERROR: No available iPhone iOS 18.0+ Simulator found. "
                   f"Available runtimes: {available_runtimes}",
                   file=sys.stderr,
               )
@@ -164,6 +231,21 @@ jobs:
           region = plist.get("CFBundleDevelopmentRegion")
           assert region == "fr", (
               f"Expected CFBundleDevelopmentRegion == 'fr', got {region!r}"
+          )
+
+          min_os_version = plist.get("MinimumOSVersion")
+          assert isinstance(min_os_version, str) and min_os_version.strip(), (
+              f"Expected non-empty MinimumOSVersion string in Info.plist, got {min_os_version!r}"
+          )
+          min_os_parts = min_os_version.strip().split(".")
+          assert all(part.isdigit() for part in min_os_parts), (
+              f"Expected numeric dot-separated MinimumOSVersion, got {min_os_version!r}"
+          )
+          min_os_tuple = tuple(int(part) for part in min_os_parts)
+          if len(min_os_tuple) == 1:
+              min_os_tuple = (min_os_tuple[0], 0)
+          assert min_os_tuple >= (18, 0), (
+              f"Expected MinimumOSVersion >= 18.0, got {min_os_version!r}"
           )
 
           doc_types = plist.get("CFBundleDocumentTypes", [])

@@ -2,7 +2,7 @@ name: Liseuse
 options:
   bundleIdPrefix: com.galactl
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "18.0"
   developmentLanguage: fr
 settings:
   base:
@@ -14,7 +14,7 @@ targets:
   Liseuse:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "18.0"
     sources:
       - path: Liseuse
         excludes:
@@ -32,7 +32,7 @@ targets:
   LiseuseTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "18.0"
     sources:
       - LiseuseTests
     dependencies:

@@ -1,59 +1,20 @@
 import SwiftUI
 
 struct RootShellView: View {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedSection: AppSection = .bibliotheque
 
-    private var splitSelectionBinding: Binding<AppSection?> {
-        Binding(
-            get: { selectedSection },
-            set: { newValue in
-                if let newValue {
-                    selectedSection = newValue
-                }
-            }
-        )
-    }
-
     var body: some View {
-        Group {
-            if horizontalSizeClass == .regular {
-                regularLayout
-            } else {
-                compactLayout
-            }
-        }
-        .tint(EditorialPalette.encre)
-    }
-
-    private var compactLayout: some View {
         TabView(selection: $selectedSection) {
             ForEach(AppSection.allCases) { section in
-                NavigationStack {
-                    SectionShellView(section: section)
+                Tab(section.title, systemImage: section.systemImage, value: section) {
+                    NavigationStack {
+                        SectionShellView(section: section)
+                    }
                 }
-                .tabItem {
-                    Label(section.title, systemImage: section.systemImage)
-                }
-                .tag(section)
             }
         }
-    }
-
-    private var regularLayout: some View {
-        NavigationSplitView {
-            List(AppSection.allCases, selection: splitSelectionBinding) { section in
-                Label(section.title, systemImage: section.systemImage)
-                    .foregroundColor(EditorialPalette.encre)
-                    .tag(section)
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(EditorialPalette.papier)
-            .navigationTitle("Liseuse")
-        } detail: {
-            SectionShellView(section: selectedSection)
-        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tint(EditorialPalette.encre)
     }
 }
 

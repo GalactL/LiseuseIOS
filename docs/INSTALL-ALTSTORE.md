@@ -8,7 +8,7 @@ Ce guide t'explique pas à pas comment télécharger **Liseuse** depuis GitHub A
 
 Avant de commencer, vérifie que tu disposes des éléments suivants :
 
-- **iPhone ou iPad** sous **iOS 16.0 ou plus récent**.
+- **iPhone ou iPad** sous **iOS 18.0 ou plus récent**.
 - **PC Windows (10 ou 11)** avec :
   - **iTunes** et **iCloud** téléchargés directement depuis le site officiel d'Apple (ne pas utiliser les versions du Microsoft Store, car AltServer Windows en a besoin pour fonctionner).
   - **AltServer** installé et lancé sur le PC.
@@ -67,7 +67,7 @@ Vérifie qu'**AltServer** est bien lancé sur ton PC Windows (icône en forme de
 5. Choisis le fichier **`Liseuse.ipa`**.
 6. Saisis ton identifiant Apple (compte gratuit) et ton mot de passe si demandé pour lancer la signature locale.
 
-### Première installation uniquement (iOS 16+)
+### Première installation uniquement (iOS 18+)
 
 Si c'est la première fois que tu installes une application via AltStore sur cet appareil :
 - **Activer le Mode développeur** : ouvre **`Réglages > Confidentialité et sécurité > Mode développeur`**, active-le et redémarre l'iPhone/iPad lorsque c'est proposé.
@@ -102,6 +102,6 @@ Pour garder Liseuse active :
   - Dans **AltStore > My Apps**, désactive temporairement une autre application pour libérer un emplacement, puis réessaie d'installer Liseuse.
   - Si tu as dépassé les **10 App IDs sur 7 jours**, attends que les plus anciens expirent (tu peux voir leur date d'expiration dans **AltStore > My Apps > View App IDs**).
 
-- **Mode développeur absent ou non activé (iOS 16+)**
+- **Mode développeur absent ou non activé (iOS 18+)**
   - L'option apparaît dans **`Réglages > Confidentialité et sécurité > Mode développeur`** uniquement après une première tentative d'installation d'une app via AltStore/AltServer.
   - Pense à bien redémarrer l'iPhone/iPad et à confirmer l'activation à l'écran d'accueil après le redémarrage.

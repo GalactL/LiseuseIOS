@@ -62,6 +62,24 @@ final class LiseuseScaffoldTests: XCTestCase {
         XCTAssertEqual(info["CFBundleDevelopmentRegion"] as? String, "fr")
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
 
+        let minimumOSVersion = try XCTUnwrap(
+            info["MinimumOSVersion"] as? String,
+            "MinimumOSVersion must be present in Info.plist"
+        )
+        let majorVersionComponent = try XCTUnwrap(
+            minimumOSVersion.split(separator: ".").first,
+            "MinimumOSVersion '\(minimumOSVersion)' must contain a major version component"
+        )
+        let majorVersion = try XCTUnwrap(
+            Int(majorVersionComponent),
+            "MinimumOSVersion major version '\(majorVersionComponent)' must be an integer"
+        )
+        XCTAssertGreaterThanOrEqual(
+            majorVersion,
+            18,
+            "MinimumOSVersion must be iOS 18.0 or newer, got '\(minimumOSVersion)'"
+        )
+
         let documentTypes = try XCTUnwrap(
             info["CFBundleDocumentTypes"] as? [[String: Any]],
             "CFBundleDocumentTypes must declare PDF support"

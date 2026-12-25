@@ -4,7 +4,7 @@
 - **Date**: 2026-12-25
 - **Repository**: `https://github.com/GalactL/LiseuseIOS`
 - **Tracked Issues**: `#1`..`#7` (`https://github.com/GalactL/LiseuseIOS/issues/1` through `/issues/7`)
-- **Target Platform**: iOS 16.0+ (iPhone primary, responsive iPad layout), sideloadable via **AltStore Classic** (single-target app without App Extensions to respect free Apple ID's 3-App-ID limit; unsigned `.ipa` built via GitHub Actions on macOS runner — no local Mac required).
+- **Target Platform**: iOS 18.0+ (iPhone primary, responsive iPad layout), sideloadable via **AltStore Classic** (single-target app without App Extensions to respect free Apple ID's 3-App-ID limit; unsigned `.ipa` built via GitHub Actions on macOS runner — no local Mac required).
 - **UI Language**: French (`fr`) by default.
 
 ## 1. Outcome & Product Intent
@@ -70,15 +70,15 @@ Deliver **Liseuse**, a sober, minimalist, privacy-first iOS e-reader that transf
 
 ### 2.5 Security, Privacy & Encryption
 - **100% Local & Private**: Zero analytics, zero telemetry, zero ads, zero cloud accounts, zero third-party SDKs. Network calls happen strictly on explicit user action (web source search/browsing or pasted HTTPS PDF download).
-- **Encryption at Rest (iOS 16.0+ compatible, zero third-party deps)**:
+- **Encryption at Rest (iOS 18.0+ compatible, zero third-party deps)**:
   - 256-bit master key generated via `CryptoKit` and stored exclusively in iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, non-syncable).
-  - Imported PDFs, rendered page-1 cover thumbnails, and the local library catalog/metadata store (books, shelves, bookmarks, stats) are encrypted on disk with `CryptoKit` AES-GCM using atomic writes.
+  - Imported PDFs, rendered page-1 cover thumbnails, and the local library catalog/metadata store (books, shelves, bookmarks, stats) are encrypted on disk with `CryptoKit` AES-GCM using atomic writes (deliberately retained over `SwiftData`, which lacks app-level AES-GCM encryption).
   - App vault directories enforce `URLFileProtection.complete` and `isExcludedFromBackup = true` so private data never leaks to iCloud/iTunes backups.
   - Decryption lifecycle: PDFs <= 50 MB load directly into memory (`PDFDocument(data:)`); larger PDFs use a strictly protected ephemeral scratch file (`FileProtection.complete`) deleted immediately on book close and purged on app launch/termination. No plaintext PDF persists on disk.
   - Key-mismatch resilience (e.g., fresh AltStore reinstall): surface a clean recovery prompt rather than crashing if an unreadable vault file is encountered.
 
 ### 2.6 Build & Distribution for AltStore Classic
-- Native Swift / SwiftUI iOS 16.0+ app defined declaratively via **XcodeGen (`project.yml`)** (no manual Xcode `.xcodeproj` drift, editable from Windows).
+- Native Swift / SwiftUI iOS 18.0+ app defined declaratively via **XcodeGen (`project.yml`)** (no manual Xcode `.xcodeproj` drift, editable from Windows).
 - GitHub Actions macOS workflow that generates the Xcode project, runs `xcodebuild test` (iOS Simulator unit tests), builds an **unsigned `.ipa`** (`CODE_SIGNING_ALLOWED=NO`), and uploads it as a downloadable artifact ready for AltStore Classic.
 - Concise French installation guide (`docs/INSTALL-ALTSTORE.md`) explaining how to install and refresh the `.ipa` via AltStore Classic from Windows or iPhone.
 
@@ -92,7 +92,7 @@ Deliver **Liseuse**, a sober, minimalist, privacy-first iOS e-reader that transf
 - OCR on scanned image-only PDFs.
 
 ## 4. Assumptions & Engineering Defaults (Reversible)
-- **ASSUMED (`ios-min-version`)**: iOS 16.0+ (avoids iOS 17-only `SwiftData`; uses `CryptoKit`-encrypted atomic local catalog).
+- **ASSUMED (`ios-min-version`)**: iOS 18.0+ (retains `CryptoKit` AES-GCM + Keychain atomic local catalog over `SwiftData`, which lacks app-level AES-GCM encryption, while unlocking modern SwiftUI APIs such as `@Observable`, `.tabViewStyle(.sidebarAdaptable)`, `.scrollTargetBehavior(.paging)`, and `.navigationTransition(.zoom)`).
 - **ASSUMED (`single-target-altstore`)**: Single app target without Share Extension to conserve AltStore Classic's 3-App-ID limit.
 - **ASSUMED (`max-download-size`)**: 250 MB safety cap on web PDF downloads.
 - **ASSUMED (`inactivity-timeout`)**: Reading timer pauses after 2 minutes of inactivity or app backgrounding.
