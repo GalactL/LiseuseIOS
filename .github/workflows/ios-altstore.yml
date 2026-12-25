@@ -1,0 +1,532 @@
+name: Build iOS AltStore (.ipa)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-altstore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test Simulator & Build Unsigned AltStore IPA
+    runs-on: macos-15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Xcode 16+ is selected
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob
+          import plistlib
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def parse_xcode_version(text: str):
+              match = re.search(r"Xcode\s+(\d+(?:\.\d+)*)", text)
+              if not match:
+                  return ()
+              return tuple(int(part) for part in match.group(1).split("."))
+
+          current = subprocess.run(
+              ["xcodebuild", "-version"],
+              capture_output=True,
+              text=True,
+          )
+          current_ver = parse_xcode_version(current.stdout) if current.returncode == 0 else ()
+
+          if not current_ver or current_ver[0] < 16:
+              candidates = []
+              discovered = []
+              for app_str in sorted(glob.glob("/Applications/Xcode*.app")):
+                  app_path = Path(app_str)
+                  plist_path = app_path / "Contents" / "Info.plist"
+                  ver = ()
+                  if plist_path.is_file():
+                      try:
+                          with plist_path.open("rb") as f:
+                              info = plistlib.load(f)
+                          short_ver = str(info.get("CFBundleShortVersionString", "")).strip()
+                          if short_ver:
+                              ver = tuple(int(part) for part in re.findall(r"\d+", short_ver))
+                      except Exception:
+                          ver = ()
+                  discovered.append((app_str, ver))
+                  if ver and ver[0] >= 16:
+                      candidates.append((ver, app_str))
+
+              if not candidates:
+                  print(
+                      "ERROR: No Xcode 16+ installation found on runner. "
+                      f"Current: {current.stdout.strip()!r}. "
+                      f"Available /Applications/Xcode*.app: {discovered}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+              candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+              selected_ver, selected_app = candidates[0]
+              dev_dir = f"{selected_app}/Contents/Developer"
+              version_str = ".".join(str(part) for part in selected_ver)
+              print(f"Switching Xcode to {selected_app} (version {version_str})")
+              subprocess.run(["sudo", "xcode-select", "-s", dev_dir], check=True)
+
+          subprocess.run(["xcodebuild", "-version"], check=True)
+          PY
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+          if [ ! -d "Liseuse.xcodeproj" ] || [ ! -f "Liseuse.xcodeproj/project.pbxproj" ]; then
+            echo "::error::Liseuse.xcodeproj was not generated cleanly by XcodeGen."
+            exit 1
+          fi
+
+      - name: Select available iOS Simulator
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          result = subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          data = json.loads(result.stdout)
+          devices_by_runtime = data.get("devices", {})
+
+          ios_runtime_re = re.compile(r"SimRuntime\.iOS-(\d+(?:-\d+)*)$")
+          candidates = []
+
+          for runtime_id, devices in devices_by_runtime.items():
+              match = ios_runtime_re.search(runtime_id)
+              if not match:
+                  continue
+              version_tuple = tuple(int(part) for part in match.group(1).split("-"))
+              if len(version_tuple) == 1:
+                  version_tuple = (version_tuple[0], 0)
+              if version_tuple < (18, 0):
+                  continue
+              for device in devices:
+                  name = device.get("name", "")
+                  udid = device.get("udid", "")
+                  is_available = device.get("isAvailable", True)
+                  if not is_available or not udid or "iPhone" not in name:
+                      continue
+                  is_booted = device.get("state") == "Booted"
+                  candidates.append((version_tuple, is_booted, name, udid, runtime_id))
+
+          if not candidates:
+              available_runtimes = sorted(devices_by_runtime.keys())
+              print(
+                  "ERROR: No available iPhone iOS 18.0+ Simulator found. "
+                  f"Available runtimes: {available_runtimes}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          version_tuple, _, name, udid, runtime_id = candidates[0]
+          version_str = ".".join(str(part) for part in version_tuple)
+          print(f"Selected iOS Simulator: {name} (iOS {version_str}, UDID={udid}, runtime={runtime_id})")
+
+          github_env = os.environ.get("GITHUB_ENV")
+          if not github_env:
+              print("ERROR: GITHUB_ENV is not set.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(github_env, "a", encoding="utf-8") as env_file:
+              env_file.write(f"SIMULATOR_UDID={udid}\n")
+          PY
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Liseuse.xcodeproj \
+            -scheme Liseuse \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned Release app for iOS
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Liseuse.xcodeproj \
+            -scheme Liseuse \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/ReleaseDerivedData \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned Liseuse.ipa for AltStore Classic
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ReleaseDerivedData/Build/Products/Release-iphoneos/Liseuse.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "::error::Expected Release app bundle not found at ${APP_PATH}"
+            exit 1
+          fi
+          rm -rf build/ipa dist
+          mkdir -p build/ipa/Payload dist
+          cp -R "${APP_PATH}" build/ipa/Payload/Liseuse.app
+          (cd build/ipa && zip -r -y ../../dist/Liseuse.ipa Payload)
+          if [ ! -f "dist/Liseuse.ipa" ]; then
+            echo "::error::Failed to create dist/Liseuse.ipa"
+            exit 1
+          fi
+
+      - name: Verify AltStore Classic .ipa compliance
+        run: |
+          set -euo pipefail
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          unzip -q dist/Liseuse.ipa -d "${VERIFY_DIR}"
+
+          VERIFY_DIR="${VERIFY_DIR}" python3 - <<'PY'
+          import os
+          import plistlib
+          from pathlib import Path
+
+          verify_dir = Path(os.environ["VERIFY_DIR"])
+          app_dir = verify_dir / "Payload" / "Liseuse.app"
+          info_plist_path = app_dir / "Info.plist"
+
+          assert app_dir.is_dir(), f"Missing app bundle in IPA: {app_dir}"
+          assert info_plist_path.is_file(), f"Missing Info.plist: {info_plist_path}"
+
+          with info_plist_path.open("rb") as f:
+              plist = plistlib.load(f)
+
+          region = plist.get("CFBundleDevelopmentRegion")
+          assert region == "fr", (
+              f"Expected CFBundleDevelopmentRegion == 'fr', got {region!r}"
+          )
+
+          short_ver = str(plist.get("CFBundleShortVersionString", "")).strip()
+          build_ver = str(plist.get("CFBundleVersion", "")).strip()
+          assert short_ver, f"Missing CFBundleShortVersionString in Info.plist"
+          assert build_ver, f"Missing CFBundleVersion in Info.plist"
+
+          min_os_version = plist.get("MinimumOSVersion")
+          assert isinstance(min_os_version, str) and min_os_version.strip(), (
+              f"Expected non-empty MinimumOSVersion string in Info.plist, got {min_os_version!r}"
+          )
+          min_os_parts = min_os_version.strip().split(".")
+          assert all(part.isdigit() for part in min_os_parts), (
+              f"Expected numeric dot-separated MinimumOSVersion, got {min_os_version!r}"
+          )
+          min_os_tuple = tuple(int(part) for part in min_os_parts)
+          if len(min_os_tuple) == 1:
+              min_os_tuple = (min_os_tuple[0], 0)
+          assert min_os_tuple >= (18, 0), (
+              f"Expected MinimumOSVersion >= 18.0, got {min_os_version!r}"
+          )
+
+          doc_types = plist.get("CFBundleDocumentTypes", [])
+          assert isinstance(doc_types, list), (
+              f"Expected CFBundleDocumentTypes to be a list, got {type(doc_types).__name__}"
+          )
+          content_types = [
+              content_type
+              for doc_type in doc_types
+              if isinstance(doc_type, dict)
+              for content_type in doc_type.get("LSItemContentTypes", [])
+          ]
+          assert "com.adobe.pdf" in content_types, (
+              "Expected 'com.adobe.pdf' in CFBundleDocumentTypes[*].LSItemContentTypes, "
+              f"got {content_types!r}"
+          )
+
+          in_place = plist.get("LSSupportsOpeningDocumentsInPlace")
+          assert in_place is True, (
+              f"Expected LSSupportsOpeningDocumentsInPlace is True, got {in_place!r}"
+          )
+
+          ats = plist.get("NSAppTransportSecurity")
+          assert isinstance(ats, dict), (
+              f"Expected NSAppTransportSecurity dict, got {ats!r}"
+          )
+          arbitrary_loads = ats.get("NSAllowsArbitraryLoads")
+          assert arbitrary_loads is False, (
+              f"Expected NSAppTransportSecurity.NSAllowsArbitraryLoads is False, got {arbitrary_loads!r}"
+          )
+          extra_ats_keys = set(ats.keys()) - {"NSAllowsArbitraryLoads"}
+          assert not extra_ats_keys, (
+              f"Unexpected ATS exception keys in Info.plist: {sorted(extra_ats_keys)}"
+          )
+
+          plugins_dir = app_dir / "PlugIns"
+          assert not plugins_dir.exists(), (
+              f"AltStore Classic compliance failure: PlugIns directory must not exist ({plugins_dir})"
+          )
+          appex_dirs = [p for p in app_dir.rglob("*.appex") if p.is_dir()]
+          assert not appex_dirs, (
+              f"AltStore Classic compliance failure: found .appex bundles: {appex_dirs}"
+          )
+
+          print(
+              f"AltStore Classic .ipa compliance verification passed "
+              f"(version={short_ver}, build={build_ver}, minOS={min_os_version})."
+          )
+          PY
+
+      - name: Upload Liseuse.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Liseuse-ipa
+          path: dist/Liseuse.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-altstore:
+    name: Publish GitHub Release & AltStore Source
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Liseuse.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Liseuse-ipa
+          path: dist
+
+      - name: Extract IPA metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import zipfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          ipa_path = Path("dist/Liseuse.ipa")
+          assert ipa_path.is_file(), f"Missing {ipa_path}"
+          size = ipa_path.stat().st_size
+          assert size > 0, "Liseuse.ipa is empty"
+
+          with zipfile.ZipFile(ipa_path, "r") as zf:
+              with zf.open("Payload/Liseuse.app/Info.plist") as f:
+                  plist = plistlib.load(f)
+
+          version = str(plist["CFBundleShortVersionString"]).strip()
+          build_version = str(plist["CFBundleVersion"]).strip()
+          bundle_id = str(plist["CFBundleIdentifier"]).strip()
+          min_os = str(plist["MinimumOSVersion"]).strip()
+          tag = f"v{version}-b{build_version}"
+          date_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"build_version={build_version}\n")
+              out.write(f"bundle_id={bundle_id}\n")
+              out.write(f"min_os={min_os}\n")
+              out.write(f"size={size}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"date_iso={date_iso}\n")
+          print(f"Extracted IPA metadata: tag={tag}, bundle={bundle_id}, minOS={min_os}, size={size}")
+          PY
+
+      - name: Publish GitHub Release with Liseuse.ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+          MIN_OS: ${{ steps.meta.outputs.min_os }}
+        run: |
+          set -euo pipefail
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          NOTES="$(printf "Version %s (build %s) pour iOS %s+.\n\n- %s\n" "${VERSION}" "${BUILD_VERSION}" "${MIN_OS}" "${COMMIT_SUBJECT}")"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/Liseuse.ipa --clobber
+            gh release edit "${TAG}" --title "Liseuse ${VERSION} (build ${BUILD_VERSION})" --notes "${NOTES}" --latest
+          else
+            gh release create "${TAG}" dist/Liseuse.ipa \
+              --title "Liseuse ${VERSION} (build ${BUILD_VERSION})" \
+              --notes "${NOTES}" \
+              --target "${GITHUB_SHA}" \
+              --latest
+          fi
+
+      - name: Update altstore-source.json on altstore branch
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
+          MIN_OS: ${{ steps.meta.outputs.min_os }}
+          SIZE: ${{ steps.meta.outputs.size }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          DATE_ISO: ${{ steps.meta.outputs.date_iso }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          ICON_SRC="Liseuse/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          if [ ! -f "${ICON_SRC}" ]; then
+            echo "::error::Missing app icon at ${ICON_SRC}"
+            exit 1
+          fi
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+          cp "${ICON_SRC}" "${WORK_DIR}/icon.png"
+
+          if git ls-remote --exit-code --heads origin altstore >/dev/null 2>&1; then
+            git fetch origin altstore
+            git show origin/altstore:altstore-source.json > "${WORK_DIR}/existing.json" 2>/dev/null || true
+          fi
+
+          WORK_DIR="${WORK_DIR}" COMMIT_SUBJECT="${COMMIT_SUBJECT}" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          work_dir = Path(os.environ["WORK_DIR"])
+          repo = os.environ["REPO"]
+          version = os.environ["VERSION"]
+          build_version = os.environ["BUILD_VERSION"]
+          bundle_id = os.environ["BUNDLE_ID"]
+          min_os = os.environ["MIN_OS"]
+          size = int(os.environ["SIZE"])
+          tag = os.environ["TAG"]
+          date_iso = os.environ["DATE_ISO"]
+          commit_subject = os.environ["COMMIT_SUBJECT"].strip()
+
+          icon_url = f"https://raw.githubusercontent.com/{repo}/altstore/icon.png"
+          source_url = f"https://raw.githubusercontent.com/{repo}/altstore/altstore-source.json"
+          download_url = f"https://github.com/{repo}/releases/download/{tag}/Liseuse.ipa"
+
+          new_entry = {
+              "version": version,
+              "buildVersion": build_version,
+              "date": date_iso,
+              "localizedDescription": f"Version {version} (build {build_version}) — {commit_subject}",
+              "downloadURL": download_url,
+              "size": size,
+              "minOSVersion": min_os,
+          }
+
+          prior_versions = []
+          existing_path = work_dir / "existing.json"
+          if existing_path.is_file():
+              try:
+                  existing = json.loads(existing_path.read_text(encoding="utf-8"))
+                  apps = existing.get("apps", [])
+                  if apps and isinstance(apps[0], dict):
+                      prior_versions = [
+                          v for v in apps[0].get("versions", [])
+                          if isinstance(v, dict)
+                          and not (
+                              str(v.get("version")) == version
+                              and str(v.get("buildVersion")) == build_version
+                          )
+                      ]
+              except Exception:
+                  prior_versions = []
+
+          versions = [new_entry] + prior_versions[:19]
+
+          source = {
+              "name": "Liseuse",
+              "subtitle": "Liseuse PDF minimaliste et 100 % locale pour iOS.",
+              "description": "Source AltStore Classic officielle pour installer et mettre à jour Liseuse sur iPhone et iPad (iOS 18.0+).",
+              "iconURL": icon_url,
+              "website": f"https://github.com/{repo}",
+              "sourceURL": source_url,
+              "tintColor": "#1C1B18",
+              "featuredApps": [bundle_id],
+              "apps": [
+                  {
+                      "name": "Liseuse",
+                      "bundleIdentifier": bundle_id,
+                      "developerName": "GalactL",
+                      "subtitle": "Liseuse PDF sobre et 100 % locale",
+                      "localizedDescription": (
+                          "Liseuse transforme vos documents PDF en une expérience de lecture sobre, "
+                          "100 % locale et sans aucune télémétrie, optimisée pour AltStore Classic "
+                          "(cible unique, 1 seul App ID)."
+                      ),
+                      "iconURL": icon_url,
+                      "tintColor": "#1C1B18",
+                      "category": "lifestyle",
+                      "screenshots": [],
+                      "versions": versions,
+                      "appPermissions": {
+                          "entitlements": [],
+                          "privacy": {},
+                      },
+                  }
+              ],
+              "news": [],
+          }
+
+          out_path = work_dir / "altstore-source.json"
+          out_path.write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          parsed = json.loads(out_path.read_text(encoding="utf-8"))
+          assert parsed["apps"][0]["bundleIdentifier"] == bundle_id
+          assert parsed["apps"][0]["versions"][0]["downloadURL"] == download_url
+          assert parsed["apps"][0]["versions"][0]["size"] == size
+          print(f"Generated valid altstore-source.json ({len(versions)} version(s)).")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin altstore >/dev/null 2>&1; then
+            git checkout -B altstore origin/altstore
+          else
+            git checkout --orphan altstore
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cp "${WORK_DIR}/altstore-source.json" ./altstore-source.json
+          cp "${WORK_DIR}/icon.png" ./icon.png
+          git add altstore-source.json icon.png
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(altstore): publish Liseuse ${VERSION} (build ${BUILD_VERSION})"
+            git push origin altstore
+          else
+            echo "altstore-source.json already up to date."
+          fi

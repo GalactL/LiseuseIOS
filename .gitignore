@@ -1,0 +1,25 @@
+# Xcode generated project & workspace
+*.xcodeproj/
+*.xcworkspace/
+
+# Build & DerivedData artifacts
+DerivedData/
+build/
+.build/
+dist/
+*.ipa
+
+# Xcode user state
+*.xcuserstate
+xcuserdata/
+
+# Local AI / agent tooling & internal documentation
+.gearbox/
+.gemini/
+.agents/
+.claude/
+docs/
+
+# macOS & editor noise
+.DS_Store
+*.swp
