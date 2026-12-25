@@ -470,6 +470,7 @@ jobs:
 
           source = {
               "name": "Liseuse",
+              "identifier": f"{bundle_id}.source",
               "subtitle": "Liseuse PDF minimaliste et 100 % locale pour iOS.",
               "description": "Source AltStore Classic officielle pour installer et mettre à jour Liseuse sur iPhone et iPad (iOS 18.0+).",
               "iconURL": icon_url,
