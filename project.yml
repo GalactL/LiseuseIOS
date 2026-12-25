@@ -41,7 +41,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.galactl.liseuse.tests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Liseuse.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Liseuse"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Liseuse.app/Liseuse"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   Liseuse:
