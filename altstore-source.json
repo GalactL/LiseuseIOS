@@ -1,0 +1,41 @@
+{
+  "name": "Liseuse",
+  "subtitle": "Liseuse PDF minimaliste et 100 % locale pour iOS.",
+  "description": "Source AltStore Classic officielle pour installer et mettre à jour Liseuse sur iPhone et iPad (iOS 18.0+).",
+  "iconURL": "https://raw.githubusercontent.com/GalactL/LiseuseIOS/altstore/icon.png",
+  "website": "https://github.com/GalactL/LiseuseIOS",
+  "sourceURL": "https://raw.githubusercontent.com/GalactL/LiseuseIOS/altstore/altstore-source.json",
+  "tintColor": "#1C1B18",
+  "featuredApps": [
+    "com.galactl.liseuse"
+  ],
+  "apps": [
+    {
+      "name": "Liseuse",
+      "bundleIdentifier": "com.galactl.liseuse",
+      "developerName": "GalactL",
+      "subtitle": "Liseuse PDF sobre et 100 % locale",
+      "localizedDescription": "Liseuse transforme vos documents PDF en une expérience de lecture sobre, 100 % locale et sans aucune télémétrie, optimisée pour AltStore Classic (cible unique, 1 seul App ID).",
+      "iconURL": "https://raw.githubusercontent.com/GalactL/LiseuseIOS/altstore/icon.png",
+      "tintColor": "#1C1B18",
+      "category": "lifestyle",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.1.0",
+          "buildVersion": "2",
+          "date": "2026-12-25T22:40:08Z",
+          "localizedDescription": "Version 0.1.0 (build 2) — feat: initial iOS 18+ Liseuse scaffold and automated AltStore Classic source",
+          "downloadURL": "https://github.com/GalactL/LiseuseIOS/releases/download/v0.1.0-b2/Liseuse.ipa",
+          "size": 38821,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
