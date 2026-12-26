@@ -15,13 +15,13 @@ struct PDFPageCanvasView: UIViewRepresentable {
     let spreadMode: PDFSpreadMode
     let searchHighlight: PDFSearchHighlightRequest?
     let zoomResetTrigger: Int
-    var onRequestDictionaryLookup: ((String) -> Void)? = nil
+    var onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
 
     @MainActor
     init(
         state: PDFReaderState,
         spreadMode: PDFSpreadMode,
-        onRequestDictionaryLookup: ((String) -> Void)? = nil
+        onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
     ) {
         self.state = state
         self.document = state.document
@@ -89,7 +89,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
 // MARK: - Dictionary-Enabled PDFView
 
 final class PDFDictionaryView: PDFView {
-    var onDefineTerm: ((String) -> Void)?
+    var onDefineTerm: (@MainActor (String) -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
@@ -250,7 +250,7 @@ extension PDFPageCanvasView {
         }
 
         var state: PDFReaderState
-        var onRequestDictionaryLookup: ((String) -> Void)?
+        var onRequestDictionaryLookup: (@MainActor (String) -> Void)?
 
         private weak var containerView: PDFCanvasContainerView?
         private weak var pdfView: PDFDictionaryView?
@@ -258,6 +258,7 @@ extension PDFPageCanvasView {
 
         private var singleTapRecognizer: UITapGestureRecognizer?
         private var doubleTapRecognizer: UITapGestureRecognizer?
+        private var hadSelectionAtSingleTapTouchDown: Bool = false
 
         private var currentSpreadMode: PDFSpreadMode?
         private var currentTransitionStyle: PageTransitionStyle = .slide
@@ -277,7 +278,7 @@ extension PDFPageCanvasView {
 
         init(
             state: PDFReaderState,
-            onRequestDictionaryLookup: ((String) -> Void)? = nil
+            onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
         ) {
             self.state = state
             self.onRequestDictionaryLookup = onRequestDictionaryLookup
@@ -316,6 +317,7 @@ extension PDFPageCanvasView {
             highlightClearTask?.cancel()
             highlightClearTask = nil
             lastAppliedHighlightID = nil
+            hadSelectionAtSingleTapTouchDown = false
             pdfView?.highlightedSelections = nil
             pdfView?.onDefineTerm = nil
             observerBag.removeAll()
@@ -583,7 +585,9 @@ extension PDFPageCanvasView {
                 return
             }
 
-            if pdfView.currentSelection != nil {
+            let hadSelection = hadSelectionAtSingleTapTouchDown
+            hadSelectionAtSingleTapTouchDown = false
+            if hadSelection || pdfView.currentSelection != nil {
                 pdfView.clearSelection()
                 state.onUserActivity?()
                 return
@@ -608,6 +612,16 @@ extension PDFPageCanvasView {
                 return
             }
             state.handleDoubleTap()
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldReceive touch: UITouch
+        ) -> Bool {
+            if gestureRecognizer === singleTapRecognizer && touch.tapCount == 1 {
+                hadSelectionAtSingleTapTouchDown = (pdfView?.currentSelection != nil)
+            }
+            return true
         }
 
         func gestureRecognizer(
