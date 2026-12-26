@@ -12,6 +12,7 @@ struct PDFReaderHUDView: View {
     let onOpenOutline: () -> Void
     let onOpenSearch: () -> Void
     let onOpenBookActions: () -> Void
+    var remainingTimeText: String? = nil
 
     @State private var scrubbedPageIndex: Int? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,7 +26,8 @@ struct PDFReaderHUDView: View {
         onOpenBookmarks: @escaping () -> Void = {},
         onOpenOutline: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
-        onOpenBookActions: @escaping () -> Void = {}
+        onOpenBookActions: @escaping () -> Void = {},
+        remainingTimeText: String? = nil
     ) {
         self.state = state
         self.onClose = onClose
@@ -36,6 +38,7 @@ struct PDFReaderHUDView: View {
         self.onOpenOutline = onOpenOutline
         self.onOpenSearch = onOpenSearch
         self.onOpenBookActions = onOpenBookActions
+        self.remainingTimeText = remainingTimeText
     }
 
     private var glass: ReaderGlassPalette {
@@ -256,6 +259,18 @@ struct PDFReaderHUDView: View {
                 .font(.caption)
                 .foregroundStyle(glass.textSecondary)
                 .lineLimit(1)
+
+            if let remainingTimeText, !remainingTimeText.isEmpty {
+                Text("·")
+                    .font(.caption)
+                    .foregroundStyle(glass.textSecondary)
+                    .accessibilityHidden(true)
+
+                Text(remainingTimeText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(glass.textSecondary)
+                    .lineLimit(1)
+            }
         }
         .accessibilityElement(children: .combine)
     }

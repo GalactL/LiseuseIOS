@@ -15,9 +15,14 @@ struct PDFPageCanvasView: UIViewRepresentable {
     let spreadMode: PDFSpreadMode
     let searchHighlight: PDFSearchHighlightRequest?
     let zoomResetTrigger: Int
+    var onRequestDictionaryLookup: ((String) -> Void)? = nil
 
     @MainActor
-    init(state: PDFReaderState, spreadMode: PDFSpreadMode) {
+    init(
+        state: PDFReaderState,
+        spreadMode: PDFSpreadMode,
+        onRequestDictionaryLookup: ((String) -> Void)? = nil
+    ) {
         self.state = state
         self.document = state.document
         self.currentPageIndex = state.currentPageIndex
@@ -27,10 +32,14 @@ struct PDFPageCanvasView: UIViewRepresentable {
         self.spreadMode = spreadMode
         self.searchHighlight = state.pendingSearchHighlight
         self.zoomResetTrigger = state.zoomResetTrigger
+        self.onRequestDictionaryLookup = onRequestDictionaryLookup
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(state: state)
+        Coordinator(
+            state: state,
+            onRequestDictionaryLookup: onRequestDictionaryLookup
+        )
     }
 
     func makeUIView(context: Context) -> PDFCanvasContainerView {
@@ -59,6 +68,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
 
     func updateUIView(_ uiView: PDFCanvasContainerView, context: Context) {
         context.coordinator.state = state
+        context.coordinator.onRequestDictionaryLookup = onRequestDictionaryLookup
         context.coordinator.apply(
             document: document,
             currentPageIndex: currentPageIndex,
@@ -76,10 +86,47 @@ struct PDFPageCanvasView: UIViewRepresentable {
     }
 }
 
+// MARK: - Dictionary-Enabled PDFView
+
+final class PDFDictionaryView: PDFView {
+    var onDefineTerm: ((String) -> Void)?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+
+        guard builder.system == .context,
+              let term = ReaderDictionaryPolicy.normalizedTerm(from: currentSelection?.string) else {
+            return
+        }
+
+        let defineAction = UIAction(
+            title: "Définir",
+            image: UIImage(systemName: "book.closed")
+        ) { [weak self] _ in
+            self?.clearSelection()
+            self?.onDefineTerm?(term)
+        }
+
+        let defineMenu = UIMenu(
+            title: "",
+            options: .displayInline,
+            children: [defineAction]
+        )
+
+        if builder.menu(for: .lookup) != nil {
+            builder.insertChild(defineMenu, atStartOfMenu: .lookup)
+        } else if builder.menu(for: .standardEdit) != nil {
+            builder.insertChild(defineMenu, atStartOfMenu: .standardEdit)
+        } else {
+            builder.insertChild(defineMenu, atStartOfMenu: .root)
+        }
+    }
+}
+
 // MARK: - Container View
 
 final class PDFCanvasContainerView: UIView {
-    let pdfView: PDFView = PDFView()
+    let pdfView: PDFDictionaryView = PDFDictionaryView()
     var onLayoutSizeChange: ((CGSize) -> Void)?
 
     private var lastReportedSize: CGSize = .zero
@@ -203,9 +250,10 @@ extension PDFPageCanvasView {
         }
 
         var state: PDFReaderState
+        var onRequestDictionaryLookup: ((String) -> Void)?
 
         private weak var containerView: PDFCanvasContainerView?
-        private weak var pdfView: PDFView?
+        private weak var pdfView: PDFDictionaryView?
         private weak var croppedDocument: PDFDocument?
 
         private var singleTapRecognizer: UITapGestureRecognizer?
@@ -227,8 +275,12 @@ extension PDFPageCanvasView {
 
         private let observerBag = NotificationObserverBag()
 
-        init(state: PDFReaderState) {
+        init(
+            state: PDFReaderState,
+            onRequestDictionaryLookup: ((String) -> Void)? = nil
+        ) {
             self.state = state
+            self.onRequestDictionaryLookup = onRequestDictionaryLookup
             self.lastAppliedZoomResetTrigger = state.zoomResetTrigger
             super.init()
         }
@@ -241,6 +293,10 @@ extension PDFPageCanvasView {
             self.containerView = container
             self.pdfView = container.pdfView
 
+            container.pdfView.onDefineTerm = { [weak self] term in
+                self?.handleDefineTerm(term)
+            }
+
             container.onLayoutSizeChange = { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.handleLayoutSizeChange()
@@ -251,11 +307,17 @@ extension PDFPageCanvasView {
             installNotifications(for: container.pdfView)
         }
 
+        private func handleDefineTerm(_ term: String) {
+            state.onUserActivity?()
+            onRequestDictionaryLookup?(term)
+        }
+
         func tearDown() {
             highlightClearTask?.cancel()
             highlightClearTask = nil
             lastAppliedHighlightID = nil
             pdfView?.highlightedSelections = nil
+            pdfView?.onDefineTerm = nil
             observerBag.removeAll()
             restoreAllOriginalCropBoxes()
             containerView?.onLayoutSizeChange = nil
@@ -518,6 +580,12 @@ extension PDFPageCanvasView {
 
         @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended, let pdfView else {
+                return
+            }
+
+            if pdfView.currentSelection != nil {
+                pdfView.clearSelection()
+                state.onUserActivity?()
                 return
             }
 

@@ -7,6 +7,7 @@ import UIKit
 /// double-tap floating HUD, pinch-to-zoom reset pill, book actions, and display settings.
 struct PDFReaderView: View {
     private let store: LibraryStore
+    private let initialBook: Book
 
     @State private var readerState: PDFReaderState
     @State private var sessionTracker: ReadingSessionTracker
@@ -14,15 +15,21 @@ struct PDFReaderView: View {
     @State private var activeNavigationTab: ReaderNavigationTab? = nil
     @State private var isSearchPresented: Bool = false
     @State private var actionMenuBook: Book? = nil
+    @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var pdfPageTextCache: [Int: String] = [:]
     @State private var searchCacheGeneration: Int = 0
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
+    @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
+    @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
+    @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
     @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -30,8 +37,32 @@ struct PDFReaderView: View {
 
     init(book: Book, store: LibraryStore) {
         self.store = store
+        self.initialBook = book
         _readerState = State(initialValue: PDFReaderState(book: book, store: store))
         _sessionTracker = State(initialValue: ReadingSessionTracker(bookID: book.id, store: store))
+    }
+
+    private var activeReadingPrefs: ReadingDisplayPreferencesStore {
+        readingDisplayPrefs ?? fallbackReadingPrefs
+    }
+
+    private var activeOrientationLock: ReaderOrientationLockController {
+        orientationLock ?? fallbackOrientationLock
+    }
+
+    private var liveBook: Book {
+        store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
+    }
+
+    private var currentETA: ReadingETAEstimate {
+        readerState.readingETAEstimate(
+            book: liveBook,
+            readingSessions: store.readingSessions
+        )
+    }
+
+    private var footerProgressText: String {
+        "p. \(readerState.metrics.displayPageNumber) / \(readerState.metrics.pageCount) · \(readerState.metrics.percentageText)"
     }
 
     private var isCurrentPageBookmarked: Bool {
@@ -69,13 +100,21 @@ struct PDFReaderView: View {
                 isPad: isPad,
                 isLandscape: isLandscape
             )
+            let eta = currentETA
 
             ZStack {
                 theme.backgroundColor
                     .ignoresSafeArea()
 
                 if readerState.document != nil {
-                    PDFPageCanvasView(state: readerState, spreadMode: spreadMode)
+                    PDFPageCanvasView(
+                        state: readerState,
+                        spreadMode: spreadMode,
+                        onRequestDictionaryLookup: { term in
+                            sessionTracker.registerActivity()
+                            dictionaryLookupRequest = DictionaryLookupRequest(term: term)
+                        }
+                    )
                         .pdfReadingThemeEffect(theme)
                         .ignoresSafeArea()
 
@@ -92,6 +131,23 @@ struct PDFReaderView: View {
                 if readerState.isAdjustingBrightness {
                     brightnessIndicatorPill
                         .transition(.opacity)
+                }
+
+                if readerState.document != nil {
+                    VStack {
+                        Spacer(minLength: 0)
+                        ReaderDiscreteFooterBar(
+                            preferences: activeReadingPrefs,
+                            estimate: eta,
+                            progressText: footerProgressText,
+                            textColor: glass.textPrimary,
+                            isHUDVisible: readerState.isHUDVisible || readerState.isZoomed,
+                            onCycleTap: {
+                                sessionTracker.registerActivity()
+                            }
+                        )
+                        .padding(.bottom, 6)
+                    }
                 }
 
                 PDFReaderHUDView(
@@ -125,7 +181,8 @@ struct PDFReaderView: View {
                         if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
                             actionMenuBook = liveBook
                         }
-                    }
+                    },
+                    remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta)
                 )
                 .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
@@ -167,6 +224,7 @@ struct PDFReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
+                exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
@@ -177,9 +235,17 @@ struct PDFReaderView: View {
         )
         .sheet(isPresented: $isDisplaySettingsPresented) {
             PDFDisplaySettingsSheet(state: readerState)
+                .environment(activeReadingPrefs)
+                .environment(activeOrientationLock)
                 .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $dictionaryLookupRequest) { request in
+            OfflineDictionarySheet(
+                term: request.term,
+                theme: readerState.theme
+            )
         }
         .sheet(item: $activeNavigationTab) { tab in
             ReaderNavigationSheet(
@@ -261,6 +327,7 @@ struct PDFReaderView: View {
         }
         .onAppear {
             isDismissing = false
+            enterOrientationLockIfNeeded()
             if let screen = activeScreen() {
                 readerState.brightness = Double(screen.brightness)
             }
@@ -273,6 +340,7 @@ struct PDFReaderView: View {
         }
         .onDisappear {
             isDismissing = true
+            exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             searchCacheGeneration &+= 1
             pdfPageTextCache.removeAll()
@@ -607,8 +675,25 @@ struct PDFReaderView: View {
         .padding(.horizontal, 20)
     }
 
+    private func enterOrientationLockIfNeeded() {
+        guard !hasEnteredOrientationLock else {
+            return
+        }
+        hasEnteredOrientationLock = true
+        activeOrientationLock.enterReader()
+    }
+
+    private func exitOrientationLockIfNeeded() {
+        guard hasEnteredOrientationLock else {
+            return
+        }
+        hasEnteredOrientationLock = false
+        activeOrientationLock.exitReader()
+    }
+
     private func closeReader() {
         isDismissing = true
+        exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         searchCacheGeneration &+= 1
         pdfPageTextCache.removeAll()

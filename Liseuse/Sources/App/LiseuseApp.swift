@@ -1,13 +1,27 @@
 import SwiftUI
 import UIKit
 
+final class LiseuseAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        MainActor.assumeIsolated {
+            ReaderOrientationLockController.shared.supportedInterfaceOrientations
+        }
+    }
+}
+
 @main
 struct LiseuseApp: App {
+    @UIApplicationDelegateAdaptor(LiseuseAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryStore: LibraryStore
     @State private var selectedSection: AppSection = .bibliotheque
     @State private var appearanceStore = AppAppearanceStore()
     @State private var eyeProtection = EyeProtectionController()
+    @State private var readingDisplayPrefs = ReadingDisplayPreferencesStore()
+    @State private var orientationLock = ReaderOrientationLockController.shared
     #if DEBUG
     @State private var screenshotWebSourcesStore: WebSourcesStore?
     private let screenshotVaultRootDirectory: URL?
@@ -38,6 +52,8 @@ struct LiseuseApp: App {
                 .preferredColorScheme(appearanceStore.colorScheme)
                 .environment(appearanceStore)
                 .environment(eyeProtection)
+                .environment(readingDisplayPrefs)
+                .environment(orientationLock)
                 .eyeProtectionOverlay(
                     eyeProtection,
                     isDarkSurface: appearanceStore.mode == .dark

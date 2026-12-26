@@ -318,6 +318,19 @@ final class PDFReaderState {
         BookSearchEngine.makePDFExcerpt(from: document?.page(at: currentPageIndex)?.string)
     }
 
+    func readingETAEstimate(
+        book: Book,
+        readingSessions: [ReadingSession]
+    ) -> ReadingETAEstimate {
+        ReadingETACalculator.estimatePDF(
+            currentPageIndex: currentPageIndex,
+            pageCount: pageCount,
+            outlineItems: outlineItems,
+            recentSessions: readingSessions,
+            book: book
+        )
+    }
+
     func nextPage(step: Int = 1) {
         guard pageCount > 0 else {
             return
