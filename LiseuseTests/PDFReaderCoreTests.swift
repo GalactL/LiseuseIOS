@@ -411,6 +411,14 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertTrue(
             try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
         )
+
+        // Once explicitly closed by the user, returning to .active must never re-decrypt
+        state.handleScenePhaseActive()
+        XCTAssertNil(state.session)
+        XCTAssertNil(state.document)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
     }
 
     // MARK: - 7. Zoomed Tap Behavior & Error Handling

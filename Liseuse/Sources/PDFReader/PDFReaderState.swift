@@ -41,6 +41,7 @@ final class PDFReaderState {
     ) -> Void
     private let nowProvider: @MainActor () -> Date
     @ObservationIgnored private var hasOpenedSession: Bool = false
+    @ObservationIgnored private var isClosedByUser: Bool = false
 
     var document: PDFDocument? {
         session?.document
@@ -144,6 +145,7 @@ final class PDFReaderState {
     // MARK: - Session Lifecycle
 
     func open() {
+        isClosedByUser = false
         if let existingSession = session, !existingSession.isClosed, existingSession.document != nil {
             return
         }
@@ -173,6 +175,7 @@ final class PDFReaderState {
     }
 
     func closeSession() {
+        isClosedByUser = true
         if hasOpenedSession || session != nil {
             persistCurrentBookState()
         }
@@ -183,7 +186,7 @@ final class PDFReaderState {
     }
 
     func handleScenePhaseActive() {
-        guard session == nil || session?.isClosed == true else {
+        guard !isClosedByUser, session == nil || session?.isClosed == true else {
             return
         }
 

@@ -81,7 +81,7 @@ struct PDFReaderView: View {
                     )
                 } else if let errorMessage = readerState.errorMessage {
                     errorFallbackView(message: errorMessage)
-                } else {
+                } else if !isDismissing {
                     loadingView
                 }
 
