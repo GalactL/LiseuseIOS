@@ -60,6 +60,10 @@ struct RootShellView: View {
 private struct SectionShellView: View {
     let section: AppSection
 
+    init(section: AppSection) {
+        self.section = section
+    }
+
     var body: some View {
         ZStack {
             EditorialPalette.papier
@@ -103,5 +107,6 @@ private struct SectionShellView: View {
         }
         .navigationTitle(section.title)
         .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+        .toolbarColorScheme(.light, for: .navigationBar)
     }
 }

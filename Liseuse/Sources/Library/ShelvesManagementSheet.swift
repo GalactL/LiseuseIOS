@@ -9,6 +9,10 @@ struct ShelvesManagementSheet: View {
     @State private var renameDraft: String = ""
     @State private var shelfToDelete: Shelf? = nil
 
+    init(store: LibraryStore) {
+        self.store = store
+    }
+
     private var canCreateShelf: Bool {
         !newShelfName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -35,6 +39,17 @@ struct ShelvesManagementSheet: View {
         )
     }
 
+    private var isErrorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { store.errorMessage != nil },
+            set: { isPresented in
+                if !isPresented {
+                    store.errorMessage = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -51,6 +66,7 @@ struct ShelvesManagementSheet: View {
                         Button("Ajouter") {
                             addShelf()
                         }
+                        .buttonStyle(.borderless)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(
                             canCreateShelf ? EditorialPalette.encre : EditorialPalette.pierre
@@ -88,6 +104,7 @@ struct ShelvesManagementSheet: View {
             .navigationTitle("Étagères")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
@@ -118,8 +135,8 @@ struct ShelvesManagementSheet: View {
                 presenting: shelfToDelete
             ) { shelf in
                 Button("Supprimer l'étagère", role: .destructive) {
-                    store.deleteShelf(id: shelf.id)
                     shelfToDelete = nil
+                    store.deleteShelf(id: shelf.id)
                 }
                 Button("Annuler", role: .cancel) {
                     shelfToDelete = nil
@@ -128,7 +145,15 @@ struct ShelvesManagementSheet: View {
                 Text("L'étagère « \(shelf.name) » sera supprimée, mais vos livres resteront dans votre bibliothèque.")
             }
         }
+        .alert("Action impossible", isPresented: isErrorAlertPresented) {
+            Button("OK", role: .cancel) {
+                store.errorMessage = nil
+            }
+        } message: {
+            Text(store.errorMessage ?? VaultError.ioFailure.localizedDescription)
+        }
         .tint(EditorialPalette.encre)
+        .preferredColorScheme(.light)
     }
 
     @ViewBuilder
@@ -164,7 +189,7 @@ struct ShelvesManagementSheet: View {
                 Image(systemName: "ellipsis")
                     .font(.subheadline)
                     .foregroundStyle(EditorialPalette.pierre)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Actions pour l'étagère \(shelf.name)")
@@ -204,8 +229,8 @@ struct ShelvesManagementSheet: View {
         guard !trimmed.isEmpty else {
             return
         }
-        store.renameShelf(id: shelf.id, name: trimmed)
         shelfToRename = nil
+        store.renameShelf(id: shelf.id, name: trimmed)
     }
 
     private func bookCount(for shelf: Shelf) -> Int {

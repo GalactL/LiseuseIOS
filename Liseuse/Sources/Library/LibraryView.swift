@@ -11,8 +11,12 @@ struct LibraryView: View {
     @State private var bookToDelete: Book? = nil
 
     private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16)
+        GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)
     ]
+
+    init(store: LibraryStore) {
+        self._store = Bindable(wrappedValue: store)
+    }
 
     private var isDuplicateAlertPresented: Binding<Bool> {
         Binding(
@@ -27,7 +31,13 @@ struct LibraryView: View {
 
     private var isErrorAlertPresented: Binding<Bool> {
         Binding(
-            get: { store.errorMessage != nil && !store.isKeyMismatch },
+            get: {
+                store.errorMessage != nil
+                    && !store.isKeyMismatch
+                    && !isShelvesSheetPresented
+                    && bookToEdit == nil
+                    && store.selectedBookToOpen == nil
+            },
             set: { isPresented in
                 if !isPresented {
                     store.errorMessage = nil
@@ -62,6 +72,7 @@ struct LibraryView: View {
         }
         .navigationTitle(AppSection.bibliotheque.title)
         .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+        .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
@@ -128,12 +139,19 @@ struct LibraryView: View {
             "Livre déjà présent",
             isPresented: isDuplicateAlertPresented,
             presenting: store.pendingDuplicate
-        ) { _ in
+        ) { duplicate in
             Button("Ouvrir le livre existant") {
-                store.openExistingDuplicate()
+                store.cancelPendingDuplicate()
+                store.openBook(duplicate.existingBook)
             }
             Button("Importer une copie") {
-                store.confirmImportDuplicateCopy()
+                store.cancelPendingDuplicate()
+                _ = store.importData(
+                    duplicate.rawData,
+                    fileExtension: duplicate.fileExtension,
+                    suggestedTitle: duplicate.suggestedTitle,
+                    allowDuplicate: true
+                )
             }
             Button("Annuler", role: .cancel) {
                 store.cancelPendingDuplicate()
@@ -141,7 +159,7 @@ struct LibraryView: View {
         } message: { duplicate in
             Text("« \(duplicate.existingBook.title) » est déjà dans votre bibliothèque.")
         }
-        .alert("Import impossible", isPresented: isErrorAlertPresented) {
+        .alert("Action impossible", isPresented: isErrorAlertPresented) {
             Button("OK", role: .cancel) {
                 store.errorMessage = nil
             }
@@ -513,18 +531,21 @@ struct LibraryView: View {
             .accessibilityHint("Ouvrir le livre")
 
             HStack(spacing: 4) {
-                Text(book.status.displayName)
-                    .font(.caption2)
-                    .foregroundStyle(EditorialPalette.pierre)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(book.status.displayName)
+                        .font(.caption2)
+                        .foregroundStyle(EditorialPalette.pierre)
+                        .lineLimit(1)
 
-                Text("·")
-                    .font(.caption2)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(EditorialPalette.pierre)
 
-                Text(progressPercentageText(for: book))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(EditorialPalette.pierre)
+                    Text(progressPercentageText(for: book))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(EditorialPalette.pierre)
+                }
+                .accessibilityHidden(true)
 
                 Spacer(minLength: 4)
 
@@ -639,7 +660,7 @@ struct LibraryView: View {
             Image(systemName: "ellipsis")
                 .font(.subheadline)
                 .foregroundStyle(EditorialPalette.pierre)
-                .frame(minWidth: 32, minHeight: 32)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Actions pour \(book.title)")
@@ -741,6 +762,11 @@ private struct BookDetailPlaceholderSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isEditing: Bool = false
+
+    init(book: Book, store: LibraryStore) {
+        self.book = book
+        self.store = store
+    }
 
     private var currentBook: Book {
         store.books.first(where: { $0.id == book.id }) ?? book
@@ -857,6 +883,7 @@ private struct BookDetailPlaceholderSheet: View {
             .navigationTitle("Fiche du livre")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
@@ -869,6 +896,7 @@ private struct BookDetailPlaceholderSheet: View {
             }
         }
         .tint(EditorialPalette.encre)
+        .preferredColorScheme(.light)
     }
 
     private func metadataRow(label: String, value: String) -> some View {

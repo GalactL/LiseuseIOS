@@ -7,6 +7,18 @@ struct BookCoverView: View {
     var isCompact: Bool = false
     var showBadges: Bool = true
 
+    init(
+        book: Book,
+        thumbnailData: Data?,
+        isCompact: Bool = false,
+        showBadges: Bool = true
+    ) {
+        self.book = book
+        self.thumbnailData = thumbnailData
+        self.isCompact = isCompact
+        self.showBadges = showBadges
+    }
+
     private var cornerRadius: CGFloat {
         isCompact ? 6 : 8
     }

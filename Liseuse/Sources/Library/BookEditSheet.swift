@@ -29,6 +29,17 @@ struct BookEditSheet: View {
         !trimmedTitle.isEmpty
     }
 
+    private var isErrorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { store.errorMessage != nil },
+            set: { isPresented in
+                if !isPresented {
+                    store.errorMessage = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -107,6 +118,7 @@ struct BookEditSheet: View {
             .navigationTitle("Modifier le livre")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -121,8 +133,16 @@ struct BookEditSheet: View {
                     .disabled(!canSave)
                 }
             }
+            .alert("Action impossible", isPresented: isErrorAlertPresented) {
+                Button("OK", role: .cancel) {
+                    store.errorMessage = nil
+                }
+            } message: {
+                Text(store.errorMessage ?? VaultError.ioFailure.localizedDescription)
+            }
         }
         .tint(EditorialPalette.encre)
+        .preferredColorScheme(.light)
     }
 
     private func toggleShelfSelection(_ shelfID: UUID) {
@@ -138,27 +158,41 @@ struct BookEditSheet: View {
             return
         }
 
+        store.errorMessage = nil
+        let currentBook = store.books.first(where: { $0.id == book.id }) ?? book
         let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedAuthor: String? = trimmedAuthor.isEmpty ? nil : trimmedAuthor
 
-        if trimmedTitle != book.title || normalizedAuthor != book.author {
+        if trimmedTitle != currentBook.title || normalizedAuthor != currentBook.author {
             store.renameBook(id: book.id, title: trimmedTitle, author: normalizedAuthor)
+            guard store.errorMessage == nil else {
+                return
+            }
         }
 
-        if status != book.status {
+        if status != currentBook.status {
             store.setStatus(status, for: book.id)
+            guard store.errorMessage == nil else {
+                return
+            }
         }
 
-        if isFavorite != book.isFavorite {
+        if isFavorite != currentBook.isFavorite {
             store.toggleFavorite(id: book.id)
+            guard store.errorMessage == nil else {
+                return
+            }
         }
 
-        let previousShelfIDs = Set(book.shelfIDs)
+        let previousShelfIDs = Set(currentBook.shelfIDs)
         for shelf in store.shelves {
             let wasSelected = previousShelfIDs.contains(shelf.id)
             let isSelected = selectedShelfIDs.contains(shelf.id)
             if wasSelected != isSelected {
                 store.toggleShelf(shelf.id, forBook: book.id)
+                guard store.errorMessage == nil else {
+                    return
+                }
             }
         }
 

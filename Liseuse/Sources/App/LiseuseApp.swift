@@ -17,6 +17,7 @@ struct LiseuseApp: App {
                 libraryStore: libraryStore,
                 selectedSection: $selectedSection
             )
+            .preferredColorScheme(.light)
             .onOpenURL { url in
                 selectedSection = .bibliotheque
                 libraryStore.importFile(at: url)
