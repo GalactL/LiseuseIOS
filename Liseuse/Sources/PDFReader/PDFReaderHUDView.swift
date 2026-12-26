@@ -222,7 +222,10 @@ struct PDFReaderHUDView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        .background {
+            Color.clear
+                .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }

@@ -564,6 +564,19 @@ extension PDFPageCanvasView {
             return false
         }
 
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === doubleTapRecognizer,
+               let otherTap = otherGestureRecognizer as? UITapGestureRecognizer,
+               otherTap !== doubleTapRecognizer,
+               otherTap.numberOfTapsRequired >= 2 {
+                return true
+            }
+            return false
+        }
+
         // MARK: - Notifications
 
         private func installNotifications(for pdfView: PDFView) {
@@ -801,9 +814,8 @@ extension PDFPageCanvasView {
 
             if UIAccessibility.isReduceMotionEnabled {
                 applyFit()
-                wasZoomed = false
-                state.isZoomed = false
-                state.zoomScaleRatio = 1.0
+                updateScaleLimits(in: pdfView)
+                syncZoomState(for: pdfView)
             } else {
                 UIView.animate(
                     withDuration: 0.24,
@@ -811,15 +823,15 @@ extension PDFPageCanvasView {
                     options: [.curveEaseInOut, .beginFromCurrentState]
                 ) {
                     applyFit()
-                } completion: { [weak self] _ in
+                } completion: { [weak self] finished in
                     Task { @MainActor [weak self] in
                         guard let self, let pdfView = self.pdfView else {
                             return
                         }
-                        self.wasZoomed = false
-                        self.state.isZoomed = false
-                        self.state.zoomScaleRatio = 1.0
-                        self.updateScaleLimits(in: pdfView)
+                        if finished {
+                            self.updateScaleLimits(in: pdfView)
+                        }
+                        self.syncZoomState(for: pdfView)
                     }
                 }
             }
