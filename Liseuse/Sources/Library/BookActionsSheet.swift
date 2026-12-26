@@ -61,9 +61,6 @@ private struct BookActionsHostModifier: ViewModifier {
     let onDidRename: ((Book) -> Void)?
     let onDidDelete: ((Book) -> Void)?
 
-    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
-
     @State private var pendingFollowUp: BookActionFollowUp? = nil
     @State private var bookForDetails: Book? = nil
     @State private var bookForRename: Book? = nil
@@ -432,8 +429,6 @@ private struct BookActionsMenuSheet: View {
         }
 
         styledSurface(content)
-            .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: isDarkSurface)
-            .clipShape(RoundedRectangle(cornerRadius: LiquidGlassRadii.actionSheet, style: .continuous))
     }
 
     private func statusSelectorBlock(for current: Book) -> some View {
@@ -495,24 +490,33 @@ private struct BookActionsMenuSheet: View {
         .buttonStyle(.plain)
 
         return styledSurface(buttonContent)
-            .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: isDarkSurface)
-            .clipShape(RoundedRectangle(cornerRadius: LiquidGlassRadii.actionSheet, style: .continuous))
     }
 
     @ViewBuilder
     private func styledSurface<V: View>(_ view: V) -> some View {
-        if let readerPalette {
-            view.readerGlassSurface(
-                .sheet,
-                cornerRadius: LiquidGlassRadii.actionSheet,
-                palette: readerPalette
-            )
-        } else {
-            view.liquidGlassSurface(
-                .elevated,
-                cornerRadius: LiquidGlassRadii.actionSheet,
-                palette: appPalette
-            )
+        Group {
+            if let readerPalette {
+                view.readerGlassSurface(
+                    .sheet,
+                    cornerRadius: LiquidGlassRadii.actionSheet,
+                    palette: readerPalette
+                )
+            } else {
+                view.liquidGlassSurface(
+                    .elevated,
+                    cornerRadius: LiquidGlassRadii.actionSheet,
+                    palette: appPalette
+                )
+            }
+        }
+        .overlay {
+            if let eyeProtection {
+                EyeProtectionOverlayView(
+                    controller: eyeProtection,
+                    isDarkSurface: isDarkSurface
+                )
+                .clipShape(RoundedRectangle(cornerRadius: LiquidGlassRadii.actionSheet, style: .continuous))
+            }
         }
     }
 

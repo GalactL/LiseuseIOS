@@ -7,7 +7,6 @@ struct LibraryView: View {
     @Binding private var isSelectionModeActive: Bool
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isImporterPresented: Bool = false
@@ -1169,7 +1168,7 @@ struct LibraryView: View {
     }
 
     private func shouldAcceptTapAfterLongPress() -> Bool {
-        Date().timeIntervalSince(lastLongPressAt) >= 0.55
+        actionMenuBook == nil && Date().timeIntervalSince(lastLongPressAt) >= 0.55
     }
 
     // MARK: - Selection Mode Helpers

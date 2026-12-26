@@ -60,13 +60,13 @@ struct EPUBReaderHUDView: View {
                 chapterCount: state.chapterCount,
                 chapterTitle: lastTitle,
                 chapterProgressFraction: 1.0,
-                currentPageInChapter: state.currentChapterIndex == lastIndex ? state.currentPageInChapter : 0,
+                currentPageInChapter: state.currentChapterIndex == lastIndex ? max(0, state.totalPagesInChapter - 1) : 0,
                 totalPagesInChapter: state.currentChapterIndex == lastIndex ? state.totalPagesInChapter : 1
             )
         }
 
         let scaled = clampedGlobal * Double(state.chapterCount)
-        let targetChapter = min(max(Int(floor(scaled)), 0), state.chapterCount - 1)
+        let targetChapter = min(max(Int(floor(scaled + 1e-9)), 0), state.chapterCount - 1)
         let targetFraction = min(max(scaled - Double(targetChapter), 0.0), 1.0)
         let targetTitle = state.package?.chapters[safe: targetChapter]?.title
 
@@ -252,7 +252,10 @@ struct EPUBReaderHUDView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        .background {
+            Color.clear
+                .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }

@@ -205,7 +205,8 @@ struct PDFReaderView: View {
                 onDeleteBookmark: { bookmarkID in
                     sessionTracker.registerActivity()
                     store.deleteBookmark(id: bookmarkID)
-                }
+                },
+                appliesEyeProtectionOverlay: false
             )
             .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
             .presentationDetents([.medium, .large])
@@ -251,7 +252,8 @@ struct PDFReaderView: View {
                             query: result.matchedText
                         )
                     }
-                }
+                },
+                appliesEyeProtectionOverlay: false
             )
             .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
             .presentationDetents([.medium, .large])

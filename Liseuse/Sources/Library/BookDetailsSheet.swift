@@ -199,6 +199,7 @@ struct BookDetailsSheet: View {
         .presentationDetents([.fraction(0.76), .large])
         .presentationCornerRadius(LiquidGlassRadii.detailsDrawer)
         .presentationDragIndicator(.hidden)
+        .presentationBackground(.clear)
         .preferredColorScheme(effectiveColorScheme)
         .tint(accentFill)
         .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: isDarkSurface)

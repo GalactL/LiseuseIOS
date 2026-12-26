@@ -3,7 +3,6 @@ import SwiftUI
 @MainActor
 struct RootShellView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var ownedStore: LibraryStore?

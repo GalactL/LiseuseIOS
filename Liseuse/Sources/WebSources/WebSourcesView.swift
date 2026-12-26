@@ -5,7 +5,6 @@ struct WebSourcesView: View {
     private let onOpenSettings: (() -> Void)?
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
-    @Environment(EyeProtectionController.self) private var eyeProtection
 
     @State private var activeBrowserSource: WebSource? = nil
 

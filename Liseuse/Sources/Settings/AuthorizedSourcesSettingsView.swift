@@ -5,7 +5,7 @@ struct AuthorizedSourcesSettingsView: View {
     private let presentsSettingsErrorAlert: Bool
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
-    @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
@@ -21,6 +21,10 @@ struct AuthorizedSourcesSettingsView: View {
 
     private var palette: LiquidGlassPalette {
         appearanceStore.palette
+    }
+
+    private var rowBackground: Color {
+        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -76,7 +80,7 @@ struct AuthorizedSourcesSettingsView: View {
                 Text("Vos sites autorisés")
                     .foregroundStyle(palette.textSecondary)
             }
-            .listRowBackground(palette.glassElevatedTint)
+            .listRowBackground(rowBackground)
             .listRowSeparatorTint(palette.hairline)
 
             Section {
@@ -90,7 +94,7 @@ struct AuthorizedSourcesSettingsView: View {
                 Text("Ces bibliothèques publiques et libres de droits s'ouvrent dans un navigateur cloisonné strictement limité aux domaines indiqués.")
                     .foregroundStyle(palette.textSecondary)
             }
-            .listRowBackground(palette.glassElevatedTint)
+            .listRowBackground(rowBackground)
             .listRowSeparatorTint(palette.hairline)
         }
         .scrollContentBackground(.hidden)
@@ -288,6 +292,7 @@ private struct WebSourceEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var name: String
     @State private var baseURLString: String
@@ -315,6 +320,10 @@ private struct WebSourceEditorSheet: View {
 
     private var palette: LiquidGlassPalette {
         appearanceStore.palette
+    }
+
+    private var rowBackground: Color {
+        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var navigationTitle: String {
@@ -382,7 +391,7 @@ private struct WebSourceEditorSheet: View {
                     Text("Site HTTPS")
                         .foregroundStyle(palette.textSecondary)
                 }
-                .listRowBackground(palette.glassElevatedTint)
+                .listRowBackground(rowBackground)
                 .listRowSeparatorTint(palette.hairline)
 
                 Section {
@@ -403,7 +412,7 @@ private struct WebSourceEditorSheet: View {
                     Text("Séparez plusieurs domaines par des virgules ou des retours à la ligne. Si vous laissez ce champ vide, seul le domaine de l'URL de base sera autorisé.")
                         .foregroundStyle(palette.textSecondary)
                 }
-                .listRowBackground(palette.glassElevatedTint)
+                .listRowBackground(rowBackground)
                 .listRowSeparatorTint(palette.hairline)
 
                 if editingSource != nil {
@@ -415,7 +424,7 @@ private struct WebSourceEditorSheet: View {
                         Text("Visibilité")
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .listRowBackground(palette.glassElevatedTint)
+                    .listRowBackground(rowBackground)
                     .listRowSeparatorTint(palette.hairline)
                 }
 
@@ -448,7 +457,7 @@ private struct WebSourceEditorSheet: View {
                         }
                         .accessibilityHint("Supprime \(existing.name) de vos sites autorisés")
                     }
-                    .listRowBackground(palette.glassElevatedTint)
+                    .listRowBackground(rowBackground)
                 }
             }
             .scrollContentBackground(.hidden)

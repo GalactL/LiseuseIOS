@@ -442,7 +442,7 @@ final class EPUBReaderState {
         }
 
         let scaled = clampedGlobal * Double(chapterCount)
-        let targetChapter = Self.clampedChapterIndex(Int(floor(scaled)), chapterCount: chapterCount)
+        let targetChapter = Self.clampedChapterIndex(Int(floor(scaled + 1e-9)), chapterCount: chapterCount)
         let targetProgress = Self.clampedFraction(scaled - Double(targetChapter))
         goToChapter(targetChapter, progressFraction: targetProgress, startAtEnd: false, persist: true)
     }

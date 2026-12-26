@@ -84,8 +84,9 @@ struct ChapterScrubberView: View {
             let thumbCenterX = (Self.thumbDiameter / 2) + (usableWidth * CGFloat(displayedProgress))
 
             ZStack(alignment: .leading) {
-                trackLayer(width: totalWidth)
+                trackLayer(width: usableWidth)
                     .frame(height: Self.trackHeight)
+                    .offset(x: Self.thumbDiameter / 2)
 
                 Circle()
                     .fill(Color.white)

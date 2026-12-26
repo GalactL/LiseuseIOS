@@ -490,23 +490,25 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             }
             .clipShape(shape)
             .overlay {
-                if reduceTransparency {
-                    shape.strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
-                } else {
-                    ZStack {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [palette.insetHighlightTop, .clear],
-                                startPoint: .top,
-                                endPoint: .center
-                            ),
-                            lineWidth: 1
-                        )
-                        shape.strokeBorder(palette.glassBorder, lineWidth: 0.75)
-                        shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                Group {
+                    if reduceTransparency {
+                        shape.strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
+                    } else {
+                        ZStack {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [palette.insetHighlightTop, .clear],
+                                    startPoint: .top,
+                                    endPoint: .center
+                                ),
+                                lineWidth: 1
+                            )
+                            shape.strokeBorder(palette.glassBorder, lineWidth: 0.75)
+                            shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                        }
                     }
-                    .allowsHitTesting(false)
                 }
+                .allowsHitTesting(false)
             }
             .shadow(color: palette.shadowColor, radius: shadowRadius, x: 0, y: shadowYOffset)
     }
@@ -577,23 +579,25 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
             }
             .clipShape(shape)
             .overlay {
-                if reduceTransparency {
-                    shape.strokeBorder(palette.hairline, lineWidth: 1)
-                } else {
-                    ZStack {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [palette.insetHighlightTop, .clear],
-                                startPoint: .top,
-                                endPoint: .center
-                            ),
-                            lineWidth: 1
-                        )
-                        shape.strokeBorder(palette.border, lineWidth: 0.75)
-                        shape.stroke(palette.outerRim, lineWidth: 0.5)
+                Group {
+                    if reduceTransparency {
+                        shape.strokeBorder(palette.hairline, lineWidth: 1)
+                    } else {
+                        ZStack {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [palette.insetHighlightTop, .clear],
+                                    startPoint: .top,
+                                    endPoint: .center
+                                ),
+                                lineWidth: 1
+                            )
+                            shape.strokeBorder(palette.border, lineWidth: 0.75)
+                            shape.stroke(palette.outerRim, lineWidth: 0.5)
+                        }
                     }
-                    .allowsHitTesting(false)
                 }
+                .allowsHitTesting(false)
             }
             .shadow(color: palette.shadowColor, radius: shadowRadius, x: 0, y: shadowYOffset)
     }
