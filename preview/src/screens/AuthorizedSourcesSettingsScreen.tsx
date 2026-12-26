@@ -102,6 +102,8 @@ export function AuthorizedSourcesSettingsScreen({
     setEditorMode(null);
   };
 
+  const { border: _navBorder, ...navGlassSurface } = getGlassSurfaceStyle(theme, 'nav');
+
   const groupHeaderStyle: React.CSSProperties = {
     fontSize: 12,
     fontWeight: 600,
@@ -151,8 +153,10 @@ export function AuthorizedSourcesSettingsScreen({
       <header
         className="lg-glass-nav"
         style={{
-          ...getGlassSurfaceStyle(theme, 'nav'),
-          border: 'none',
+          ...navGlassSurface,
+          borderTop: 'none',
+          borderLeft: 'none',
+          borderRight: 'none',
           borderBottom: `1px solid ${theme.hairline}`,
           paddingTop: safeAreaTop + 4,
           paddingBottom: 8,

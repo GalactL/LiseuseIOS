@@ -55,6 +55,7 @@ export function IOSBottomSheet({
   const surfaceStyle = readerGlass
     ? getReaderGlassStyle(readerGlass, 'sheet')
     : getGlassSurfaceStyle(appTheme, 'elevated');
+  const { border: surfaceBorder, ...sheetSurfaceRest } = surfaceStyle;
   const surfaceClassName = readerGlass ? 'lg-glass-reader' : 'lg-glass-elevated';
   const fg = readerGlass ? readerGlass.textPrimary : appTheme.textPrimary;
   const hairline = readerGlass ? readerGlass.hairline : appTheme.hairline;
@@ -130,7 +131,10 @@ export function IOSBottomSheet({
             zIndex: 1,
             width: '100%',
             maxHeight: `${maxHeightPercent}%`,
-            ...surfaceStyle,
+            ...sheetSurfaceRest,
+            borderTop: surfaceBorder,
+            borderLeft: surfaceBorder,
+            borderRight: surfaceBorder,
             borderBottom: 'none',
             color: fg,
             borderTopLeftRadius: GLASS_RADII.sheet,

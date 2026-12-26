@@ -143,8 +143,10 @@ export function IOSAlertDialog({
                   width: '100%',
                   minHeight: 50,
                   padding: '12px 16px',
-                  border: 'none',
                   borderTop: idx > 0 ? `1px solid ${theme.hairline}` : 'none',
+                  borderRight: 'none',
+                  borderBottom: 'none',
+                  borderLeft: 'none',
                   background: 'transparent',
                   fontSize: 17,
                   fontWeight: action.role === 'destructive' ? 500 : 400,
@@ -290,8 +292,10 @@ export function IOSAlertDialog({
               onClick={onDismiss}
               style={{
                 minHeight: 44,
-                border: 'none',
+                borderTop: 'none',
                 borderRight: `1px solid ${theme.hairline}`,
+                borderBottom: 'none',
+                borderLeft: 'none',
                 background: 'transparent',
                 fontSize: 16,
                 fontWeight: 400,
@@ -336,11 +340,12 @@ export function IOSAlertDialog({
                   flex: 1,
                   minHeight: 44,
                   padding: '10px 12px',
-                  border: 'none',
                   borderTop:
                     actions.length !== 2 && idx > 0
                       ? `1px solid ${theme.hairline}`
                       : 'none',
+                  borderRight: 'none',
+                  borderBottom: 'none',
                   borderLeft:
                     actions.length === 2 && idx > 0
                       ? `1px solid ${theme.hairline}`
