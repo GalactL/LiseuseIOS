@@ -24,6 +24,15 @@
       "versions": [
         {
           "version": "0.1.0",
+          "buildVersion": "15",
+          "date": "2026-12-26T13:23:24Z",
+          "localizedDescription": "Version 0.1.0 (build 15) — Merge pull request #13 from GalactL/feat/issue-5-epub-reader",
+          "downloadURL": "https://github.com/GalactL/LiseuseIOS/releases/download/v0.1.0-b15/Liseuse.ipa",
+          "size": 1315294,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "0.1.0",
           "buildVersion": "12",
           "date": "2026-12-26T11:50:56Z",
           "localizedDescription": "Version 0.1.0 (build 12) — Merge pull request #12 from GalactL/feat/issue-7-web-sources",
