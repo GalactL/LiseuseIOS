@@ -37,10 +37,6 @@ struct PDFPageCanvasView: UIViewRepresentable {
         pdfView.displaysPageBreaks = false
         pdfView.pageShadowsEnabled = false
         pdfView.autoScales = true
-        pdfView.usePageViewController(
-            true,
-            withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 16]
-        )
 
         context.coordinator.attach(to: container)
         context.coordinator.apply(
@@ -119,7 +115,7 @@ final class PDFCanvasContainerView: UIView {
 
 // MARK: - Theme Rendering Effect
 
-/// Applies warm sepia multiply tinting or glare-free inverted night rendering on top
+/// Applies warm papier/sepia multiply tinting or glare-free inverted night rendering on top
 /// of `PDFPageCanvasView` without blocking touch delivery to `PDFView`.
 struct PDFThemeRenderModifier: ViewModifier {
     let theme: ReadingTheme
@@ -132,6 +128,12 @@ struct PDFThemeRenderModifier: ViewModifier {
         switch theme {
         case .papier:
             content
+                .overlay {
+                    EditorialPalette.papier
+                        .blendMode(.multiply)
+                        .allowsHitTesting(false)
+                }
+                .compositingGroup()
         case .sepia:
             content
                 .overlay {
@@ -201,7 +203,7 @@ extension PDFPageCanvasView {
         private var singleTapRecognizer: UITapGestureRecognizer?
         private var doubleTapRecognizer: UITapGestureRecognizer?
 
-        private var currentSpreadMode: PDFSpreadMode = .singlePage
+        private var currentSpreadMode: PDFSpreadMode?
         private var currentTransitionStyle: PageTransitionStyle = .slide
         private var currentAutoCropEnabled: Bool = false
 
@@ -252,6 +254,7 @@ extension PDFPageCanvasView {
             }
             singleTapRecognizer = nil
             doubleTapRecognizer = nil
+            currentSpreadMode = nil
             pdfView = nil
             containerView = nil
         }
@@ -279,11 +282,13 @@ extension PDFPageCanvasView {
                 restoreAllOriginalCropBoxes()
                 croppedDocument = document
                 currentAutoCropEnabled = autoCropMargins
-                currentSpreadMode = spreadMode
 
                 isApplyingProgrammaticChange = true
+                if spreadChanged {
+                    currentSpreadMode = spreadMode
+                    applySpreadMode(spreadMode, to: pdfView)
+                }
                 pdfView.document = document
-                applySpreadMode(spreadMode, to: pdfView)
 
                 if let document {
                     if autoCropMargins {
@@ -301,22 +306,22 @@ extension PDFPageCanvasView {
                 return
             }
 
-            guard let document = pdfView.document else {
-                return
-            }
-
-            var needsRefit = false
-
             if spreadChanged {
                 currentSpreadMode = spreadMode
                 isApplyingProgrammaticChange = true
                 applySpreadMode(spreadMode, to: pdfView)
-                if let targetPage = safePage(at: currentPageIndex, in: document) {
+                if let document = pdfView.document,
+                   let targetPage = safePage(at: currentPageIndex, in: document) {
                     pdfView.go(to: targetPage)
                 }
                 isApplyingProgrammaticChange = false
-                needsRefit = true
             }
+
+            guard let document = pdfView.document else {
+                return
+            }
+
+            var needsRefit = spreadChanged
 
             if autoCropChanged {
                 currentAutoCropEnabled = autoCropMargins
@@ -456,6 +461,8 @@ extension PDFPageCanvasView {
                     max(pageBounds.minY, pageBounds.maxY - targetRect.height)
                 )
 
+                let finalTargetRect = targetRect
+
                 UIView.animate(
                     withDuration: 0.24,
                     delay: 0,
@@ -463,7 +470,7 @@ extension PDFPageCanvasView {
                 ) {
                     pdfView.autoScales = false
                     pdfView.scaleFactor = targetScale
-                    pdfView.go(to: targetRect, on: currentPage)
+                    pdfView.go(to: finalTargetRect, on: currentPage)
                 } completion: { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, let pdfView = self.pdfView else {
@@ -643,9 +650,16 @@ extension PDFPageCanvasView {
         private func applySpreadMode(_ spreadMode: PDFSpreadMode, to pdfView: PDFView) {
             switch spreadMode {
             case .singlePage:
+                pdfView.usePageViewController(
+                    true,
+                    withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 16]
+                )
+                pdfView.displayDirection = .horizontal
                 pdfView.displayMode = .singlePage
                 pdfView.displaysAsBook = false
             case .twoUp:
+                pdfView.usePageViewController(false, withViewOptions: nil)
+                pdfView.displayDirection = .horizontal
                 pdfView.displayMode = .twoUp
                 pdfView.displaysAsBook = true
             }
@@ -656,14 +670,13 @@ extension PDFPageCanvasView {
             to pdfView: PDFView,
             container: PDFCanvasContainerView
         ) {
-            // In Sépia (.multiply) and Nuit (.colorInvert + .contrast + .brightness + .lighten),
-            // a white canvas ensures surrounding PDFView margins transform identically to white PDF paper
-            // into exact #F4ECD8 (Sépia) and #141413 (Nuit) without visible border seams.
+            // Across Papier (.multiply), Sépia (.multiply), and Nuit (.colorInvert + .contrast
+            // + .brightness + .lighten), a white canvas ensures surrounding PDFView margins
+            // transform identically to white PDF paper into exact #FAF8F4 (Papier), #F4ECD8
+            // (Sépia), and #141413 (Nuit) without visible border seams.
             let canvasColor: UIColor
             switch theme {
-            case .papier:
-                canvasColor = UIColor(theme.backgroundColor)
-            case .sepia, .nuit:
+            case .papier, .sepia, .nuit:
                 canvasColor = .white
             }
             pdfView.backgroundColor = canvasColor
