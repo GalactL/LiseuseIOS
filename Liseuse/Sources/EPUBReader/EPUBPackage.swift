@@ -23,6 +23,23 @@ struct EPUBPackage: Equatable, Sendable {
     let opfPath: String
     let chapters: [EPUBSpineChapter]
     let manifestByPath: [String: EPUBManifestItem]
+    let outline: [ReaderOutlineItem]
+
+    init(
+        title: String?,
+        author: String?,
+        opfPath: String,
+        chapters: [EPUBSpineChapter],
+        manifestByPath: [String: EPUBManifestItem],
+        outline: [ReaderOutlineItem] = []
+    ) {
+        self.title = title
+        self.author = author
+        self.opfPath = opfPath
+        self.chapters = chapters
+        self.manifestByPath = manifestByPath
+        self.outline = outline
+    }
 
     func chapterIndex(forArchivePath path: String) -> Int? {
         guard let normalized = ZIPArchiveReader.normalizeRelativePath(path) else {
@@ -34,6 +51,8 @@ struct EPUBPackage: Equatable, Sendable {
 
 enum EPUBPackageParser {
     private static let maxXMLBytes = 5 * 1024 * 1024
+    private static let maxOutlineDepth = 12
+    private static let maxOutlineNodes = 5_000
 
     static func parse(data: Data) throws -> (package: EPUBPackage, archive: ZIPArchiveReader) {
         let validated = try EPUBValidator.validate(data)
@@ -78,7 +97,7 @@ enum EPUBPackageParser {
             }
         }
 
-        let chapterTitlesByPath = extractChapterTitles(
+        let parsedTOC = extractTOCData(
             parsedOPF: parsedOPF,
             manifestByID: manifestByID,
             archive: archive
@@ -98,7 +117,7 @@ enum EPUBPackageParser {
                 idRef: idRef,
                 archivePath: item.archivePath,
                 mediaType: mediaType,
-                title: chapterTitlesByPath[item.archivePath]
+                title: parsedTOC.chapterTitlesByPath[item.archivePath]
             )
             chapters.append(chapter)
         }
@@ -107,15 +126,35 @@ enum EPUBPackageParser {
             throw VaultError.emptyEPUBSpine
         }
 
+        let outline = buildOutline(from: parsedTOC, chapters: chapters)
+
         let package = EPUBPackage(
             title: parsedOPF.title ?? validated.title,
             author: parsedOPF.author ?? validated.author,
             opfPath: opfPath,
             chapters: chapters,
-            manifestByPath: manifestByPath
+            manifestByPath: manifestByPath,
+            outline: outline
         )
 
         return (package: package, archive: archive)
+    }
+
+    static func extractFragment(from href: String) -> String? {
+        let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else {
+            return nil
+        }
+        let rawFragment = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawFragment.isEmpty, !rawFragment.contains("\0") else {
+            return nil
+        }
+        let decoded = (rawFragment.removingPercentEncoding ?? rawFragment)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !decoded.isEmpty, !decoded.contains("\0") else {
+            return nil
+        }
+        return decoded
     }
 
     static func resolveRelativeArchivePath(_ href: String, relativeTo baseArchivePath: String) -> String? {
@@ -256,12 +295,31 @@ enum EPUBPackageParser {
         return delegate.result()
     }
 
-    private static func extractChapterTitles(
+    private struct RawOutlineNode {
+        let title: String
+        let href: String?
+        let children: [RawOutlineNode]
+    }
+
+    private struct ParsedTOCSource {
+        let baseArchivePath: String
+        let nodes: [RawOutlineNode]
+    }
+
+    private struct ParsedTOCData {
+        let chapterTitlesByPath: [String: String]
+        let epub3Nav: ParsedTOCSource?
+        let epub2NCX: ParsedTOCSource?
+    }
+
+    private static func extractTOCData(
         parsedOPF: ParsedOPF,
         manifestByID: [String: EPUBManifestItem],
         archive: ZIPArchiveReader
-    ) -> [String: String] {
+    ) -> ParsedTOCData {
         var titlesByPath: [String: String] = [:]
+        var epub3Nav: ParsedTOCSource?
+        var epub2NCX: ParsedTOCSource?
 
         // 1. Prefer EPUB 3 Navigation Document (`properties` containing "nav")
         if let navItem = manifestByID.values.first(where: { item in
@@ -272,14 +330,14 @@ enum EPUBPackageParser {
         }),
            archive.containsEntry(named: navItem.archivePath),
            let navData = try? archive.extractEntry(named: navItem.archivePath, maxBytes: maxXMLBytes) {
-            let navEntries = parseEPUB3NavEntries(from: navData)
-            for entry in navEntries {
-                guard let resolvedPath = resolveRelativeArchivePath(entry.href, relativeTo: navItem.archivePath),
-                      let title = normalizedTitle(entry.title),
-                      titlesByPath[resolvedPath] == nil else {
-                    continue
-                }
-                titlesByPath[resolvedPath] = title
+            let navNodes = parseEPUB3NavTree(from: navData)
+            if !navNodes.isEmpty {
+                epub3Nav = ParsedTOCSource(baseArchivePath: navItem.archivePath, nodes: navNodes)
+                collectChapterTitles(
+                    from: navNodes,
+                    relativeTo: navItem.archivePath,
+                    into: &titlesByPath
+                )
             }
         }
 
@@ -296,22 +354,169 @@ enum EPUBPackageParser {
         if let ncxItem,
            archive.containsEntry(named: ncxItem.archivePath),
            let ncxData = try? archive.extractEntry(named: ncxItem.archivePath, maxBytes: maxXMLBytes) {
-            let ncxEntries = parseNCXEntries(from: ncxData)
-            for entry in ncxEntries {
-                guard let resolvedPath = resolveRelativeArchivePath(entry.href, relativeTo: ncxItem.archivePath),
-                      let title = normalizedTitle(entry.title),
-                      titlesByPath[resolvedPath] == nil else {
-                    continue
-                }
-                titlesByPath[resolvedPath] = title
+            let ncxNodes = parseNCXTree(from: ncxData)
+            if !ncxNodes.isEmpty {
+                epub2NCX = ParsedTOCSource(baseArchivePath: ncxItem.archivePath, nodes: ncxNodes)
+                collectChapterTitles(
+                    from: ncxNodes,
+                    relativeTo: ncxItem.archivePath,
+                    into: &titlesByPath
+                )
             }
         }
 
-        return titlesByPath
+        return ParsedTOCData(
+            chapterTitlesByPath: titlesByPath,
+            epub3Nav: epub3Nav,
+            epub2NCX: epub2NCX
+        )
     }
 
-    private static func parseEPUB3NavEntries(from data: Data) -> [(href: String, title: String)] {
-        let delegate = EPUB3NavXMLDelegate()
+    private static func collectChapterTitles(
+        from nodes: [RawOutlineNode],
+        relativeTo baseArchivePath: String,
+        into titlesByPath: inout [String: String]
+    ) {
+        for node in nodes {
+            if let href = node.href,
+               let resolvedPath = resolveRelativeArchivePath(href, relativeTo: baseArchivePath),
+               let title = normalizedTitle(node.title),
+               titlesByPath[resolvedPath] == nil {
+                titlesByPath[resolvedPath] = title
+            }
+            if !node.children.isEmpty {
+                collectChapterTitles(
+                    from: node.children,
+                    relativeTo: baseArchivePath,
+                    into: &titlesByPath
+                )
+            }
+        }
+    }
+
+    private static func buildOutline(
+        from tocData: ParsedTOCData,
+        chapters: [EPUBSpineChapter]
+    ) -> [ReaderOutlineItem] {
+        var chapterIndexByPath: [String: Int] = [:]
+        chapterIndexByPath.reserveCapacity(chapters.count)
+        for chapter in chapters where chapterIndexByPath[chapter.archivePath] == nil {
+            chapterIndexByPath[chapter.archivePath] = chapter.index
+        }
+
+        if let epub3Nav = tocData.epub3Nav {
+            var count = 0
+            let items = buildOutlineItems(
+                from: epub3Nav.nodes,
+                relativeTo: epub3Nav.baseArchivePath,
+                chapterIndexByPath: chapterIndexByPath,
+                level: 0,
+                pathPrefix: "nav",
+                nodeCount: &count
+            )
+            if !items.isEmpty {
+                return items
+            }
+        }
+
+        if let epub2NCX = tocData.epub2NCX {
+            var count = 0
+            return buildOutlineItems(
+                from: epub2NCX.nodes,
+                relativeTo: epub2NCX.baseArchivePath,
+                chapterIndexByPath: chapterIndexByPath,
+                level: 0,
+                pathPrefix: "ncx",
+                nodeCount: &count
+            )
+        }
+
+        return []
+    }
+
+    private static func buildOutlineItems(
+        from rawNodes: [RawOutlineNode],
+        relativeTo baseArchivePath: String,
+        chapterIndexByPath: [String: Int],
+        level: Int,
+        pathPrefix: String,
+        nodeCount: inout Int
+    ) -> [ReaderOutlineItem] {
+        guard level < maxOutlineDepth, nodeCount < maxOutlineNodes else {
+            return []
+        }
+
+        var items: [ReaderOutlineItem] = []
+        for (index, rawNode) in rawNodes.enumerated() {
+            guard nodeCount < maxOutlineNodes else {
+                break
+            }
+
+            let childPathPrefix = "\(pathPrefix).\(index)"
+            let destination: ReaderOutlineDestination?
+            if let href = rawNode.href,
+               let resolvedPath = resolveRelativeArchivePath(href, relativeTo: baseArchivePath),
+               let chapterIndex = chapterIndexByPath[resolvedPath] {
+                destination = .epubChapter(
+                    chapterIndex: chapterIndex,
+                    fragment: extractFragment(from: href)
+                )
+            } else {
+                destination = nil
+            }
+
+            guard let title = normalizedTitle(rawNode.title) else {
+                if !rawNode.children.isEmpty {
+                    let promoted = buildOutlineItems(
+                        from: rawNode.children,
+                        relativeTo: baseArchivePath,
+                        chapterIndexByPath: chapterIndexByPath,
+                        level: level,
+                        pathPrefix: childPathPrefix,
+                        nodeCount: &nodeCount
+                    )
+                    items.append(contentsOf: promoted)
+                }
+                continue
+            }
+
+            let countBeforeChildren = nodeCount
+            // Reserve 1 slot for this node if we end up keeping it
+            nodeCount += 1
+            let children = buildOutlineItems(
+                from: rawNode.children,
+                relativeTo: baseArchivePath,
+                chapterIndexByPath: chapterIndexByPath,
+                level: level + 1,
+                pathPrefix: childPathPrefix,
+                nodeCount: &nodeCount
+            )
+
+            guard destination != nil || !children.isEmpty else {
+                nodeCount = countBeforeChildren
+                continue
+            }
+
+            items.append(
+                ReaderOutlineItem(
+                    id: "epub-\(childPathPrefix)",
+                    title: title,
+                    level: level,
+                    destination: destination,
+                    pageNumberDisplay: nil,
+                    children: children
+                )
+            )
+        }
+
+        return items
+    }
+
+    private static func parseEPUB3NavTree(from data: Data) -> [RawOutlineNode] {
+        let delegate = EPUB3NavXMLDelegate(
+            maxDepth: maxOutlineDepth,
+            maxNodes: maxOutlineNodes
+        )
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.shouldProcessNamespaces = false
@@ -319,11 +524,14 @@ enum EPUBPackageParser {
         guard parser.parse() else {
             return []
         }
-        return delegate.tocEntries.isEmpty ? delegate.fallbackEntries : delegate.tocEntries
+        return delegate.tocRoots.isEmpty ? delegate.fallbackRoots : delegate.tocRoots
     }
 
-    private static func parseNCXEntries(from data: Data) -> [(href: String, title: String)] {
-        let delegate = EPUB2NCXXMLDelegate()
+    private static func parseNCXTree(from data: Data) -> [RawOutlineNode] {
+        let delegate = EPUB2NCXXMLDelegate(
+            maxDepth: maxOutlineDepth,
+            maxNodes: maxOutlineNodes
+        )
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.shouldProcessNamespaces = false
@@ -331,7 +539,7 @@ enum EPUBPackageParser {
         guard parser.parse() else {
             return []
         }
-        return delegate.entries
+        return delegate.roots
     }
 
     // MARK: - Internal Models & XML Delegates
@@ -521,15 +729,43 @@ enum EPUBPackageParser {
     }
 
     private final class EPUB3NavXMLDelegate: NSObject, XMLParserDelegate {
-        private(set) var tocEntries: [(href: String, title: String)] = []
-        private(set) var fallbackEntries: [(href: String, title: String)] = []
+        private enum LabelCollectionMode {
+            case anchor(depth: Int)
+            case span(depth: Int)
+        }
+
+        private struct LIFrame {
+            var title: String?
+            var href: String?
+            var children: [RawOutlineNode] = []
+            let isRecorded: Bool
+        }
+
+        private(set) var tocRoots: [RawOutlineNode] = []
+        private(set) var fallbackRoots: [RawOutlineNode] = []
+
+        private let maxDepth: Int
+        private let maxNodes: Int
 
         private var navDepth = 0
         private var tocNavDepth = 0
-        private var activeHref: String?
-        private var activeTitleBuffer = ""
         private var isCollectingFallbackNav = false
         private var hasSeenFallbackNav = false
+        private var totalCreatedNodes = 0
+
+        private var liStack: [LIFrame] = []
+        private var labelMode: LabelCollectionMode?
+        private var activeHref: String?
+        private var activeTitleBuffer = ""
+
+        init(maxDepth: Int, maxNodes: Int) {
+            self.maxDepth = maxDepth
+            self.maxNodes = maxNodes
+        }
+
+        private var isInActiveNav: Bool {
+            tocNavDepth > 0 || isCollectingFallbackNav
+        }
 
         func parser(
             _ parser: XMLParser,
@@ -554,24 +790,61 @@ enum EPUBPackageParser {
                 return
             }
 
-            if name == "a", (tocNavDepth > 0 || isCollectingFallbackNav), activeHref == nil {
+            guard isInActiveNav else {
+                return
+            }
+
+            if name == "li" {
+                let canRecord = liStack.count < maxDepth && totalCreatedNodes < maxNodes
+                if canRecord {
+                    totalCreatedNodes += 1
+                }
+                liStack.append(LIFrame(isRecorded: canRecord))
+                return
+            }
+
+            if let mode = labelMode {
+                switch mode {
+                case .anchor(let depth) where name == "a":
+                    labelMode = .anchor(depth: depth + 1)
+                case .span(let depth) where name == "span":
+                    labelMode = .span(depth: depth + 1)
+                default:
+                    break
+                }
+                return
+            }
+
+            guard let currentFrame = liStack.last,
+                  currentFrame.isRecorded,
+                  currentFrame.title == nil,
+                  currentFrame.href == nil else {
+                return
+            }
+
+            if name == "a" {
                 if let href = EPUBPackageParser.attributeValue(named: "href", in: attributeDict)?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                    !href.isEmpty {
                     activeHref = href
                     activeTitleBuffer = ""
+                    labelMode = .anchor(depth: 1)
                 }
+            } else if name == "span" {
+                activeHref = nil
+                activeTitleBuffer = ""
+                labelMode = .span(depth: 1)
             }
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            if activeHref != nil {
+            if labelMode != nil {
                 activeTitleBuffer.append(string)
             }
         }
 
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-            if activeHref != nil, let text = String(data: CDATABlock, encoding: .utf8) {
+            if labelMode != nil, let text = String(data: CDATABlock, encoding: .utf8) {
                 activeTitleBuffer.append(text)
             }
         }
@@ -584,14 +857,55 @@ enum EPUBPackageParser {
         ) {
             let name = EPUBPackageParser.localName(of: elementName)
 
-            if name == "a", let href = activeHref {
-                if tocNavDepth > 0 {
-                    tocEntries.append((href: href, title: activeTitleBuffer))
-                } else if isCollectingFallbackNav {
-                    fallbackEntries.append((href: href, title: activeTitleBuffer))
+            if let mode = labelMode {
+                switch mode {
+                case .anchor(let depth) where name == "a":
+                    if depth > 1 {
+                        labelMode = .anchor(depth: depth - 1)
+                    } else {
+                        if !liStack.isEmpty {
+                            let topIndex = liStack.count - 1
+                            liStack[topIndex].href = activeHref
+                            liStack[topIndex].title = activeTitleBuffer
+                        }
+                        activeHref = nil
+                        activeTitleBuffer = ""
+                        labelMode = nil
+                    }
+                    return
+                case .span(let depth) where name == "span":
+                    if depth > 1 {
+                        labelMode = .span(depth: depth - 1)
+                    } else {
+                        if !liStack.isEmpty {
+                            let topIndex = liStack.count - 1
+                            liStack[topIndex].title = activeTitleBuffer
+                        }
+                        activeHref = nil
+                        activeTitleBuffer = ""
+                        labelMode = nil
+                    }
+                    return
+                default:
+                    break
                 }
-                activeHref = nil
-                activeTitleBuffer = ""
+            }
+
+            if name == "li", isInActiveNav, let frame = liStack.popLast() {
+                if frame.isRecorded {
+                    let node = RawOutlineNode(
+                        title: frame.title ?? "",
+                        href: frame.href,
+                        children: frame.children
+                    )
+                    if !liStack.isEmpty {
+                        liStack[liStack.count - 1].children.append(node)
+                    } else if tocNavDepth > 0 {
+                        tocRoots.append(node)
+                    } else if isCollectingFallbackNav {
+                        fallbackRoots.append(node)
+                    }
+                }
                 return
             }
 
@@ -604,6 +918,10 @@ enum EPUBPackageParser {
                 }
                 if navDepth == 0 {
                     isCollectingFallbackNav = false
+                    liStack.removeAll()
+                    labelMode = nil
+                    activeHref = nil
+                    activeTitleBuffer = ""
                 }
             }
         }
@@ -613,15 +931,25 @@ enum EPUBPackageParser {
         private struct NavPointState {
             var title: String?
             var src: String?
-            var didEmit = false
+            var children: [RawOutlineNode] = []
+            let isRecorded: Bool
         }
 
-        private(set) var entries: [(href: String, title: String)] = []
+        private(set) var roots: [RawOutlineNode] = []
+
+        private let maxDepth: Int
+        private let maxNodes: Int
 
         private var navPointStack: [NavPointState] = []
         private var navLabelDepth = 0
         private var isInTextElement = false
         private var textBuffer = ""
+        private var totalCreatedNodes = 0
+
+        init(maxDepth: Int, maxNodes: Int) {
+            self.maxDepth = maxDepth
+            self.maxNodes = maxNodes
+        }
 
         func parser(
             _ parser: XMLParser,
@@ -634,7 +962,11 @@ enum EPUBPackageParser {
 
             switch name {
             case "navpoint":
-                navPointStack.append(NavPointState())
+                let canRecord = navPointStack.count < maxDepth && totalCreatedNodes < maxNodes
+                if canRecord {
+                    totalCreatedNodes += 1
+                }
+                navPointStack.append(NavPointState(isRecorded: canRecord))
             case "navlabel":
                 navLabelDepth += 1
             case "text" where navLabelDepth > 0 && !navPointStack.isEmpty:
@@ -647,7 +979,6 @@ enum EPUBPackageParser {
                     let topIndex = navPointStack.count - 1
                     if navPointStack[topIndex].src == nil {
                         navPointStack[topIndex].src = src
-                        emitTopIfReady()
                     }
                 }
             default:
@@ -681,7 +1012,6 @@ enum EPUBPackageParser {
                     let topIndex = navPointStack.count - 1
                     if navPointStack[topIndex].title == nil {
                         navPointStack[topIndex].title = textBuffer
-                        emitTopIfReady()
                     }
                 }
                 isInTextElement = false
@@ -689,24 +1019,21 @@ enum EPUBPackageParser {
             case "navlabel" where navLabelDepth > 0:
                 navLabelDepth -= 1
             case "navpoint":
-                _ = navPointStack.popLast()
+                if let frame = navPointStack.popLast(), frame.isRecorded {
+                    let node = RawOutlineNode(
+                        title: frame.title ?? "",
+                        href: frame.src,
+                        children: frame.children
+                    )
+                    if !navPointStack.isEmpty {
+                        navPointStack[navPointStack.count - 1].children.append(node)
+                    } else {
+                        roots.append(node)
+                    }
+                }
             default:
                 break
             }
-        }
-
-        private func emitTopIfReady() {
-            guard !navPointStack.isEmpty else {
-                return
-            }
-            let topIndex = navPointStack.count - 1
-            guard !navPointStack[topIndex].didEmit,
-                  let title = navPointStack[topIndex].title,
-                  let src = navPointStack[topIndex].src else {
-                return
-            }
-            navPointStack[topIndex].didEmit = true
-            entries.append((href: src, title: title))
         }
     }
 }
