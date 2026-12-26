@@ -13,6 +13,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
     let autoCropMargins: Bool
     let transitionStyle: PageTransitionStyle
     let spreadMode: PDFSpreadMode
+    let searchHighlight: PDFSearchHighlightRequest?
 
     @MainActor
     init(state: PDFReaderState, spreadMode: PDFSpreadMode) {
@@ -23,6 +24,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
         self.autoCropMargins = state.autoCropMargins
         self.transitionStyle = state.transitionStyle
         self.spreadMode = spreadMode
+        self.searchHighlight = state.pendingSearchHighlight
     }
 
     func makeCoordinator() -> Coordinator {
@@ -45,7 +47,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             theme: theme,
             autoCropMargins: autoCropMargins,
             transitionStyle: transitionStyle,
-            spreadMode: spreadMode
+            spreadMode: spreadMode,
+            searchHighlight: searchHighlight
         )
 
         return container
@@ -59,7 +62,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             theme: theme,
             autoCropMargins: autoCropMargins,
             transitionStyle: transitionStyle,
-            spreadMode: spreadMode
+            spreadMode: spreadMode,
+            searchHighlight: searchHighlight
         )
     }
 
@@ -213,6 +217,8 @@ extension PDFPageCanvasView {
         private var isApplyingProgrammaticChange: Bool = false
         private var navigationGeneration: UInt64 = 0
         private var wasZoomed: Bool = false
+        private var lastAppliedHighlightID: UUID? = nil
+        private var highlightClearTask: Task<Void, Never>? = nil
 
         private let observerBag = NotificationObserverBag()
 
@@ -240,6 +246,10 @@ extension PDFPageCanvasView {
         }
 
         func tearDown() {
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
+            lastAppliedHighlightID = nil
+            pdfView?.highlightedSelections = nil
             observerBag.removeAll()
             restoreAllOriginalCropBoxes()
             containerView?.onLayoutSizeChange = nil
@@ -265,7 +275,8 @@ extension PDFPageCanvasView {
             theme: ReadingTheme,
             autoCropMargins: Bool,
             transitionStyle: PageTransitionStyle,
-            spreadMode: PDFSpreadMode
+            spreadMode: PDFSpreadMode,
+            searchHighlight: PDFSearchHighlightRequest?
         ) {
             guard let pdfView, let containerView else {
                 return
@@ -279,6 +290,10 @@ extension PDFPageCanvasView {
             let autoCropChanged = currentAutoCropEnabled != autoCropMargins
 
             if documentChanged {
+                highlightClearTask?.cancel()
+                highlightClearTask = nil
+                lastAppliedHighlightID = nil
+                pdfView.highlightedSelections = nil
                 restoreAllOriginalCropBoxes()
                 croppedDocument = document
                 currentAutoCropEnabled = autoCropMargins
@@ -301,6 +316,10 @@ extension PDFPageCanvasView {
                 }
                 refitScale(in: pdfView, force: true)
                 isApplyingProgrammaticChange = false
+
+                if let document {
+                    applySearchHighlightIfNeeded(searchHighlight, in: pdfView, document: document)
+                }
 
                 schedulePostLayoutRefit()
                 return
@@ -356,6 +375,96 @@ extension PDFPageCanvasView {
             if needsRefit {
                 refitScale(in: pdfView, force: true)
             }
+
+            applySearchHighlightIfNeeded(searchHighlight, in: pdfView, document: document)
+        }
+
+        private func applySearchHighlightIfNeeded(
+            _ searchHighlight: PDFSearchHighlightRequest?,
+            in pdfView: PDFView,
+            document: PDFDocument
+        ) {
+            guard let searchHighlight else {
+                if lastAppliedHighlightID != nil {
+                    highlightClearTask?.cancel()
+                    highlightClearTask = nil
+                    lastAppliedHighlightID = nil
+                    pdfView.highlightedSelections = nil
+                }
+                return
+            }
+
+            guard searchHighlight.id != lastAppliedHighlightID else {
+                return
+            }
+
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
+            lastAppliedHighlightID = searchHighlight.id
+
+            guard let page = safePage(at: searchHighlight.pageIndex, in: document) else {
+                state.clearPendingSearchHighlight(id: searchHighlight.id)
+                return
+            }
+
+            var resolvedSelection: PDFSelection? = nil
+            if searchHighlight.matchRangeLength > 0 {
+                let candidate = page.selection(
+                    for: NSRange(
+                        location: searchHighlight.matchRangeLocation,
+                        length: searchHighlight.matchRangeLength
+                    )
+                )
+                if let candidate,
+                   !candidate.pages.isEmpty,
+                   !(candidate.string?.isEmpty ?? true) {
+                    resolvedSelection = candidate
+                }
+            }
+
+            if resolvedSelection == nil {
+                let normalizedQuery = BookSearchEngine.normalizeQuery(searchHighlight.query)
+                if !normalizedQuery.isEmpty {
+                    let matches = document.findString(
+                        normalizedQuery,
+                        withOptions: [.caseInsensitive, .diacriticInsensitive]
+                    )
+                    resolvedSelection = matches.first { $0.pages.contains(page) }
+                }
+            }
+
+            if displayedPageIndex(in: pdfView, document: document) != searchHighlight.pageIndex {
+                isApplyingProgrammaticChange = true
+                pdfView.go(to: page)
+                isApplyingProgrammaticChange = false
+            }
+
+            guard let selection = resolvedSelection else {
+                pdfView.highlightedSelections = nil
+                state.clearPendingSearchHighlight(id: searchHighlight.id)
+                return
+            }
+
+            selection.color = UIColor(red: 0.91, green: 0.72, blue: 0.19, alpha: 0.45)
+            pdfView.highlightedSelections = [selection]
+            if state.isZoomed {
+                isApplyingProgrammaticChange = true
+                pdfView.go(to: selection)
+                isApplyingProgrammaticChange = false
+            }
+
+            let highlightID = searchHighlight.id
+            highlightClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !Task.isCancelled, let self else {
+                    return
+                }
+                if self.lastAppliedHighlightID == highlightID {
+                    self.pdfView?.highlightedSelections = nil
+                    self.lastAppliedHighlightID = nil
+                }
+                self.state.clearPendingSearchHighlight(id: highlightID)
+            }
         }
 
         // MARK: - Gestures
@@ -390,6 +499,8 @@ extension PDFPageCanvasView {
                 return
             }
 
+            state.onUserActivity?()
+
             let location = recognizer.location(in: pdfView)
             let containerWidth = pdfView.bounds.width
             let zone = PDFTouchZone.resolve(tapX: location.x, containerWidth: containerWidth)
@@ -408,6 +519,8 @@ extension PDFPageCanvasView {
                   let currentPage = pdfView.currentPage else {
                 return
             }
+
+            state.onUserActivity?()
 
             let fitScale = pdfView.scaleFactorForSizeToFit
             guard fitScale.isFinite, fitScale > 0 else {
@@ -537,6 +650,8 @@ extension PDFPageCanvasView {
             guard newIndex != NSNotFound, newIndex >= 0, newIndex < document.pageCount else {
                 return
             }
+
+            state.onUserActivity?()
 
             if state.currentPageIndex != newIndex {
                 state.goToPage(newIndex)

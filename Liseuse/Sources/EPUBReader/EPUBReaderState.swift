@@ -1,6 +1,19 @@
 import Foundation
 import Observation
 
+struct EPUBSearchHighlightRequest: Equatable, Sendable {
+    let id: UUID
+    let chapterIndex: Int
+    let occurrenceIndexInChapter: Int
+    let query: String
+}
+
+struct EPUBFragmentJumpRequest: Equatable, Sendable {
+    let id: UUID
+    let chapterIndex: Int
+    let fragment: String
+}
+
 @MainActor
 @Observable
 final class EPUBReaderState {
@@ -25,7 +38,11 @@ final class EPUBReaderState {
     var isHUDVisible: Bool = false
     var brightness: Double = 0.5
     var isAdjustingBrightness: Bool = false
+    var pendingFragmentJump: EPUBFragmentJumpRequest? = nil
+    var pendingSearchHighlight: EPUBSearchHighlightRequest? = nil
     var errorMessage: String? = nil
+
+    @ObservationIgnored var onUserActivity: (@MainActor () -> Void)? = nil
 
     private let openSessionClosure: @MainActor (UUID) throws -> DecryptedEPUBSession
     private let persistBookStateClosure: @MainActor (
@@ -49,6 +66,10 @@ final class EPUBReaderState {
 
     var package: EPUBPackage? {
         session?.package
+    }
+
+    var outlineItems: [ReaderOutlineItem] {
+        package?.outline ?? []
     }
 
     var currentChapter: EPUBSpineChapter? {
@@ -223,6 +244,8 @@ final class EPUBReaderState {
         }
         session?.close()
         session = nil
+        pendingFragmentJump = nil
+        pendingSearchHighlight = nil
         hasOpenedSession = false
     }
 
@@ -271,6 +294,7 @@ final class EPUBReaderState {
         startAtEnd: Bool = false,
         persist: Bool = true
     ) {
+        onUserActivity?()
         guard chapterCount > 0 else {
             return
         }
@@ -288,12 +312,83 @@ final class EPUBReaderState {
         }
     }
 
+    func goToOutlineDestination(chapterIndex: Int, fragment: String?) {
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedIndex = Self.clampedChapterIndex(chapterIndex, chapterCount: chapterCount)
+        let trimmedFragment = fragment?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let trimmedFragment, !trimmedFragment.isEmpty {
+            pendingFragmentJump = EPUBFragmentJumpRequest(
+                id: UUID(),
+                chapterIndex: clampedIndex,
+                fragment: trimmedFragment
+            )
+        } else {
+            pendingFragmentJump = nil
+        }
+
+        goToChapter(clampedIndex, progressFraction: 0.0, startAtEnd: false, persist: true)
+    }
+
+    func jumpToSearchResult(
+        chapterIndex: Int,
+        occurrenceIndexInChapter: Int,
+        query: String
+    ) {
+        onUserActivity?()
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedIndex = Self.clampedChapterIndex(chapterIndex, chapterCount: chapterCount)
+        isHUDVisible = false
+        pendingSearchHighlight = EPUBSearchHighlightRequest(
+            id: UUID(),
+            chapterIndex: clampedIndex,
+            occurrenceIndexInChapter: max(0, occurrenceIndexInChapter),
+            query: query
+        )
+        if clampedIndex != currentChapterIndex {
+            goToChapter(clampedIndex, progressFraction: 0.0, startAtEnd: false, persist: true)
+        }
+    }
+
+    func clearPendingFragmentJump(id: UUID) {
+        if pendingFragmentJump?.id == id {
+            pendingFragmentJump = nil
+        }
+    }
+
+    func clearPendingSearchHighlight(id: UUID) {
+        if pendingSearchHighlight?.id == id {
+            pendingSearchHighlight = nil
+        }
+    }
+
+    func currentChapterExcerpt() -> String? {
+        guard let session,
+              !session.isClosed,
+              let chapter = currentChapter,
+              let data = try? session.resourceData(at: chapter.archivePath),
+              let html = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .isoLatin1) else {
+            return nil
+        }
+        let plainText = BookSearchEngine.extractPlainText(fromHTML: html)
+        return BookSearchEngine.makeEPUBExcerpt(
+            fromPlainText: plainText,
+            progressFraction: chapterProgressFraction
+        )
+    }
+
     func updateChapterPagination(
         pageIndex: Int,
         pageCount: Int,
         progressFraction: Double,
         persist: Bool = true
     ) {
+        onUserActivity?()
         let safePageCount = max(1, pageCount)
         let clampedPageIndex = min(max(pageIndex, 0), safePageCount - 1)
         let clampedProgress = Self.clampedFraction(progressFraction)
@@ -314,6 +409,7 @@ final class EPUBReaderState {
     }
 
     func seekToGlobalProgress(_ fraction: Double) {
+        onUserActivity?()
         guard chapterCount > 0 else {
             return
         }
@@ -351,21 +447,25 @@ final class EPUBReaderState {
     // MARK: - HUD & Typography Preferences
 
     func toggleHUD() {
+        onUserActivity?()
         isHUDVisible.toggle()
     }
 
     func setTheme(_ newTheme: ReadingTheme) {
+        onUserActivity?()
         theme = newTheme
         persistCurrentBookState()
         persistCurrentPreferences()
     }
 
     func setFontFamily(_ newFontFamily: ReaderFontFamily) {
+        onUserActivity?()
         fontFamily = newFontFamily
         persistCurrentPreferences()
     }
 
     func setFontSizePoints(_ newSize: Double) {
+        onUserActivity?()
         fontSizePoints = EPUBTypographyLimits.clampFontSize(newSize)
         persistCurrentPreferences()
     }
@@ -379,11 +479,13 @@ final class EPUBReaderState {
     }
 
     func setLineSpacing(_ newLineSpacing: ReaderLineSpacing) {
+        onUserActivity?()
         lineSpacing = newLineSpacing
         persistCurrentPreferences()
     }
 
     func setPrefersTwoColumnsInLandscape(_ enabled: Bool) {
+        onUserActivity?()
         prefersTwoColumnsInLandscape = enabled
         persistCurrentPreferences()
     }

@@ -6,6 +6,11 @@ struct PDFReaderHUDView: View {
     let state: PDFReaderState
     let onClose: () -> Void
     let onOpenDisplaySettings: () -> Void
+    let isCurrentPageBookmarked: Bool
+    let onToggleBookmark: () -> Void
+    let onOpenBookmarks: () -> Void
+    let onOpenOutline: () -> Void
+    let onOpenSearch: () -> Void
 
     @State private var scrubbedPageIndex: Double? = nil
     @State private var isScrubbing: Bool = false
@@ -13,11 +18,21 @@ struct PDFReaderHUDView: View {
     init(
         state: PDFReaderState,
         onClose: @escaping () -> Void,
-        onOpenDisplaySettings: @escaping () -> Void
+        onOpenDisplaySettings: @escaping () -> Void,
+        isCurrentPageBookmarked: Bool = false,
+        onToggleBookmark: @escaping () -> Void = {},
+        onOpenBookmarks: @escaping () -> Void = {},
+        onOpenOutline: @escaping () -> Void = {},
+        onOpenSearch: @escaping () -> Void = {}
     ) {
         self.state = state
         self.onClose = onClose
         self.onOpenDisplaySettings = onOpenDisplaySettings
+        self.isCurrentPageBookmarked = isCurrentPageBookmarked
+        self.onToggleBookmark = onToggleBookmark
+        self.onOpenBookmarks = onOpenBookmarks
+        self.onOpenOutline = onOpenOutline
+        self.onOpenSearch = onOpenSearch
     }
 
     private var theme: ReadingTheme {
@@ -61,6 +76,15 @@ struct PDFReaderHUDView: View {
             return EditorialPalette.encre.opacity(0.14)
         case .nuit:
             return EditorialPalette.encreNuit.opacity(0.14)
+        }
+    }
+
+    private var bookmarkActiveColor: Color {
+        switch theme {
+        case .papier, .sepia:
+            return Color(hex: 0x9A6B16)
+        case .nuit:
+            return Color(hex: 0xE5B84B)
         }
     }
 
@@ -123,19 +147,44 @@ struct PDFReaderHUDView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                reservedToolButton(
-                    systemImage: "bookmark",
-                    label: "Marque-pages (bientôt disponible)"
-                )
-                reservedToolButton(
-                    systemImage: "list.bullet",
-                    label: "Sommaire (bientôt disponible)"
-                )
-                reservedToolButton(
-                    systemImage: "magnifyingglass",
-                    label: "Rechercher (bientôt disponible)"
-                )
+            HStack(spacing: 0) {
+                Button(action: onToggleBookmark) {
+                    Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(isCurrentPageBookmarked ? bookmarkActiveColor : primaryColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(action: onOpenBookmarks) {
+                        Label("Voir les marque-pages", systemImage: "bookmark")
+                    }
+                }
+                .accessibilityLabel("Marque-page")
+                .accessibilityValue(isCurrentPageBookmarked ? "Enregistré" : "Non enregistré")
+                .accessibilityHint("Ajoute ou retire un marque-page sur cette page. Appui long pour voir tous les marque-pages.")
+                .accessibilityAddTraits(isCurrentPageBookmarked ? .isSelected : [])
+
+                Button(action: onOpenOutline) {
+                    Image(systemName: "list.bullet")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(primaryColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Sommaire et marque-pages")
+
+                Button(action: onOpenSearch) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(primaryColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rechercher dans le livre")
 
                 Button(action: onOpenDisplaySettings) {
                     Image(systemName: "textformat.size")
@@ -162,20 +211,6 @@ struct PDFReaderHUDView: View {
         .shadow(color: Color.black.opacity(theme == .nuit ? 0.32 : 0.08), radius: 10, x: 0, y: 4)
         .padding(.horizontal, 12)
         .padding(.top, 8)
-    }
-
-    private func reservedToolButton(systemImage: String, label: String) -> some View {
-        Button(action: {}) {
-            Image(systemName: systemImage)
-                .font(.subheadline)
-                .foregroundStyle(primaryColor)
-                .frame(width: 34, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(true)
-        .opacity(0.42)
-        .accessibilityLabel(label)
     }
 
     // MARK: - Bottom Bar
