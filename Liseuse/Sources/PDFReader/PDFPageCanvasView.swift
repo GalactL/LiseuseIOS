@@ -15,12 +15,14 @@ struct PDFPageCanvasView: UIViewRepresentable {
     let spreadMode: PDFSpreadMode
     let searchHighlight: PDFSearchHighlightRequest?
     let zoomResetTrigger: Int
+    let previousPageTrigger: Int
     var onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
 
     @MainActor
     init(
         state: PDFReaderState,
         spreadMode: PDFSpreadMode,
+        previousPageTrigger: Int = 0,
         onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
     ) {
         self.state = state
@@ -32,6 +34,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
         self.spreadMode = spreadMode
         self.searchHighlight = state.pendingSearchHighlight
         self.zoomResetTrigger = state.zoomResetTrigger
+        self.previousPageTrigger = previousPageTrigger
         self.onRequestDictionaryLookup = onRequestDictionaryLookup
     }
 
@@ -60,7 +63,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             transitionStyle: transitionStyle,
             spreadMode: spreadMode,
             searchHighlight: searchHighlight,
-            zoomResetTrigger: zoomResetTrigger
+            zoomResetTrigger: zoomResetTrigger,
+            previousPageTrigger: previousPageTrigger
         )
 
         return container
@@ -77,7 +81,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             transitionStyle: transitionStyle,
             spreadMode: spreadMode,
             searchHighlight: searchHighlight,
-            zoomResetTrigger: zoomResetTrigger
+            zoomResetTrigger: zoomResetTrigger,
+            previousPageTrigger: previousPageTrigger
         )
     }
 
@@ -271,6 +276,7 @@ extension PDFPageCanvasView {
         private var navigationGeneration: UInt64 = 0
         private var wasZoomed: Bool = false
         private var lastAppliedZoomResetTrigger: Int
+        private var lastPreviousPageTrigger: Int = 0
         private var lastAppliedHighlightID: UUID? = nil
         private var highlightClearTask: Task<Void, Never>? = nil
 
@@ -347,7 +353,8 @@ extension PDFPageCanvasView {
             transitionStyle: PageTransitionStyle,
             spreadMode: PDFSpreadMode,
             searchHighlight: PDFSearchHighlightRequest?,
-            zoomResetTrigger: Int
+            zoomResetTrigger: Int,
+            previousPageTrigger: Int
         ) {
             guard let pdfView, let containerView else {
                 return
@@ -362,6 +369,7 @@ extension PDFPageCanvasView {
 
             if documentChanged {
                 lastAppliedZoomResetTrigger = zoomResetTrigger
+                lastPreviousPageTrigger = previousPageTrigger
                 highlightClearTask?.cancel()
                 highlightClearTask = nil
                 lastAppliedHighlightID = nil
@@ -452,6 +460,24 @@ extension PDFPageCanvasView {
             }
 
             applySearchHighlightIfNeeded(searchHighlight, in: pdfView, document: document)
+
+            if previousPageTrigger != lastPreviousPageTrigger {
+                lastPreviousPageTrigger = previousPageTrigger
+                Task { @MainActor [weak self] in
+                    guard let self, let pdfView = self.pdfView else { return }
+                    if pdfView.currentSelection != nil {
+                        pdfView.clearSelection()
+                        self.state.onUserActivity?()
+                        return
+                    }
+                    let step = self.navigationStep(for: .previousPage)
+                    self.state.handleTap(
+                        at: 1,
+                        containerWidth: max(pdfView.bounds.width, 1),
+                        step: step
+                    )
+                }
+            }
         }
 
         private func applySearchHighlightIfNeeded(

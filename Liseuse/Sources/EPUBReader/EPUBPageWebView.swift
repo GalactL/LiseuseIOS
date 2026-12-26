@@ -17,7 +17,7 @@ struct EPUBPageWebView: UIViewRepresentable {
     let previousPageTrigger: Int
     let pendingFragmentJump: EPUBFragmentJumpRequest?
     let pendingSearchHighlight: EPUBSearchHighlightRequest?
-    let onRequestDictionaryLookup: ((String) -> Void)?
+    let onRequestDictionaryLookup: (@MainActor (String) -> Void)?
 
     @MainActor
     init(state: EPUBReaderState, twoColumns: Bool) {
@@ -34,7 +34,7 @@ struct EPUBPageWebView: UIViewRepresentable {
         state: EPUBReaderState,
         twoColumns: Bool,
         previousPageTrigger: Int,
-        onRequestDictionaryLookup: ((String) -> Void)? = nil
+        onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
     ) {
         self.state = state
         self.session = state.session
@@ -129,11 +129,13 @@ final class EPUBDictionaryWebView: WKWebView {
     private static let defineActionIdentifier = UIAction.Identifier("com.galactl.liseuse.epub.define")
     private static let defineMenuIdentifier = UIMenu.Identifier("com.galactl.liseuse.epub.defineMenu")
 
-    var onDefineSelectedText: (() -> Void)?
+    var canDefineCurrentSelection: Bool = false
+    var onDefineSelectedText: (@MainActor () -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .context,
+              canDefineCurrentSelection,
               onDefineSelectedText != nil,
               builder.menu(for: Self.defineMenuIdentifier) == nil else {
             return
@@ -265,7 +267,7 @@ extension EPUBPageWebView {
 
         var state: EPUBReaderState
         let schemeHandler: EPUBURLSchemeHandler
-        var onRequestDictionaryLookup: ((String) -> Void)?
+        var onRequestDictionaryLookup: (@MainActor (String) -> Void)?
 
         private weak var containerView: EPUBPageContainerView?
         private weak var webView: WKWebView?
@@ -316,7 +318,7 @@ extension EPUBPageWebView {
         init(
             state: EPUBReaderState,
             typography: EPUBTypographySettings,
-            onRequestDictionaryLookup: ((String) -> Void)? = nil
+            onRequestDictionaryLookup: (@MainActor (String) -> Void)? = nil
         ) {
             self.state = state
             self.currentTypography = typography
@@ -362,6 +364,7 @@ extension EPUBPageWebView {
             containerView?.onLayoutSizeChange = nil
 
             if let webView {
+                (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
                 (webView as? EPUBDictionaryWebView)?.onDefineSelectedText = nil
                 webView.configuration.userContentController.removeScriptMessageHandler(
                     forName: Self.selectionMessageName,
@@ -439,6 +442,7 @@ extension EPUBPageWebView {
                 isChapterLoaded = false
                 hasActiveDOMSelection = false
                 lastSelectionClearedAt = nil
+                (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
                 return
             }
 
@@ -625,6 +629,7 @@ extension EPUBPageWebView {
             needsInitialPaginationAfterLayout = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
             currentlyLoadingChapterPath = chapter.archivePath
             webView.alpha = 0.0
             webView.load(URLRequest(url: chapterURL))
@@ -803,6 +808,10 @@ extension EPUBPageWebView {
                 return
             }
 
+            let text = body["text"] as? String
+            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = active
+                && ReaderDictionaryPolicy.isLookupCandidate(text)
+
             if active {
                 hasActiveDOMSelection = true
                 lastSelectionClearedAt = nil
@@ -847,6 +856,7 @@ extension EPUBPageWebView {
                 lastSelectionClearedAt = Date()
             }
             hasActiveDOMSelection = false
+            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
         }
 
         // MARK: - Pagination & Live Reflow (.defaultClient)
@@ -1035,9 +1045,13 @@ extension EPUBPageWebView {
                 window.__liseuseSelectionInstalled = true;
                 document.addEventListener('selectionchange', function() {
                   var sel = window.getSelection ? window.getSelection() : null;
-                  var active = Boolean(sel && String(sel.toString()).trim().length > 0);
+                  var rawText = sel ? String(sel.toString()) : '';
+                  var active = rawText.trim().length > 0;
                   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers['liseuseSelection']) {
-                    window.webkit.messageHandlers['liseuseSelection'].postMessage({ active: active });
+                    window.webkit.messageHandlers['liseuseSelection'].postMessage({
+                      active: active,
+                      text: rawText.slice(0, 120)
+                    });
                   }
                 });
               }

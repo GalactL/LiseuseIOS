@@ -24,6 +24,7 @@ struct PDFReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
+    @State private var previousPageTrigger: Int = 0
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -110,6 +111,7 @@ struct PDFReaderView: View {
                     PDFPageCanvasView(
                         state: readerState,
                         spreadMode: spreadMode,
+                        previousPageTrigger: previousPageTrigger,
                         onRequestDictionaryLookup: { term in
                             sessionTracker.registerActivity()
                             dictionaryLookupRequest = DictionaryLookupRequest(term: term)
@@ -389,12 +391,7 @@ struct PDFReaderView: View {
                     readerState.handleDoubleTap()
                 }
                 .onTapGesture(count: 1) {
-                    let step = spreadMode == .twoUp ? 2 : 1
-                    readerState.handleTap(
-                        at: 1,
-                        containerWidth: max(containerSize.width, 1),
-                        step: step
-                    )
+                    previousPageTrigger &+= 1
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)

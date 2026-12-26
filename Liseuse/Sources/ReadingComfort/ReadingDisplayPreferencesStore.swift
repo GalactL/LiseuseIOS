@@ -162,7 +162,7 @@ struct ReaderDiscreteFooterBar: View {
     let progressText: String
     let textColor: Color
     let isHUDVisible: Bool
-    let onCycleTap: (() -> Void)?
+    let onCycleTap: (@MainActor () -> Void)?
 
     init(
         preferences: ReadingDisplayPreferencesStore,
@@ -170,7 +170,7 @@ struct ReaderDiscreteFooterBar: View {
         progressText: String,
         textColor: Color,
         isHUDVisible: Bool,
-        onCycleTap: (() -> Void)? = nil
+        onCycleTap: (@MainActor () -> Void)? = nil
     ) {
         self.preferences = preferences
         self.estimate = estimate
