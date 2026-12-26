@@ -166,9 +166,18 @@ final class LiseuseScreenshotTests: XCTestCase {
             description: "Barre de navigation Statistiques"
         )
         waitForElement(
-            app.staticTexts["Vue d'ensemble"],
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Vue d'ensemble"))
+                .firstMatch,
             timeout: 10,
             description: "Section Vue d'ensemble Statistiques"
+        )
+        waitForElement(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Aujourd'hui"))
+                .firstMatch,
+            timeout: 10,
+            description: "Carte statistique Aujourd'hui"
         )
         pause(0.6)
         captureScreenshot(named: "10-statistiques.png")
@@ -181,7 +190,14 @@ final class LiseuseScreenshotTests: XCTestCase {
             description: "Barre de navigation Réglages"
         )
         waitForElement(
-            app.staticTexts["Sécurité et confidentialité"],
+            app.switches["Internet Archive"],
+            timeout: 10,
+            description: "Interrupteur Internet Archive dans Réglages"
+        )
+        waitForElement(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Sécurité et confidentialité"))
+                .firstMatch,
             timeout: 10,
             description: "Section Sécurité et confidentialité"
         )
@@ -189,21 +205,22 @@ final class LiseuseScreenshotTests: XCTestCase {
         captureScreenshot(named: "11-reglages.png")
 
         // 12. Écran Sites autorisés
-        let authorizedSitesRow = app.buttons
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Sites autorisés"))
-            .firstMatch
-        let fallbackAuthorizedSitesRow = app.cells.buttons
-            .matching(NSPredicate(format: "label CONTAINS %@", "Sites autorisés"))
-            .firstMatch
-        if authorizedSitesRow.waitForExistence(timeout: 8) {
+        let authorizedSitesPredicate = NSPredicate(
+            format: "label BEGINSWITH[cd] %@",
+            "Sites autorisés, "
+        )
+        let authorizedSitesCandidates: [XCUIElement] = [
+            app.buttons.matching(authorizedSitesPredicate).firstMatch,
+            app.cells.matching(authorizedSitesPredicate).firstMatch,
+            app.links.matching(authorizedSitesPredicate).firstMatch,
+            app.cells.buttons.matching(authorizedSitesPredicate).firstMatch
+        ]
+        if let authorizedSitesRow = waitForAnyElement(
+            authorizedSitesCandidates,
+            timeout: 10,
+            description: "Ligne Sites autorisés dans Réglages"
+        ) {
             authorizedSitesRow.tap()
-        } else {
-            waitForElement(
-                fallbackAuthorizedSitesRow,
-                timeout: 8,
-                description: "Ligne Sites autorisés dans Réglages"
-            )
-            fallbackAuthorizedSitesRow.tap()
         }
         waitForElement(
             app.navigationBars["Sites autorisés"],
@@ -211,7 +228,14 @@ final class LiseuseScreenshotTests: XCTestCase {
             description: "Barre de navigation Sites autorisés"
         )
         waitForElement(
-            app.staticTexts["Sources francophones recommandées"],
+            app.buttons["Ajouter un site autorisé"],
+            timeout: 10,
+            description: "Bouton Ajouter un site autorisé"
+        )
+        waitForElement(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Sources francophones recommandées"))
+                .firstMatch,
             timeout: 10,
             description: "Section Sources francophones recommandées"
         )
@@ -351,10 +375,19 @@ final class LiseuseScreenshotTests: XCTestCase {
         guard settingsButton.exists else {
             return
         }
+
         tapCenter(of: app)
-        let deadline = Date().addingTimeInterval(3.0)
-        while settingsButton.exists && Date() < deadline {
+        let firstDeadline = Date().addingTimeInterval(1.5)
+        while settingsButton.exists && Date() < firstDeadline {
             pause(0.15)
+        }
+
+        if settingsButton.exists {
+            tapCenter(of: app)
+            let retryDeadline = Date().addingTimeInterval(2.5)
+            while settingsButton.exists && Date() < retryDeadline {
+                pause(0.15)
+            }
         }
     }
 
@@ -453,6 +486,34 @@ final class LiseuseScreenshotTests: XCTestCase {
             file: file,
             line: line
         )
+    }
+
+    @MainActor
+    private func waitForAnyElement(
+        _ candidates: [XCUIElement],
+        timeout: TimeInterval,
+        description: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let match = candidates.first(where: { $0.exists }) {
+                return match
+            }
+            pause(0.15)
+        } while Date() < deadline
+
+        if let match = candidates.first(where: { $0.exists }) {
+            return match
+        }
+
+        XCTFail(
+            "Élément introuvable après \(timeout)s : \(description)",
+            file: file,
+            line: line
+        )
+        return nil
     }
 
     private func pause(_ seconds: TimeInterval) {
