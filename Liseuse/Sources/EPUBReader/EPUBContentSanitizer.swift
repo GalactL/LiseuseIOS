@@ -16,6 +16,11 @@ enum EPUBContentSanitizer {
 
     private static let allForbiddenTags: Set<String> = forbiddenContainerTags.union(forbiddenVoidTags)
 
+    private static let htmlVoidElements: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr"
+    ]
+
     private static let externalImportRegex = try! NSRegularExpression(
         pattern: #"@import\s+(?:url\(\s*)?["']?\s*(?:https?:|//|javascript:|vbscript:|file:|ftp:)[^;]*;?"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators]
@@ -34,6 +39,11 @@ enum EPUBContentSanitizer {
     private static let inlineStyleHTMLTagRegex = try! NSRegularExpression(
         pattern: #"<[^<>]*>"#,
         options: [.dotMatchesLineSeparators]
+    )
+
+    private static let cdataWrapperRegex = try! NSRegularExpression(
+        pattern: #"/\*\s*<!\[CDATA\[\s*\*/|/\*\s*\]\]>\s*\*/|<!\[CDATA\[|\]\]>"#,
+        options: []
     )
 
     private static let openHeadTagRegex = try! NSRegularExpression(
@@ -193,7 +203,8 @@ enum EPUBContentSanitizer {
     }
 
     private static func sanitizeInlineStyleBody(_ rawCSS: String) -> String {
-        var current = sanitizeCSS(rawCSS)
+        var current = replaceMatches(of: cdataWrapperRegex, in: rawCSS, with: "")
+        current = sanitizeCSS(current)
         if current.contains("<") {
             var stabilized = false
             for _ in 0..<16 {
@@ -207,6 +218,7 @@ enum EPUBContentSanitizer {
             if !stabilized {
                 return ""
             }
+            current = sanitizeCSS(current)
             current = current.replacingOccurrences(of: "<", with: "\\3C ")
         }
         return current
@@ -732,9 +744,16 @@ enum EPUBContentSanitizer {
             }
         }
         if isSelfClosing {
-            rebuilt.append(" /")
+            if htmlVoidElements.contains(lowerTagName) {
+                rebuilt.append(" />")
+            } else {
+                rebuilt.append("></")
+                rebuilt.append(tagName)
+                rebuilt.append(">")
+            }
+        } else {
+            rebuilt.append(">")
         }
-        rebuilt.append(">")
         return rebuilt
     }
 

@@ -456,6 +456,70 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
         XCTAssertFalse(sanitized.lowercased().contains("<script"))
     }
 
+    func testSanitizeChapterHTMLExpandsSelfClosingNonVoidElementsAndPreservesEPUB2CDATAStyles() {
+        let typography = EPUBTypographySettings()
+
+        // 1. XML self-closing non-void elements expand to explicit open+close tags for text/html,
+        // while HTML void elements remain void without bogus closing tags.
+        let selfClosingXHTML = #"<head><title/></head><body><p><a id="a"/>Texte</p><span class="sc" /><br/><svg><path d="M0 0"/><linearGradient id="g"/></svg></body>"#
+        let sanitizedSelfClosing = EPUBContentSanitizer.sanitizeChapterHTML(
+            selfClosingXHTML,
+            chapterArchivePath: "OEBPS/ch1.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+
+        XCTAssertTrue(sanitizedSelfClosing.contains("<title></title>"))
+        XCTAssertFalse(sanitizedSelfClosing.contains("<title/>"))
+        XCTAssertFalse(sanitizedSelfClosing.contains("<title />"))
+        XCTAssertTrue(sanitizedSelfClosing.contains(#"<a id="a"></a>Texte"#))
+        XCTAssertTrue(sanitizedSelfClosing.contains(#"<span class="sc"></span>"#))
+        XCTAssertTrue(sanitizedSelfClosing.contains("<br />"))
+        XCTAssertFalse(sanitizedSelfClosing.lowercased().contains("</br>"))
+        XCTAssertTrue(sanitizedSelfClosing.contains(#"<path d="M0 0"></path>"#))
+        XCTAssertTrue(sanitizedSelfClosing.contains(#"<linearGradient id="g"></linearGradient>"#))
+
+        // 2. EPUB 2 CDATA-wrapped inline <style> rules are preserved while active/external payloads remain neutralized.
+        let epub2CDATAHTML = """
+        <html>
+          <head>
+            <style>/*<![CDATA[*/
+              @import url("https://cdn.example/remote.css");
+              p { text-indent: 1.2em; }
+              <script>alert(1)</script>
+            /*]]>*/</style>
+          </head>
+          <body><p>Chapitre EPUB 2</p></body>
+        </html>
+        """
+        let sanitizedCDATA = EPUBContentSanitizer.sanitizeChapterHTML(
+            epub2CDATAHTML,
+            chapterArchivePath: "OEBPS/ch2.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerCDATA = sanitizedCDATA.lowercased()
+
+        XCTAssertTrue(sanitizedCDATA.contains("text-indent: 1.2em;"))
+        XCTAssertFalse(sanitizedCDATA.contains("<![CDATA["))
+        XCTAssertFalse(sanitizedCDATA.contains("]]>"))
+        XCTAssertFalse(lowerCDATA.contains("@import"))
+        XCTAssertFalse(lowerCDATA.contains("https://cdn.example"))
+        XCTAssertFalse(lowerCDATA.contains("<script"))
+
+        // CDATA wrapper cannot be used to split/smuggle @import past CSS sanitization.
+        let smuggledCDATAHTML = #"<style>@imp<![CDATA[ort url("https://evil.example/a.css"); p { margin: 0; }</style>"#
+        let sanitizedSmuggledCDATA = EPUBContentSanitizer.sanitizeChapterHTML(
+            smuggledCDATAHTML,
+            chapterArchivePath: "OEBPS/ch3.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertFalse(sanitizedSmuggledCDATA.lowercased().contains("@import"))
+        XCTAssertFalse(sanitizedSmuggledCDATA.lowercased().contains("https://evil.example"))
+        XCTAssertTrue(sanitizedSmuggledCDATA.contains("margin: 0;"))
+    }
+
     // MARK: - 3. Editorial Typography CSS & French Display Helpers
 
     func testBuildReaderCSSEmitsExactEditorialThemesFontsAndClampedSizes() {
