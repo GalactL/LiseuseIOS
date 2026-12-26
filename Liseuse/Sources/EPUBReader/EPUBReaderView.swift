@@ -133,7 +133,6 @@ struct EPUBReaderView: View {
                                     sessionTracker.registerActivity()
                                 }
                             )
-                            .padding(.bottom, 4)
                         }
                     }
 

@@ -144,9 +144,7 @@ final class EPUBDictionaryWebView: WKWebView {
             image: UIImage(systemName: "book.closed"),
             identifier: Self.defineActionIdentifier
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.onDefineSelectedText?()
-            }
+            self?.onDefineSelectedText?()
         }
 
         let defineMenu = UIMenu(
@@ -205,7 +203,7 @@ final class EPUBPageContainerView: UIView {
     var stableContentInsets: UIEdgeInsets {
         let windowInsets = window?.safeAreaInsets ?? safeAreaInsets
         let topPad = max(windowInsets.top, 28)
-        let bottomPad = max(windowInsets.bottom, 24)
+        let bottomPad = max(windowInsets.bottom + 36, 48)
         let horizontalSafe = max(windowInsets.left, windowInsets.right)
         return UIEdgeInsets(
             top: topPad,
@@ -229,12 +227,33 @@ final class EPUBPageContainerView: UIView {
     }
 }
 
+// MARK: - Weak Script Message Handler
+
+@MainActor
+private final class WeakEPUBScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: (any WKScriptMessageHandler)?
+
+    init(delegate: any WKScriptMessageHandler) {
+        self.delegate = delegate
+        super.init()
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 // MARK: - Coordinator
 
 extension EPUBPageWebView {
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate, WKScriptMessageHandler {
         private static let offlineRuleListIdentifier = "com.galactl.liseuse.epub.offline-blocklist"
+        private static let selectionMessageName = "liseuseSelection"
+        private static let selectionDismissSuppressionWindow: TimeInterval = 0.45
         private static let offlineRuleListJSON = """
         [
           {"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}},
@@ -291,6 +310,8 @@ extension EPUBPageWebView {
 
         private var lastPreviousPageTrigger: Int = 0
         private var loadGeneration: UInt64 = 0
+        private var hasActiveDOMSelection: Bool = false
+        private var lastSelectionClearedAt: Date? = nil
 
         init(
             state: EPUBReaderState,
@@ -310,6 +331,12 @@ extension EPUBPageWebView {
 
             container.webView.navigationDelegate = self
             container.webView.uiDelegate = self
+            let weakHandler = WeakEPUBScriptMessageHandler(delegate: self)
+            container.webView.configuration.userContentController.add(
+                weakHandler,
+                contentWorld: .defaultClient,
+                name: Self.selectionMessageName
+            )
             if let dictionaryWebView = container.webView as? EPUBDictionaryWebView {
                 dictionaryWebView.onDefineSelectedText = { [weak self] in
                     self?.handleDefineSelectedText()
@@ -336,6 +363,10 @@ extension EPUBPageWebView {
 
             if let webView {
                 (webView as? EPUBDictionaryWebView)?.onDefineSelectedText = nil
+                webView.configuration.userContentController.removeScriptMessageHandler(
+                    forName: Self.selectionMessageName,
+                    contentWorld: .defaultClient
+                )
                 webView.stopLoading()
                 webView.navigationDelegate = nil
                 webView.uiDelegate = nil
@@ -370,6 +401,8 @@ extension EPUBPageWebView {
             loadedChapterIndex = nil
             currentlyLoadingChapterPath = nil
             isChapterLoaded = false
+            hasActiveDOMSelection = false
+            lastSelectionClearedAt = nil
             webView = nil
             containerView = nil
         }
@@ -404,6 +437,8 @@ extension EPUBPageWebView {
                 loadedChapterIndex = nil
                 currentlyLoadingChapterPath = nil
                 isChapterLoaded = false
+                hasActiveDOMSelection = false
+                lastSelectionClearedAt = nil
                 return
             }
 
@@ -497,6 +532,10 @@ extension EPUBPageWebView {
                     guard let self else {
                         return
                     }
+                    if self.shouldSuppressPageTurnForSelection() {
+                        await self.clearDOMSelection()
+                        return
+                    }
                     if self.state.isHUDVisible {
                         self.state.isHUDVisible = false
                     }
@@ -584,6 +623,8 @@ extension EPUBPageWebView {
             loadGeneration &+= 1
             isChapterLoaded = false
             needsInitialPaginationAfterLayout = false
+            hasActiveDOMSelection = false
+            lastSelectionClearedAt = nil
             currentlyLoadingChapterPath = chapter.archivePath
             webView.alpha = 0.0
             webView.load(URLRequest(url: chapterURL))
@@ -748,6 +789,64 @@ extension EPUBPageWebView {
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
             nil
+        }
+
+        // MARK: - WKScriptMessageHandler
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.name == Self.selectionMessageName,
+                  let body = message.body as? [String: Any],
+                  let active = body["active"] as? Bool else {
+                return
+            }
+
+            if active {
+                hasActiveDOMSelection = true
+                lastSelectionClearedAt = nil
+            } else {
+                if hasActiveDOMSelection {
+                    lastSelectionClearedAt = Date()
+                }
+                hasActiveDOMSelection = false
+            }
+        }
+
+        private func shouldSuppressPageTurnForSelection() -> Bool {
+            if hasActiveDOMSelection {
+                return true
+            }
+            if let clearedAt = lastSelectionClearedAt,
+               Date().timeIntervalSince(clearedAt) <= Self.selectionDismissSuppressionWindow {
+                return true
+            }
+            return false
+        }
+
+        private func clearDOMSelection() async {
+            guard let webView else {
+                return
+            }
+            let clearSelectionScript = """
+            (function() {
+              var sel = window.getSelection ? window.getSelection() : null;
+              if (sel) {
+                sel.removeAllRanges();
+              }
+              return true;
+            })();
+            """
+            _ = try? await webView.evaluateJavaScript(
+                clearSelectionScript,
+                in: nil,
+                contentWorld: .defaultClient
+            )
+            if hasActiveDOMSelection {
+                lastSelectionClearedAt = Date()
+            }
+            hasActiveDOMSelection = false
         }
 
         // MARK: - Pagination & Live Reflow (.defaultClient)
@@ -930,6 +1029,17 @@ extension EPUBPageWebView {
               } else if (totalPages > 1) {
                 var frac = Math.min(Math.max(params.targetFraction || 0, 0), 1);
                 targetPage = Math.min(Math.max(Math.round(frac * (totalPages - 1)), 0), totalPages - 1);
+              }
+
+              if (!window.__liseuseSelectionInstalled) {
+                window.__liseuseSelectionInstalled = true;
+                document.addEventListener('selectionchange', function() {
+                  var sel = window.getSelection ? window.getSelection() : null;
+                  var active = Boolean(sel && String(sel.toString()).trim().length > 0);
+                  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers['liseuseSelection']) {
+                    window.webkit.messageHandlers['liseuseSelection'].postMessage({ active: active });
+                  }
+                });
               }
 
               body.style.transform = 'translate3d(' + (-targetPage * pageStride) + 'px, 0px, 0px)';
@@ -1502,6 +1612,10 @@ extension EPUBPageWebView {
                 return
             }
 
+            if shouldSuppressPageTurnForSelection() {
+                return
+            }
+
             let location = recognizer.location(in: webView)
             let containerWidth = webView.bounds.width
             let capturedGeneration = loadGeneration
@@ -1536,7 +1650,9 @@ extension EPUBPageWebView {
                     contentWorld: .defaultClient
                 )) as? Bool ?? false
 
-                guard self.loadGeneration == capturedGeneration, !shouldSuppressTap else {
+                guard self.loadGeneration == capturedGeneration,
+                      !shouldSuppressTap,
+                      !self.shouldSuppressPageTurnForSelection() else {
                     return
                 }
                 self.executeTapZone(at: location.x, containerWidth: containerWidth)
@@ -1549,11 +1665,12 @@ extension EPUBPageWebView {
             }
 
             let capturedGeneration = loadGeneration
-            let selectionScript = "window.getSelection ? String(window.getSelection().toString()) : ''"
+            let selectionScript = "(function(){ var sel = window.getSelection ? window.getSelection() : null; return sel ? String(sel.toString()) : ''; })()"
             let clearSelectionScript = """
             (function() {
-              if (window.getSelection) {
-                window.getSelection().removeAllRanges();
+              var sel = window.getSelection ? window.getSelection() : null;
+              if (sel) {
+                sel.removeAllRanges();
               }
               return true;
             })();
