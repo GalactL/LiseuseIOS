@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import type { Shelf } from '../types/models';
 
 export interface ShelvesManagementSheetProps {
@@ -18,7 +18,7 @@ function formatShelfBookCount(count: number): string {
 }
 
 /**
- * Exact replica of `ShelvesManagementSheet.swift`:
+ * iOS Liquid Glass replica of `ShelvesManagementSheet.swift`:
  * Section Nouvelle étagère (input + Ajouter), Section Vos étagères (count, Renommer alert, Supprimer dialog).
  */
 export function ShelvesManagementSheet({
@@ -26,17 +26,29 @@ export function ShelvesManagementSheet({
   onClose,
 }: ShelvesManagementSheetProps): React.ReactElement | null {
   const { state, createShelf, renameShelf, deleteShelf } = useLiseuseStore();
+  const theme = useAppearanceTheme();
   const [newName, setNewName] = useState('');
   const [shelfToRename, setShelfToRename] = useState<Shelf | null>(null);
   const [shelfToDelete, setShelfToDelete] = useState<Shelf | null>(null);
 
   if (!isOpen) return null;
 
+  const canAdd = Boolean(newName.trim());
+
   const handleAdd = () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
     createShelf(trimmed);
     setNewName('');
+  };
+
+  const sectionLabelStyle: React.CSSProperties = {
+    fontSize: 12,
+    fontWeight: 600,
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    color: theme.textSecondary,
+    padding: '0 8px 6px',
   };
 
   return (
@@ -52,27 +64,16 @@ export function ShelvesManagementSheet({
         >
           {/* Section 1: Nouvelle étagère */}
           <section>
+            <div style={sectionLabelStyle}>Nouvelle étagère</div>
             <div
-              style={{
-                fontSize: 12,
-                fontWeight: 600,
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-                color: EDITORIAL_PALETTE.pierre,
-                padding: '0 8px 6px',
-              }}
-            >
-              Nouvelle étagère
-            </div>
-            <div
+              className="lg-glass"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
                 padding: '8px 10px',
-                borderRadius: 12,
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderRadius: GLASS_RADII.sectionCard,
+                ...getGlassSurfaceStyle(theme, 'card'),
               }}
             >
               <input
@@ -91,26 +92,25 @@ export function ShelvesManagementSheet({
                   outline: 'none',
                   background: 'transparent',
                   fontSize: 15,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                   padding: '6px 4px',
                   fontFamily: 'var(--font-ios-sans)',
                 }}
               />
               <button
                 type="button"
-                disabled={!newName.trim()}
+                className="lg-pressable"
+                disabled={!canAdd}
                 onClick={handleAdd}
                 style={{
                   padding: '8px 14px',
-                  borderRadius: 999,
+                  borderRadius: GLASS_RADII.pill,
                   border: 'none',
-                  backgroundColor: newName.trim()
-                    ? EDITORIAL_PALETTE.encre
-                    : 'rgba(110, 106, 99, 0.35)',
-                  color: EDITORIAL_PALETTE.papier,
+                  backgroundColor: canAdd ? theme.accentButtonBg : theme.glassSubtleBg,
+                  color: canAdd ? theme.accentButtonText : theme.textSecondary,
                   fontSize: 13.5,
                   fontWeight: 600,
-                  cursor: newName.trim() ? 'pointer' : 'default',
+                  cursor: canAdd ? 'pointer' : 'default',
                 }}
               >
                 Ajouter
@@ -120,23 +120,12 @@ export function ShelvesManagementSheet({
 
           {/* Section 2: Vos étagères */}
           <section>
+            <div style={sectionLabelStyle}>Vos étagères</div>
             <div
+              className="lg-glass"
               style={{
-                fontSize: 12,
-                fontWeight: 600,
-                textTransform: 'uppercase',
-                letterSpacing: '0.04em',
-                color: EDITORIAL_PALETTE.pierre,
-                padding: '0 8px 6px',
-              }}
-            >
-              Vos étagères
-            </div>
-            <div
-              style={{
-                borderRadius: 12,
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderRadius: GLASS_RADII.sectionCard,
+                ...getGlassSurfaceStyle(theme, 'card'),
                 overflow: 'hidden',
               }}
             >
@@ -145,7 +134,7 @@ export function ShelvesManagementSheet({
                   style={{
                     padding: '16px 14px',
                     fontSize: 14,
-                    color: EDITORIAL_PALETTE.pierre,
+                    color: theme.textSecondary,
                   }}
                 >
                   Aucune étagère pour le moment. Créez-en une ci-dessus pour organiser vos lectures.
@@ -165,7 +154,7 @@ export function ShelvesManagementSheet({
                         justifyContent: 'space-between',
                         gap: 8,
                         padding: '10px 12px 10px 14px',
-                        borderTop: idx > 0 ? `1px solid ${EDITORIAL_PALETTE.bordure}` : 'none',
+                        borderTop: idx > 0 ? `1px solid ${theme.hairline}` : 'none',
                       }}
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
@@ -173,7 +162,7 @@ export function ShelvesManagementSheet({
                           style={{
                             fontSize: 15,
                             fontWeight: 500,
-                            color: EDITORIAL_PALETTE.encre,
+                            color: theme.textPrimary,
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -181,53 +170,51 @@ export function ShelvesManagementSheet({
                         >
                           {shelf.name}
                         </div>
-                        <div style={{ fontSize: 12, color: EDITORIAL_PALETTE.pierre, marginTop: 2 }}>
+                        <div style={{ fontSize: 12, color: theme.textSecondary, marginTop: 2 }}>
                           {formatShelfBookCount(bookCount)}
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <button
                           type="button"
+                          className="lg-pressable"
                           aria-label={`Renommer ${shelf.name}`}
                           onClick={() => setShelfToRename(shelf)}
                           style={{
                             minWidth: 36,
                             minHeight: 36,
-                            borderRadius: 8,
+                            borderRadius: 10,
                             border: 'none',
-                            backgroundColor: EDITORIAL_PALETTE.papier,
-                            color: EDITORIAL_PALETTE.encre,
+                            backgroundColor: theme.glassSubtleBg,
+                            color: theme.textPrimary,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             cursor: 'pointer',
                           }}
                         >
-                          <SFSymbol name="pencil" size={15} color={EDITORIAL_PALETTE.encre} />
+                          <SFSymbol name="pencil" size={15} color={theme.textPrimary} />
                         </button>
                         <button
                           type="button"
+                          className="lg-pressable"
                           aria-label={`Supprimer ${shelf.name}`}
                           onClick={() => setShelfToDelete(shelf)}
                           style={{
                             minWidth: 36,
                             minHeight: 36,
-                            borderRadius: 8,
+                            borderRadius: 10,
                             border: 'none',
-                            backgroundColor: 'rgba(217, 56, 41, 0.08)',
-                            color: EDITORIAL_PALETTE.destructiveRed,
+                            backgroundColor: theme.destructiveTintBg,
+                            color: theme.destructive,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             cursor: 'pointer',
                           }}
                         >
-                          <SFSymbol
-                            name="trash"
-                            size={15}
-                            color={EDITORIAL_PALETTE.destructiveRed}
-                          />
+                          <SFSymbol name="trash" size={15} color={theme.destructive} />
                         </button>
                       </div>
                     </div>

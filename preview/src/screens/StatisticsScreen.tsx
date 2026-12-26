@@ -1,7 +1,11 @@
 import React, { useMemo } from 'react';
 import { SFSymbol, type SFSymbolName } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  getGlassSurfaceStyle,
+  GLASS_RADII,
+  type LiquidGlassThemeTokens,
+} from '../tokens/liquidGlassTokens';
 import {
   computeReadingStatistics,
   formatReadingDuration,
@@ -13,12 +17,13 @@ export interface StatisticsScreenProps {
 }
 
 /**
- * Exact 1:1 replica of `StatisticsView.swift`:
- * Warm editorial overview metrics, per-book reading time list with 3px proportional bars,
+ * iOS Liquid Glass replica of `StatisticsView.swift`:
+ * Translucent glass overview metrics, per-book reading time list with 4px Apple Blue bars,
  * and local encrypted vault privacy footer.
  */
 export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.ReactElement {
   const { state, openBook } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const summary = useMemo(
     () => computeReadingStatistics(state.readingSessions, state.books),
@@ -33,14 +38,23 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
       ? `Record : ${formatStreakDays(summary.longestStreakDays)}`
       : 'jours consécutifs';
 
+  const sectionLabelStyle: React.CSSProperties = {
+    fontSize: 11.5,
+    fontWeight: 600,
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em',
+    color: theme.textSecondary,
+    paddingLeft: 4,
+  };
+
   return (
     <div
       style={{
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: EDITORIAL_PALETTE.papier,
-        color: EDITORIAL_PALETTE.encre,
+        backgroundColor: 'transparent',
+        color: theme.textPrimary,
         minHeight: 0,
       }}
     >
@@ -50,7 +64,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
           paddingLeft: 18,
           paddingRight: 18,
           paddingBottom: 10,
-          backgroundColor: EDITORIAL_PALETTE.papier,
+          backgroundColor: 'transparent',
           flexShrink: 0,
         }}
       >
@@ -59,9 +73,9 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
             margin: 0,
             fontSize: 32,
             fontWeight: 700,
-            letterSpacing: '-0.025em',
+            letterSpacing: '-0.028em',
             lineHeight: 1.12,
-            color: EDITORIAL_PALETTE.encre,
+            color: theme.textPrimary,
           }}
         >
           Statistiques
@@ -73,7 +87,10 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
         style={{
           flex: 1,
           minHeight: 0,
-          padding: '8px 16px 26px',
+          paddingTop: 8,
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
           gap: 22,
@@ -81,24 +98,24 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
       >
         {isEmpty ? (
           <section
+            className="lg-glass-elevated"
             style={{
               padding: 22,
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+              borderRadius: GLASS_RADII.card,
+              ...getGlassSurfaceStyle(theme, 'elevated'),
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
             }}
           >
-            <SFSymbol name="chart.bar" size={28} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="chart.bar" size={28} color={theme.accentText} />
             <h2
               style={{
                 margin: 0,
                 fontFamily: 'var(--font-ios-serif)',
                 fontSize: 19,
                 fontWeight: 500,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.textPrimary,
               }}
             >
               Aucune séance enregistrée
@@ -108,7 +125,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                 margin: 0,
                 fontSize: 14.5,
                 lineHeight: 1.5,
-                color: EDITORIAL_PALETTE.pierre,
+                color: theme.textSecondary,
               }}
             >
               Votre temps de lecture quotidien et vos séries apparaîtront ici, stockés uniquement
@@ -128,18 +145,21 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                 }}
               >
                 <MetricCard
+                  theme={theme}
                   icon="sun.max"
                   title="Aujourd'hui"
                   value={formatReadingDuration(summary.todayDurationSeconds)}
                   caption="temps actif"
                 />
                 <MetricCard
+                  theme={theme}
                   icon="calendar"
                   title="Cette semaine"
                   value={formatReadingDuration(summary.thisWeekDurationSeconds)}
                   caption="cumul hebdomadaire"
                 />
                 <MetricCard
+                  theme={theme}
                   icon="flame"
                   title="Série en cours"
                   value={formatStreakDays(summary.currentStreakDays)}
@@ -153,10 +173,10 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
               <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={sectionLabelStyle}>TEMPS PASSÉ PAR LIVRE</div>
                 <div
+                  className="lg-glass"
                   style={{
-                    borderRadius: 12,
-                    backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                    border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                    borderRadius: GLASS_RADII.card,
+                    ...getGlassSurfaceStyle(theme, 'card'),
                     overflow: 'hidden',
                   }}
                 >
@@ -171,6 +191,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                       <div key={stat.bookId}>
                         <button
                           type="button"
+                          className="lg-pressable"
                           onClick={() => openBook(stat.bookId)}
                           aria-label={`${stat.title}, ${formattedDuration}`}
                           style={{
@@ -200,7 +221,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                                   fontSize: 15,
                                   fontWeight: 600,
                                   lineHeight: 1.28,
-                                  color: EDITORIAL_PALETTE.encre,
+                                  color: theme.textPrimary,
                                 }}
                               >
                                 {stat.title}
@@ -210,7 +231,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                                   style={{
                                     marginTop: 2,
                                     fontSize: 12,
-                                    color: EDITORIAL_PALETTE.pierre,
+                                    color: theme.textSecondary,
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
@@ -232,12 +253,12 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                               <span
                                 style={{
                                   padding: '2px 7px',
-                                  borderRadius: 999,
-                                  backgroundColor: EDITORIAL_PALETTE.papier,
-                                  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-                                  fontSize: 10,
+                                  borderRadius: GLASS_RADII.pill,
+                                  backgroundColor: theme.glassSubtleBg,
+                                  fontFamily: 'var(--font-ios-mono)',
+                                  fontSize: 11,
                                   fontWeight: 600,
-                                  color: EDITORIAL_PALETTE.pierre,
+                                  color: theme.textSecondary,
                                 }}
                               >
                                 {stat.format.toUpperCase()}
@@ -247,7 +268,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                                   fontSize: 13.5,
                                   fontWeight: 600,
                                   fontVariantNumeric: 'tabular-nums',
-                                  color: EDITORIAL_PALETTE.encre,
+                                  color: theme.textPrimary,
                                 }}
                               >
                                 {formattedDuration}
@@ -255,19 +276,19 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                               <SFSymbol
                                 name="chevron.right"
                                 size={12}
-                                color={EDITORIAL_PALETTE.pierre}
+                                color={theme.textSecondary}
                               />
                             </div>
                           </div>
 
-                          {/* 3px proportional bar */}
+                          {/* 4px proportional bar */}
                           <div
                             aria-hidden="true"
                             style={{
                               width: '100%',
-                              height: 3,
-                              borderRadius: 999,
-                              backgroundColor: 'rgba(229, 224, 213, 0.7)',
+                              height: 4,
+                              borderRadius: GLASS_RADII.pill,
+                              backgroundColor: theme.glassSubtleBg,
                               overflow: 'hidden',
                             }}
                           >
@@ -275,8 +296,8 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                               style={{
                                 width: `${Math.round(ratio * 100)}%`,
                                 height: '100%',
-                                borderRadius: 999,
-                                backgroundColor: 'rgba(28, 27, 24, 0.75)',
+                                borderRadius: GLASS_RADII.pill,
+                                backgroundColor: theme.accentFill,
                               }}
                             />
                           </div>
@@ -286,7 +307,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                           <div
                             style={{
                               height: 1,
-                              backgroundColor: EDITORIAL_PALETTE.bordure,
+                              backgroundColor: theme.hairline,
                               marginLeft: 14,
                             }}
                           />
@@ -312,14 +333,14 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
           <SFSymbol
             name="lock.fill"
             size={13}
-            color={EDITORIAL_PALETTE.pierre}
+            color={theme.textSecondary}
             style={{ marginTop: 2 }}
           />
           <span
             style={{
               fontSize: 12,
               lineHeight: 1.45,
-              color: EDITORIAL_PALETTE.pierre,
+              color: theme.textSecondary,
             }}
           >
             Toutes vos statistiques sont enregistrées uniquement dans le coffre chiffré de cet
@@ -332,11 +353,13 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
 }
 
 function MetricCard({
+  theme,
   icon,
   title,
   value,
   caption,
 }: {
+  theme: LiquidGlassThemeTokens;
   icon: SFSymbolName;
   title: string;
   value: string;
@@ -344,11 +367,11 @@ function MetricCard({
 }) {
   return (
     <div
+      className="lg-glass"
       style={{
         padding: 14,
-        borderRadius: 12,
-        backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-        border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+        borderRadius: GLASS_RADII.card,
+        ...getGlassSurfaceStyle(theme, 'card'),
         display: 'flex',
         flexDirection: 'column',
         gap: 7,
@@ -356,33 +379,24 @@ function MetricCard({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-        <SFSymbol name={icon} size={13} color={EDITORIAL_PALETTE.pierre} />
-        <span style={{ fontSize: 12, fontWeight: 500, color: EDITORIAL_PALETTE.pierre }}>
+        <SFSymbol name={icon} size={13} color={theme.accentText} />
+        <span style={{ fontSize: 12, fontWeight: 500, color: theme.textSecondary }}>
           {title}
         </span>
       </div>
       <div
         style={{
           fontFamily: 'var(--font-ios-serif)',
-          fontSize: 22,
+          fontSize: 23,
           fontWeight: 600,
           fontVariantNumeric: 'tabular-nums',
-          color: EDITORIAL_PALETTE.encre,
+          color: theme.textPrimary,
           lineHeight: 1.15,
         }}
       >
         {value}
       </div>
-      <div style={{ fontSize: 11.5, color: EDITORIAL_PALETTE.pierre }}>{caption}</div>
+      <div style={{ fontSize: 11.5, color: theme.textSecondary }}>{caption}</div>
     </div>
   );
 }
-
-const sectionLabelStyle: React.CSSProperties = {
-  fontSize: 11.5,
-  fontWeight: 600,
-  textTransform: 'uppercase',
-  letterSpacing: '0.05em',
-  color: EDITORIAL_PALETTE.pierre,
-  paddingLeft: 2,
-};

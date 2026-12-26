@@ -1,6 +1,7 @@
 import React from 'react';
 import { SFSymbol } from '../ios/SFSymbol';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
+import { GLASS_BLUR, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import type { Book } from '../types/models';
 
 export interface BookCoverCardProps {
@@ -12,9 +13,8 @@ export interface BookCoverCardProps {
 }
 
 /**
- * Exact 1:1 replica of `BookCoverView.swift`:
- * 2:3 cover, rounded 8px (6px compact), Papier->Sépia typographic fallback with vertical spine line,
- * circular favorite star badge top-right, dark format pill bottom-right.
+ * Tactile 2:3 book cover card with subtle spine sheen, elevated shadow,
+ * typographic fallback, and frosted Liquid Glass badges.
  */
 export function BookCoverCard({
   book,
@@ -23,7 +23,8 @@ export function BookCoverCard({
   width,
   height,
 }: BookCoverCardProps): React.ReactElement {
-  const cornerRadius = isCompact ? 6 : 8;
+  const theme = useAppearanceTheme();
+  const cornerRadius = isCompact ? GLASS_RADII.coverCompact : GLASS_RADII.cover;
   const formatLabel = book.format.toUpperCase();
 
   return (
@@ -36,12 +37,10 @@ export function BookCoverCard({
         aspectRatio: width && height ? undefined : '2 / 3',
         borderRadius: cornerRadius,
         overflow: 'hidden',
-        border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-        boxShadow: isCompact
-          ? '0 1px 3px rgba(28, 27, 24, 0.08)'
-          : '0 3px 8px rgba(28, 27, 24, 0.09)',
+        border: `1px solid ${theme.coverEdgeBorder}`,
+        boxShadow: isCompact ? theme.shadowCoverCompact : theme.shadowCover,
         flexShrink: 0,
-        backgroundColor: EDITORIAL_PALETTE.sepia,
+        background: theme.coverFallbackGradient,
       }}
     >
       {book.coverDataUrl ? (
@@ -62,7 +61,7 @@ export function BookCoverCard({
             position: 'relative',
             width: '100%',
             height: '100%',
-            background: `linear-gradient(135deg, ${EDITORIAL_PALETTE.papier} 0%, ${EDITORIAL_PALETTE.sepia} 100%)`,
+            background: theme.coverFallbackGradient,
             paddingTop: isCompact ? 6 : 14,
             paddingLeft: isCompact ? 10 : 18,
             paddingRight: isCompact ? 6 : 12,
@@ -80,16 +79,16 @@ export function BookCoverCard({
               bottom: 0,
               left: isCompact ? 5 : 10,
               width: 1,
-              backgroundColor: 'rgba(28, 27, 24, 0.12)',
+              backgroundColor: theme.hairline,
             }}
           />
           <div
             style={{
               fontFamily: 'var(--font-ios-serif)',
-              fontSize: isCompact ? 9.5 : 14,
+              fontSize: isCompact ? 11 : 14,
               fontWeight: 500,
               lineHeight: 1.25,
-              color: EDITORIAL_PALETTE.encre,
+              color: theme.textPrimary,
               display: '-webkit-box',
               WebkitLineClamp: isCompact ? 3 : 4,
               WebkitBoxOrient: 'vertical',
@@ -101,9 +100,9 @@ export function BookCoverCard({
           {!isCompact && book.author && (
             <div
               style={{
-                fontSize: 10.5,
+                fontSize: 11,
                 lineHeight: 1.3,
-                color: EDITORIAL_PALETTE.pierre,
+                color: theme.textSecondary,
                 display: '-webkit-box',
                 WebkitLineClamp: 2,
                 WebkitBoxOrient: 'vertical',
@@ -116,18 +115,34 @@ export function BookCoverCard({
         </div>
       )}
 
-      {/* Top-right circular favorite badge */}
+      {/* Subtle book spine sheen overlay across image and typographic covers */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          background:
+            'linear-gradient(90deg, rgba(255,255,255,0.22) 0%, rgba(0,0,0,0.08) 3.5%, rgba(255,255,255,0.10) 6%, transparent 14%)',
+        }}
+      />
+
+      {/* Top-right frosted circular favorite badge */}
       {showBadges && book.isFavorite && (
         <div
+          className="lg-glass-nav"
           style={{
             position: 'absolute',
             top: isCompact ? 4 : 8,
             right: isCompact ? 4 : 8,
-            width: isCompact ? 19 : 24,
-            height: isCompact ? 19 : 24,
+            width: isCompact ? 20 : 26,
+            height: isCompact ? 20 : 26,
             borderRadius: '50%',
-            backgroundColor: 'rgba(250, 248, 244, 0.94)',
-            border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+            backgroundColor: theme.glassNavBg,
+            backdropFilter: GLASS_BLUR.badge,
+            WebkitBackdropFilter: GLASS_BLUR.badge,
+            border: `1px solid ${theme.glassBorder}`,
+            boxShadow: theme.insetHighlight,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -135,26 +150,30 @@ export function BookCoverCard({
         >
           <SFSymbol
             name="star.fill"
-            size={isCompact ? 9 : 11}
-            color={EDITORIAL_PALETTE.encre}
+            size={isCompact ? 10 : 12}
+            color={theme.bookmarkGold}
             strokeWidth={1.6}
           />
         </div>
       )}
 
-      {/* Bottom-right dark EPUB/PDF pill */}
+      {/* Bottom-right frosted EPUB/PDF pill */}
       {showBadges && (
         <div
+          className="lg-glass-nav"
           style={{
             position: 'absolute',
             bottom: isCompact ? 4 : 8,
             right: isCompact ? 4 : 8,
-            padding: isCompact ? '2px 5px' : '2.5px 7px',
-            borderRadius: 999,
-            backgroundColor: 'rgba(28, 27, 24, 0.90)',
-            color: EDITORIAL_PALETTE.papier,
+            padding: '3px 7px',
+            borderRadius: GLASS_RADII.pill,
+            backgroundColor: theme.coverBadgeBg,
+            backdropFilter: GLASS_BLUR.badge,
+            WebkitBackdropFilter: GLASS_BLUR.badge,
+            border: `1px solid ${theme.coverBadgeBorder}`,
+            color: theme.coverBadgeText,
             fontFamily: 'var(--font-ios-mono)',
-            fontSize: isCompact ? 9 : 10,
+            fontSize: 11,
             fontWeight: 600,
             letterSpacing: '0.03em',
             lineHeight: 1.2,

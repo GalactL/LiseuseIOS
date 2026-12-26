@@ -2,8 +2,12 @@ import React, { useMemo, useRef, useState } from 'react';
 import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  getGlassSurfaceStyle,
+  GLASS_RADII,
+  type LiquidGlassThemeTokens,
+} from '../tokens/liquidGlassTokens';
 import {
   computeProgressPercentage,
   filterLibraryBooks,
@@ -27,13 +31,14 @@ export interface LibraryScreenProps {
 const STATUS_MENU_OPTIONS: readonly ReadingStatus[] = ['toRead', 'reading', 'finished'];
 
 /**
- * Exact 1:1 replica of `LibraryView.swift` in warm editorial style on `papier`.
+ * iOS Liquid Glass Library screen preserving exact `LibraryView.swift` functionality.
  */
 export function LibraryScreen({
   safeAreaTop,
   onTriggerLocalImport,
 }: LibraryScreenProps): React.ReactElement {
   const { state, openBook, toggleFavorite, setBookStatus, deleteBook } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const [displayMode, setDisplayMode] = useState<LibraryDisplayMode>('grid');
   const [selectedFilter, setSelectedFilter] = useState<LibraryStatusFilter>('all');
@@ -90,6 +95,19 @@ export function LibraryScreen({
     containerRef: menuDialogRef,
   });
 
+  const navButtonStyle: React.CSSProperties = {
+    width: 40,
+    height: 40,
+    borderRadius: GLASS_RADII.circleBtn,
+    ...getGlassSurfaceStyle(theme, 'nav'),
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    padding: 0,
+    flexShrink: 0,
+  };
+
   return (
     <div
       style={{
@@ -97,19 +115,19 @@ export function LibraryScreen({
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: EDITORIAL_PALETTE.papier,
-        color: EDITORIAL_PALETTE.encre,
+        backgroundColor: 'transparent',
+        color: theme.textPrimary,
         minHeight: 0,
       }}
     >
-      {/* iOS Navigation Bar Header */}
+      {/* Transparent Liquid Glass Navigation Header */}
       <header
         style={{
           paddingTop: safeAreaTop + 6,
           paddingLeft: 18,
-          paddingRight: 8,
+          paddingRight: 16,
           paddingBottom: 8,
-          backgroundColor: EDITORIAL_PALETTE.papier,
+          backgroundColor: 'transparent',
           flexShrink: 0,
         }}
       >
@@ -118,100 +136,87 @@ export function LibraryScreen({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'flex-end',
+            gap: 8,
             minHeight: 44,
           }}
         >
           <button
             type="button"
+            className="lg-glass-nav lg-pressable"
             aria-label="Gérer les étagères"
             title="Gérer les étagères"
             onClick={() => setIsShelvesOpen(true)}
             style={{
-              width: 44,
-              height: 44,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              background: 'transparent',
-              color: EDITORIAL_PALETTE.encre,
-              cursor: 'pointer',
-              borderRadius: 10,
+              ...navButtonStyle,
+              color: theme.textPrimary,
             }}
           >
-            <SFSymbol name="folder" size={20} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="folder" size={19} color={theme.textPrimary} />
           </button>
 
           <button
             type="button"
+            className="lg-glass-nav lg-pressable"
             aria-label="Changer l'affichage"
             title={
               displayMode === 'grid' ? 'Passer en affichage liste' : 'Passer en affichage grille'
             }
             onClick={() => setDisplayMode((prev) => (prev === 'grid' ? 'list' : 'grid'))}
             style={{
-              width: 44,
-              height: 44,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              background: 'transparent',
-              color: EDITORIAL_PALETTE.encre,
-              cursor: 'pointer',
-              borderRadius: 10,
+              ...navButtonStyle,
+              color: theme.textPrimary,
             }}
           >
             <SFSymbol
               name={displayMode === 'grid' ? 'list.bullet' : 'square.grid.2x2'}
-              size={20}
-              color={EDITORIAL_PALETTE.encre}
+              size={19}
+              color={theme.textPrimary}
             />
           </button>
 
           <button
             type="button"
+            className="lg-glass-nav lg-pressable"
             aria-label="Importer un livre"
             title="Importer un livre"
             onClick={onTriggerLocalImport}
             style={{
-              width: 44,
-              height: 44,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              background: 'transparent',
-              color: EDITORIAL_PALETTE.encre,
-              cursor: 'pointer',
-              borderRadius: 10,
+              ...navButtonStyle,
+              color: theme.accentText,
             }}
           >
-            <SFSymbol name="plus" size={22} color={EDITORIAL_PALETTE.encre} strokeWidth={2} />
+            <SFSymbol name="plus" size={21} color={theme.accentText} strokeWidth={2.2} />
           </button>
         </div>
 
         <h1
           style={{
-            margin: '0 0 2px',
+            margin: '4px 0 2px',
             fontSize: 32,
             fontWeight: 700,
-            letterSpacing: '-0.025em',
+            letterSpacing: '-0.028em',
             lineHeight: 1.12,
-            color: EDITORIAL_PALETTE.encre,
+            color: theme.textPrimary,
           }}
         >
           Bibliothèque
         </h1>
       </header>
 
-      {/* Main Content */}
-      <div className="ios-scroll" style={{ flex: 1, minHeight: 0 }}>
+      {/* Main Scrollable Content */}
+      <div
+        className="ios-scroll"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
+        }}
+      >
         {state.books.length === 0 ? (
           /* Empty Library State */
           <div
             style={{
-              padding: '32px 20px 36px',
+              padding: '28px 18px 12px',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -219,11 +224,11 @@ export function LibraryScreen({
             }}
           >
             <div
+              className="lg-glass-elevated"
               style={{
                 width: '100%',
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-                borderRadius: 14,
+                ...getGlassSurfaceStyle(theme, 'elevated'),
+                borderRadius: GLASS_RADII.heroCard,
                 padding: '28px 22px',
                 display: 'flex',
                 flexDirection: 'column',
@@ -234,7 +239,7 @@ export function LibraryScreen({
               <SFSymbol
                 name="books.vertical"
                 size={34}
-                color={EDITORIAL_PALETTE.encre}
+                color={theme.accentText}
                 strokeWidth={1.6}
               />
               <h2
@@ -243,7 +248,7 @@ export function LibraryScreen({
                   fontFamily: 'var(--font-ios-serif)',
                   fontSize: 20,
                   fontWeight: 500,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                 }}
               >
                 Votre bibliothèque est vide
@@ -253,7 +258,7 @@ export function LibraryScreen({
                   margin: 0,
                   fontSize: 14.5,
                   lineHeight: 1.5,
-                  color: EDITORIAL_PALETTE.pierre,
+                  color: theme.textSecondary,
                 }}
               >
                 Importez un livre EPUB (sans DRM) ou un PDF depuis Fichiers ou une autre
@@ -261,17 +266,19 @@ export function LibraryScreen({
               </p>
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={onTriggerLocalImport}
                 style={{
                   marginTop: 6,
                   padding: '11px 22px',
-                  borderRadius: 999,
+                  borderRadius: GLASS_RADII.pill,
                   border: 'none',
-                  backgroundColor: EDITORIAL_PALETTE.encre,
-                  color: EDITORIAL_PALETTE.papier,
+                  backgroundColor: theme.accentButtonBg,
+                  color: theme.accentButtonText,
                   fontSize: 14.5,
                   fontWeight: 600,
                   cursor: 'pointer',
+                  boxShadow: '0 6px 16px rgba(0, 102, 214, 0.28)',
                 }}
               >
                 Importer un livre
@@ -282,38 +289,37 @@ export function LibraryScreen({
           /* Populated Library */
           <div
             style={{
-              padding: '8px 16px 24px',
+              padding: '8px 16px 12px',
               display: 'flex',
               flexDirection: 'column',
               gap: 16,
             }}
           >
-            {/* Continue Reading Resume Card */}
+            {/* Continue Reading Hero Card */}
             {showResumeCard && continueReadingBook && (
               <button
                 type="button"
+                className="lg-glass-elevated lg-pressable"
                 onClick={() => openBook(continueReadingBook.id)}
                 aria-label={`Reprendre la lecture de ${continueReadingBook.title}`}
                 style={{
                   width: '100%',
                   textAlign: 'left',
                   padding: 14,
-                  borderRadius: 12,
-                  backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                  borderRadius: GLASS_RADII.heroCard,
+                  ...getGlassSurfaceStyle(theme, 'elevated'),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 14,
                   cursor: 'pointer',
-                  boxShadow: '0 2px 8px rgba(28, 27, 24, 0.04)',
                 }}
               >
                 <BookCoverCard
                   book={continueReadingBook}
                   isCompact
                   showBadges={false}
-                  width={56}
-                  height={84}
+                  width={60}
+                  height={90}
                 />
                 <div
                   style={{
@@ -326,11 +332,11 @@ export function LibraryScreen({
                 >
                   <div
                     style={{
-                      fontSize: 10.5,
+                      fontSize: 11,
                       fontWeight: 700,
                       letterSpacing: '0.07em',
                       textTransform: 'uppercase',
-                      color: EDITORIAL_PALETTE.pierre,
+                      color: theme.accentText,
                     }}
                   >
                     REPRENDRE LA LECTURE
@@ -338,10 +344,10 @@ export function LibraryScreen({
                   <div
                     style={{
                       fontFamily: 'var(--font-ios-serif)',
-                      fontSize: 16,
+                      fontSize: 16.5,
                       fontWeight: 600,
                       lineHeight: 1.24,
-                      color: EDITORIAL_PALETTE.encre,
+                      color: theme.textPrimary,
                       display: '-webkit-box',
                       WebkitLineClamp: 2,
                       WebkitBoxOrient: 'vertical',
@@ -352,8 +358,8 @@ export function LibraryScreen({
                   </div>
                   <div
                     style={{
-                      fontSize: 12.5,
-                      color: EDITORIAL_PALETTE.pierre,
+                      fontSize: 13,
+                      color: theme.textSecondary,
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -374,17 +380,17 @@ export function LibraryScreen({
                       <span
                         style={{
                           padding: '2px 7px',
-                          borderRadius: 999,
-                          backgroundColor: EDITORIAL_PALETTE.sepia,
-                          color: EDITORIAL_PALETTE.encre,
+                          borderRadius: GLASS_RADII.pill,
+                          backgroundColor: theme.glassSubtleBg,
+                          color: theme.textPrimary,
                           fontFamily: 'var(--font-ios-mono)',
-                          fontSize: 10,
+                          fontSize: 11,
                           fontWeight: 600,
                         }}
                       >
                         {continueReadingBook.format.toUpperCase()}
                       </span>
-                      <span style={{ fontSize: 11.5, color: EDITORIAL_PALETTE.pierre }}>
+                      <span style={{ fontSize: 11.5, color: theme.textSecondary }}>
                         {READING_STATUS_LABELS[continueReadingBook.status]}
                       </span>
                     </div>
@@ -393,7 +399,7 @@ export function LibraryScreen({
                         fontSize: 12,
                         fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
-                        color: EDITORIAL_PALETTE.encre,
+                        color: theme.textPrimary,
                       }}
                     >
                       {computeProgressPercentage(continueReadingBook)} %
@@ -405,9 +411,9 @@ export function LibraryScreen({
                     style={{
                       marginTop: 4,
                       width: '100%',
-                      height: 3.5,
-                      borderRadius: 999,
-                      backgroundColor: EDITORIAL_PALETTE.bordure,
+                      height: 4,
+                      borderRadius: GLASS_RADII.pill,
+                      backgroundColor: theme.glassSubtleBg,
                       overflow: 'hidden',
                     }}
                   >
@@ -415,8 +421,8 @@ export function LibraryScreen({
                       style={{
                         width: `${Math.max(4, computeProgressPercentage(continueReadingBook))}%`,
                         height: '100%',
-                        borderRadius: 999,
-                        backgroundColor: EDITORIAL_PALETTE.encre,
+                        borderRadius: GLASS_RADII.pill,
+                        backgroundColor: theme.accentFill,
                       }}
                     />
                   </div>
@@ -424,7 +430,7 @@ export function LibraryScreen({
               </button>
             )}
 
-            {/* Horizontal Pill Filter Strip */}
+            {/* Horizontal Liquid Glass Filter Pills Strip */}
             <div
               className="ios-scroll-x"
               role="group"
@@ -437,7 +443,8 @@ export function LibraryScreen({
                 marginRight: -16,
                 paddingLeft: 16,
                 paddingRight: 16,
-                paddingBottom: 2,
+                paddingTop: 2,
+                paddingBottom: 4,
               }}
             >
               {LIBRARY_STATUS_FILTER_ORDER.map((filterId) => {
@@ -446,24 +453,36 @@ export function LibraryScreen({
                   <button
                     key={filterId}
                     type="button"
+                    className={isSelected ? 'lg-pressable' : 'lg-glass lg-pressable'}
                     aria-pressed={isSelected}
                     onClick={() => setSelectedFilter(filterId)}
-                    style={{
-                      flexShrink: 0,
-                      padding: '7px 13px',
-                      borderRadius: 999,
-                      border: `1px solid ${
-                        isSelected ? EDITORIAL_PALETTE.encre : EDITORIAL_PALETTE.bordure
-                      }`,
-                      backgroundColor: isSelected
-                        ? EDITORIAL_PALETTE.encre
-                        : EDITORIAL_PALETTE.surfaceElevee,
-                      color: isSelected ? EDITORIAL_PALETTE.papier : EDITORIAL_PALETTE.encre,
-                      fontSize: 13,
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
+                    style={
+                      isSelected
+                        ? {
+                            flexShrink: 0,
+                            padding: '7px 14px',
+                            borderRadius: GLASS_RADII.pill,
+                            border: '1px solid transparent',
+                            backgroundColor: theme.accentButtonBg,
+                            color: theme.accentButtonText,
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            boxShadow: '0 4px 12px rgba(0, 102, 214, 0.28)',
+                          }
+                        : {
+                            flexShrink: 0,
+                            padding: '7px 14px',
+                            borderRadius: GLASS_RADII.pill,
+                            ...getGlassSurfaceStyle(theme, 'card'),
+                            color: theme.textPrimary,
+                            fontSize: 13,
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }
+                    }
                   >
                     {LIBRARY_STATUS_FILTER_LABELS[filterId]}
                   </button>
@@ -477,7 +496,7 @@ export function LibraryScreen({
                     style={{
                       width: 1,
                       height: 20,
-                      backgroundColor: EDITORIAL_PALETTE.bordure,
+                      backgroundColor: theme.hairline,
                       flexShrink: 0,
                       margin: '0 2px',
                     }}
@@ -488,28 +507,38 @@ export function LibraryScreen({
                       <button
                         key={shelf.id}
                         type="button"
+                        className={isSelected ? 'lg-pressable' : 'lg-glass lg-pressable'}
                         aria-pressed={isSelected}
                         onClick={() =>
                           setSelectedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
                         }
-                        style={{
-                          flexShrink: 0,
-                          padding: '7px 13px',
-                          borderRadius: 999,
-                          border: `1px solid ${
-                            isSelected ? EDITORIAL_PALETTE.encre : EDITORIAL_PALETTE.bordure
-                          }`,
-                          backgroundColor: isSelected
-                            ? EDITORIAL_PALETTE.encre
-                            : EDITORIAL_PALETTE.surfaceElevee,
-                          color: isSelected
-                            ? EDITORIAL_PALETTE.papier
-                            : EDITORIAL_PALETTE.encre,
-                          fontSize: 13,
-                          fontWeight: 500,
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                        }}
+                        style={
+                          isSelected
+                            ? {
+                                flexShrink: 0,
+                                padding: '7px 14px',
+                                borderRadius: GLASS_RADII.pill,
+                                border: '1px solid transparent',
+                                backgroundColor: theme.accentButtonBg,
+                                color: theme.accentButtonText,
+                                fontSize: 13,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                                boxShadow: '0 4px 12px rgba(0, 102, 214, 0.28)',
+                              }
+                            : {
+                                flexShrink: 0,
+                                padding: '7px 14px',
+                                borderRadius: GLASS_RADII.pill,
+                                ...getGlassSurfaceStyle(theme, 'card'),
+                                color: theme.textPrimary,
+                                fontSize: 13,
+                                fontWeight: 500,
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                              }
+                        }
                       >
                         {shelf.name}
                       </button>
@@ -522,12 +551,12 @@ export function LibraryScreen({
             {/* Filtered Empty State */}
             {filteredBooks.length === 0 ? (
               <div
+                className="lg-glass-elevated"
                 style={{
                   marginTop: 8,
                   padding: '28px 20px',
-                  borderRadius: 12,
-                  backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                  borderRadius: GLASS_RADII.heroCard,
+                  ...getGlassSurfaceStyle(theme, 'elevated'),
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
@@ -538,23 +567,24 @@ export function LibraryScreen({
                 <SFSymbol
                   name="line.3.horizontal.decrease.circle"
                   size={30}
-                  color={EDITORIAL_PALETTE.pierre}
+                  color={theme.accentText}
                 />
                 <div
                   style={{
                     fontFamily: 'var(--font-ios-serif)',
                     fontSize: 17,
                     fontWeight: 500,
-                    color: EDITORIAL_PALETTE.encre,
+                    color: theme.textPrimary,
                   }}
                 >
                   Aucun livre trouvé
                 </div>
-                <div style={{ fontSize: 13.5, color: EDITORIAL_PALETTE.pierre }}>
+                <div style={{ fontSize: 13.5, color: theme.textSecondary }}>
                   Aucun livre ne correspond aux filtres sélectionnés.
                 </div>
                 <button
                   type="button"
+                  className="lg-pressable"
                   onClick={() => {
                     setSelectedFilter('all');
                     setSelectedShelfId(null);
@@ -562,24 +592,25 @@ export function LibraryScreen({
                   style={{
                     marginTop: 4,
                     padding: '9px 18px',
-                    borderRadius: 999,
+                    borderRadius: GLASS_RADII.pill,
                     border: 'none',
-                    backgroundColor: EDITORIAL_PALETTE.encre,
-                    color: EDITORIAL_PALETTE.papier,
+                    backgroundColor: theme.accentButtonBg,
+                    color: theme.accentButtonText,
                     fontSize: 13.5,
                     fontWeight: 600,
                     cursor: 'pointer',
+                    boxShadow: '0 4px 12px rgba(0, 102, 214, 0.26)',
                   }}
                 >
                   Réinitialiser les filtres
                 </button>
               </div>
             ) : displayMode === 'grid' ? (
-              /* 2-Column Editorial Grid */
+              /* Responsive Editorial Book Grid */
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))',
                   gap: 16,
                   alignItems: 'start',
                 }}
@@ -598,6 +629,7 @@ export function LibraryScreen({
                     >
                       <button
                         type="button"
+                        className="lg-pressable"
                         onClick={() => openBook(book.id)}
                         aria-label={`Ouvrir ${book.title}`}
                         style={{
@@ -617,7 +649,7 @@ export function LibraryScreen({
                             fontSize: 14,
                             fontWeight: 600,
                             lineHeight: 1.25,
-                            color: EDITORIAL_PALETTE.encre,
+                            color: theme.textPrimary,
                             display: '-webkit-box',
                             WebkitLineClamp: 2,
                             WebkitBoxOrient: 'vertical',
@@ -630,7 +662,7 @@ export function LibraryScreen({
                           style={{
                             marginTop: 2,
                             fontSize: 12,
-                            color: EDITORIAL_PALETTE.pierre,
+                            color: theme.textSecondary,
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -651,7 +683,7 @@ export function LibraryScreen({
                         <span
                           style={{
                             fontSize: 11.5,
-                            color: EDITORIAL_PALETTE.pierre,
+                            color: theme.textSecondary,
                             fontVariantNumeric: 'tabular-nums',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
@@ -662,23 +694,24 @@ export function LibraryScreen({
                         </span>
                         <button
                           type="button"
+                          className="lg-pressable"
                           aria-label={`Options pour ${book.title}`}
                           onClick={() => setMenuBook(book)}
                           style={{
-                            width: 30,
-                            height: 28,
-                            borderRadius: 8,
+                            width: 32,
+                            height: 32,
+                            borderRadius: GLASS_RADII.pill,
                             border: 'none',
                             background: 'transparent',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            color: EDITORIAL_PALETTE.pierre,
+                            color: theme.textSecondary,
                             cursor: 'pointer',
                             flexShrink: 0,
                           }}
                         >
-                          <SFSymbol name="ellipsis" size={16} color={EDITORIAL_PALETTE.pierre} />
+                          <SFSymbol name="ellipsis" size={16} color={theme.textSecondary} />
                         </button>
                       </div>
                     </article>
@@ -686,25 +719,26 @@ export function LibraryScreen({
                 })}
               </div>
             ) : (
-              /* Vertical List Mode */
+              /* Vertical Liquid Glass List Mode */
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {filteredBooks.map((book) => {
                   const pct = computeProgressPercentage(book);
                   return (
                     <article
                       key={book.id}
+                      className="lg-glass"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: 12,
                         padding: 12,
-                        borderRadius: 10,
-                        backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                        border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                        borderRadius: GLASS_RADII.sectionCard,
+                        ...getGlassSurfaceStyle(theme, 'card'),
                       }}
                     >
                       <button
                         type="button"
+                        className="lg-pressable"
                         onClick={() => openBook(book.id)}
                         aria-label={`Ouvrir ${book.title}`}
                         style={{
@@ -740,7 +774,7 @@ export function LibraryScreen({
                                 fontFamily: 'var(--font-ios-serif)',
                                 fontSize: 15,
                                 fontWeight: 600,
-                                color: EDITORIAL_PALETTE.encre,
+                                color: theme.textPrimary,
                                 whiteSpace: 'nowrap',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
@@ -752,7 +786,7 @@ export function LibraryScreen({
                               <SFSymbol
                                 name="star.fill"
                                 size={12}
-                                color={EDITORIAL_PALETTE.encre}
+                                color={theme.bookmarkGold}
                               />
                             )}
                           </div>
@@ -760,7 +794,7 @@ export function LibraryScreen({
                             style={{
                               marginTop: 2,
                               fontSize: 12.5,
-                              color: EDITORIAL_PALETTE.pierre,
+                              color: theme.textSecondary,
                               whiteSpace: 'nowrap',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -779,11 +813,11 @@ export function LibraryScreen({
                             <span
                               style={{
                                 padding: '2px 7px',
-                                borderRadius: 999,
-                                backgroundColor: EDITORIAL_PALETTE.sepia,
-                                color: EDITORIAL_PALETTE.encre,
+                                borderRadius: GLASS_RADII.pill,
+                                backgroundColor: theme.glassSubtleBg,
+                                color: theme.textPrimary,
                                 fontFamily: 'var(--font-ios-mono)',
-                                fontSize: 10,
+                                fontSize: 11,
                                 fontWeight: 600,
                               }}
                             >
@@ -792,7 +826,7 @@ export function LibraryScreen({
                             <span
                               style={{
                                 fontSize: 12,
-                                color: EDITORIAL_PALETTE.pierre,
+                                color: theme.textSecondary,
                                 fontVariantNumeric: 'tabular-nums',
                               }}
                             >
@@ -804,12 +838,13 @@ export function LibraryScreen({
 
                       <button
                         type="button"
+                        className="lg-pressable"
                         aria-label={`Options pour ${book.title}`}
                         onClick={() => setMenuBook(book)}
                         style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: 8,
+                          width: 34,
+                          height: 34,
+                          borderRadius: GLASS_RADII.pill,
                           border: 'none',
                           background: 'transparent',
                           display: 'flex',
@@ -819,7 +854,7 @@ export function LibraryScreen({
                           flexShrink: 0,
                         }}
                       >
-                        <SFSymbol name="ellipsis" size={18} color={EDITORIAL_PALETTE.pierre} />
+                        <SFSymbol name="ellipsis" size={18} color={theme.textSecondary} />
                       </button>
                     </article>
                   );
@@ -854,7 +889,7 @@ export function LibraryScreen({
             style={{
               position: 'absolute',
               inset: 0,
-              backgroundColor: 'rgba(0, 0, 0, 0.38)',
+              backgroundColor: theme.scrimBg,
               animation: 'iosFadeIn 150ms ease',
             }}
           />
@@ -869,19 +904,17 @@ export function LibraryScreen({
             }}
           >
             <div
+              className="lg-glass-elevated"
               style={{
-                borderRadius: 14,
-                backgroundColor: 'rgba(250, 248, 244, 0.97)',
-                backdropFilter: 'blur(24px)',
-                WebkitBackdropFilter: 'blur(24px)',
+                borderRadius: GLASS_RADII.actionSheet,
+                ...getGlassSurfaceStyle(theme, 'elevated'),
                 overflow: 'hidden',
-                boxShadow: '0 10px 30px rgba(0, 0, 0, 0.2)',
               }}
             >
               <div
                 style={{
                   padding: '12px 16px',
-                  borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                  borderBottom: `1px solid ${theme.hairline}`,
                 }}
               >
                 <div
@@ -889,7 +922,7 @@ export function LibraryScreen({
                     fontFamily: 'var(--font-ios-serif)',
                     fontSize: 14,
                     fontWeight: 600,
-                    color: EDITORIAL_PALETTE.encre,
+                    color: theme.textPrimary,
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -897,44 +930,47 @@ export function LibraryScreen({
                 >
                   {liveMenuBook.title}
                 </div>
-                <div style={{ fontSize: 12, color: EDITORIAL_PALETTE.pierre }}>
+                <div style={{ fontSize: 12, color: theme.textSecondary }}>
                   {liveMenuBook.author}
                 </div>
               </div>
 
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => {
                   const id = liveMenuBook.id;
                   setMenuBook(null);
                   openBook(id);
                 }}
-                style={menuItemStyle(false)}
+                style={menuItemStyle(theme, false)}
               >
                 <span>Ouvrir</span>
-                <SFSymbol name="book" size={17} color={EDITORIAL_PALETTE.encre} />
+                <SFSymbol name="book" size={17} color={theme.textPrimary} />
               </button>
 
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => {
                   const target = liveMenuBook;
                   setMenuBook(null);
                   setBookToEdit(target);
                 }}
-                style={menuItemStyle(true)}
+                style={menuItemStyle(theme, true)}
               >
                 <span>Renommer / Étagères…</span>
-                <SFSymbol name="pencil" size={17} color={EDITORIAL_PALETTE.encre} />
+                <SFSymbol name="pencil" size={17} color={theme.textPrimary} />
               </button>
 
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => {
                   toggleFavorite(liveMenuBook.id);
                   setMenuBook(null);
                 }}
-                style={menuItemStyle(true)}
+                style={menuItemStyle(theme, true)}
               >
                 <span>
                   {liveMenuBook.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
@@ -942,16 +978,16 @@ export function LibraryScreen({
                 <SFSymbol
                   name={liveMenuBook.isFavorite ? 'star.slash' : 'star'}
                   size={17}
-                  color={EDITORIAL_PALETTE.encre}
+                  color={liveMenuBook.isFavorite ? theme.bookmarkGold : theme.textPrimary}
                 />
               </button>
 
               {/* Inline Statut de lecture submenu */}
               <div
                 style={{
-                  borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-                  padding: '8px 16px 10px',
-                  backgroundColor: 'rgba(244, 236, 216, 0.35)',
+                  borderTop: `1px solid ${theme.hairline}`,
+                  padding: '10px 16px 12px',
+                  backgroundColor: theme.glassSubtleBg,
                 }}
               >
                 <div
@@ -960,8 +996,8 @@ export function LibraryScreen({
                     fontWeight: 600,
                     textTransform: 'uppercase',
                     letterSpacing: '0.05em',
-                    color: EDITORIAL_PALETTE.pierre,
-                    marginBottom: 6,
+                    color: theme.textSecondary,
+                    marginBottom: 8,
                   }}
                 >
                   Statut de lecture
@@ -973,6 +1009,7 @@ export function LibraryScreen({
                       <button
                         key={st}
                         type="button"
+                        className="lg-pressable"
                         onClick={() => {
                           setBookStatus(liveMenuBook.id, st);
                           setMenuBook(null);
@@ -981,16 +1018,12 @@ export function LibraryScreen({
                           flex: 1,
                           minHeight: 34,
                           padding: '5px 8px',
-                          borderRadius: 8,
-                          border: `1px solid ${
-                            active ? EDITORIAL_PALETTE.encre : EDITORIAL_PALETTE.bordure
-                          }`,
-                          backgroundColor: active
-                            ? EDITORIAL_PALETTE.encre
-                            : EDITORIAL_PALETTE.surfaceElevee,
-                          color: active ? EDITORIAL_PALETTE.papier : EDITORIAL_PALETTE.encre,
+                          borderRadius: GLASS_RADII.innerRow,
+                          border: active ? '1px solid transparent' : `1px solid ${theme.hairline}`,
+                          backgroundColor: active ? theme.accentButtonBg : theme.glassBg,
+                          color: active ? theme.accentButtonText : theme.textPrimary,
                           fontSize: 12.5,
-                          fontWeight: 500,
+                          fontWeight: active ? 600 : 500,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -1002,7 +1035,7 @@ export function LibraryScreen({
                           <SFSymbol
                             name="checkmark"
                             size={12}
-                            color={EDITORIAL_PALETTE.papier}
+                            color={theme.accentButtonText}
                             strokeWidth={2.4}
                           />
                         )}
@@ -1015,33 +1048,34 @@ export function LibraryScreen({
 
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => {
                   const target = liveMenuBook;
                   setMenuBook(null);
                   setBookToDelete(target);
                 }}
                 style={{
-                  ...menuItemStyle(true),
-                  color: EDITORIAL_PALETTE.destructiveRed,
+                  ...menuItemStyle(theme, true),
+                  color: theme.destructive,
                 }}
               >
                 <span>Supprimer définitivement</span>
-                <SFSymbol name="trash" size={17} color={EDITORIAL_PALETTE.destructiveRed} />
+                <SFSymbol name="trash" size={17} color={theme.destructive} />
               </button>
             </div>
 
             <button
               type="button"
+              className="lg-glass-elevated lg-pressable"
               onClick={() => setMenuBook(null)}
               style={{
                 width: '100%',
-                minHeight: 48,
-                borderRadius: 14,
-                border: 'none',
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
+                minHeight: 50,
+                borderRadius: GLASS_RADII.actionSheet,
+                ...getGlassSurfaceStyle(theme, 'elevated'),
                 fontSize: 16.5,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.accentText,
                 cursor: 'pointer',
               }}
             >
@@ -1088,20 +1122,23 @@ export function LibraryScreen({
   );
 }
 
-function menuItemStyle(withBorder: boolean): React.CSSProperties {
+function menuItemStyle(
+  theme: LiquidGlassThemeTokens,
+  withBorder: boolean
+): React.CSSProperties {
   return {
     width: '100%',
     minHeight: 46,
     padding: '10px 16px',
     border: 'none',
-    borderTop: withBorder ? `1px solid ${EDITORIAL_PALETTE.bordure}` : 'none',
+    borderTop: withBorder ? `1px solid ${theme.hairline}` : 'none',
     backgroundColor: 'transparent',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     fontSize: 15.5,
     fontWeight: 400,
-    color: EDITORIAL_PALETTE.encre,
+    color: theme.textPrimary,
     cursor: 'pointer',
   };
 }

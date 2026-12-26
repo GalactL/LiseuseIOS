@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import {
   READING_STATUS_LABELS,
   type Book,
@@ -18,12 +18,13 @@ export interface BookEditSheetProps {
 const STATUS_OPTIONS: readonly ReadingStatus[] = ['toRead', 'reading', 'finished'];
 
 /**
- * Exact replica of `BookEditSheet.swift`:
+ * iOS Liquid Glass replica of `BookEditSheet.swift`:
  * Informations (Titre, Auteur), Lecture (Statut de lecture, Favori), Étagères (multi-select).
  * Deletion is strictly kept out of this sheet and lives only in the library overflow menu.
  */
 export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.ReactElement | null {
   const { state, updateBook } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
@@ -66,6 +67,21 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
     onClose();
   };
 
+  const sectionLabelStyle: React.CSSProperties = {
+    fontSize: 12,
+    fontWeight: 600,
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    color: theme.textSecondary,
+    padding: '0 8px 6px',
+  };
+
+  const sectionCardStyle: React.CSSProperties = {
+    borderRadius: GLASS_RADII.sectionCard,
+    ...getGlassSurfaceStyle(theme, 'card'),
+    overflow: 'hidden',
+  };
+
   return (
     <IOSBottomSheet
       isOpen={true}
@@ -74,13 +90,14 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
       leadingAction={
         <button
           type="button"
+          className="lg-pressable"
           onClick={onClose}
           style={{
             background: 'none',
             border: 'none',
             padding: '6px 8px',
             fontSize: 15,
-            color: EDITORIAL_PALETTE.pierre,
+            color: theme.textSecondary,
             cursor: 'pointer',
           }}
         >
@@ -90,6 +107,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
       trailingAction={
         <button
           type="button"
+          className="lg-pressable"
           onClick={handleSave}
           style={{
             background: 'none',
@@ -97,7 +115,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
             padding: '6px 8px',
             fontSize: 15,
             fontWeight: 600,
-            color: EDITORIAL_PALETTE.encre,
+            color: theme.accentText,
             cursor: 'pointer',
           }}
         >
@@ -108,36 +126,18 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
       <div style={{ padding: '16px 16px 28px', display: 'flex', flexDirection: 'column', gap: 20 }}>
         {/* Section 1: Informations */}
         <section>
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              color: EDITORIAL_PALETTE.pierre,
-              padding: '0 8px 6px',
-            }}
-          >
-            Informations
-          </div>
-          <div
-            style={{
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-              overflow: 'hidden',
-            }}
-          >
+          <div style={sectionLabelStyle}>Informations</div>
+          <div className="lg-glass" style={sectionCardStyle}>
             <label
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 padding: '10px 14px',
-                borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderBottom: `1px solid ${theme.hairline}`,
                 gap: 4,
               }}
             >
-              <span style={{ fontSize: 11.5, color: EDITORIAL_PALETTE.pierre }}>Titre</span>
+              <span style={{ fontSize: 11.5, color: theme.textSecondary }}>Titre</span>
               <input
                 type="text"
                 value={title}
@@ -152,7 +152,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                   outline: 'none',
                   background: 'transparent',
                   fontSize: 15,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                   fontFamily: 'var(--font-ios-sans)',
                   padding: 0,
                 }}
@@ -167,7 +167,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                 gap: 4,
               }}
             >
-              <span style={{ fontSize: 11.5, color: EDITORIAL_PALETTE.pierre }}>
+              <span style={{ fontSize: 11.5, color: theme.textSecondary }}>
                 Auteur (optionnel)
               </span>
               <input
@@ -181,7 +181,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                   outline: 'none',
                   background: 'transparent',
                   fontSize: 15,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                   fontFamily: 'var(--font-ios-sans)',
                   padding: 0,
                 }}
@@ -195,7 +195,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                 marginTop: 6,
                 padding: '0 8px',
                 fontSize: 12.5,
-                color: EDITORIAL_PALETTE.destructiveRed,
+                color: theme.destructive,
                 fontWeight: 500,
               }}
             >
@@ -206,39 +206,21 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
 
         {/* Section 2: Lecture */}
         <section>
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              color: EDITORIAL_PALETTE.pierre,
-              padding: '0 8px 6px',
-            }}
-          >
-            Lecture
-          </div>
-          <div
-            style={{
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-              overflow: 'hidden',
-            }}
-          >
+          <div style={sectionLabelStyle}>Lecture</div>
+          <div className="lg-glass" style={sectionCardStyle}>
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 padding: '11px 14px',
-                borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderBottom: `1px solid ${theme.hairline}`,
                 gap: 10,
               }}
             >
               <label
                 htmlFor="book-edit-status-select"
-                style={{ fontSize: 15, color: EDITORIAL_PALETTE.encre }}
+                style={{ fontSize: 15, color: theme.textPrimary }}
               >
                 Statut de lecture
               </label>
@@ -247,11 +229,12 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                 value={status}
                 onChange={(e) => setStatus(e.target.value as ReadingStatus)}
                 style={{
-                  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-                  borderRadius: 8,
-                  padding: '5px 8px',
-                  backgroundColor: EDITORIAL_PALETTE.papier,
-                  color: EDITORIAL_PALETTE.encre,
+                  border: `1px solid ${theme.hairline}`,
+                  borderRadius: GLASS_RADII.input,
+                  padding: '6px 10px',
+                  backgroundColor: theme.glassSubtleBg,
+                  color: theme.textPrimary,
+                  colorScheme: theme.mode,
                   fontSize: 14,
                   fontFamily: 'var(--font-ios-sans)',
                 }}
@@ -272,11 +255,12 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                 padding: '10px 14px',
               }}
             >
-              <span style={{ fontSize: 15, color: EDITORIAL_PALETTE.encre }}>Favori</span>
+              <span style={{ fontSize: 15, color: theme.textPrimary }}>Favori</span>
               <IOSToggle
                 checked={isFavorite}
                 onChange={setIsFavorite}
                 ariaLabel="Favori"
+                activeColor={theme.accentFill}
               />
             </div>
           </div>
@@ -284,32 +268,14 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
 
         {/* Section 3: Étagères */}
         <section>
-          <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              color: EDITORIAL_PALETTE.pierre,
-              padding: '0 8px 6px',
-            }}
-          >
-            Étagères
-          </div>
-          <div
-            style={{
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-              overflow: 'hidden',
-            }}
-          >
+          <div style={sectionLabelStyle}>Étagères</div>
+          <div className="lg-glass" style={sectionCardStyle}>
             {state.shelves.length === 0 ? (
               <div
                 style={{
                   padding: '14px',
                   fontSize: 13.5,
-                  color: EDITORIAL_PALETTE.pierre,
+                  color: theme.textSecondary,
                 }}
               >
                 Aucune étagère créée pour le moment.
@@ -321,6 +287,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                   <button
                     key={shelf.id}
                     type="button"
+                    className="lg-pressable"
                     role="checkbox"
                     aria-checked={isSelected}
                     onClick={() => toggleShelf(shelf.id)}
@@ -332,20 +299,20 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
                       justifyContent: 'space-between',
                       padding: '10px 14px',
                       border: 'none',
-                      borderTop: idx > 0 ? `1px solid ${EDITORIAL_PALETTE.bordure}` : 'none',
+                      borderTop: idx > 0 ? `1px solid ${theme.hairline}` : 'none',
                       backgroundColor: 'transparent',
                       cursor: 'pointer',
                       textAlign: 'left',
                     }}
                   >
-                    <span style={{ fontSize: 15, color: EDITORIAL_PALETTE.encre }}>
+                    <span style={{ fontSize: 15, color: theme.textPrimary }}>
                       {shelf.name}
                     </span>
                     {isSelected && (
                       <SFSymbol
                         name="checkmark"
                         size={16}
-                        color={EDITORIAL_PALETTE.encre}
+                        color={theme.accentText}
                         strokeWidth={2.2}
                       />
                     )}
