@@ -342,6 +342,54 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
             typography: typography
         )
         XCTAssertFalse(sanitizedManyOpenTagScripts.lowercased().contains("<script"))
+
+        // 7. Nested @import inside <style> (idempotent CSS sanitization + zero '<' in <style> body)
+        let nestedImportStyleHTML = #"<style></style@import @import @import "https://a"; "https://b"; "https://c";><script>alert(1)</script></style>"#
+        let sanitizedNestedImportStyle = EPUBContentSanitizer.sanitizeChapterHTML(
+            nestedImportStyleHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerNestedImportStyle = sanitizedNestedImportStyle.lowercased()
+        XCTAssertFalse(lowerNestedImportStyle.contains("<script"))
+        XCTAssertFalse(lowerNestedImportStyle.contains("https://"))
+
+        // 8. Foreign-content <svg><style> injection
+        let svgStyleImgHTML = #"<svg><style><img src=x onerror=alert(1)></style></svg>"#
+        let sanitizedSVGStyleImg = EPUBContentSanitizer.sanitizeChapterHTML(
+            svgStyleImgHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerSVGStyleImg = sanitizedSVGStyleImg.lowercased()
+        XCTAssertFalse(lowerSVGStyleImg.contains("<img"))
+        XCTAssertFalse(lowerSVGStyleImg.contains("<script"))
+        XCTAssertFalse(lowerSVGStyleImg.contains("onerror="))
+
+        let svgStyleScriptHTML = #"<svg><style><script>alert(1)</script></style></svg>"#
+        let sanitizedSVGStyleScript = EPUBContentSanitizer.sanitizeChapterHTML(
+            svgStyleScriptHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerSVGStyleScript = sanitizedSVGStyleScript.lowercased()
+        XCTAssertFalse(lowerSVGStyleScript.contains("<img"))
+        XCTAssertFalse(lowerSVGStyleScript.contains("<script"))
+        XCTAssertFalse(lowerSVGStyleScript.contains("onerror="))
+
+        // 9. Entity-encoded external url() in inline style attribute
+        let entityInlineStyleHTML = #"<p style="background:url(&#104;ttps://tracker.example/x.png)">ok</p>"#
+        let sanitizedEntityInlineStyle = EPUBContentSanitizer.sanitizeChapterHTML(
+            entityInlineStyleHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertFalse(sanitizedEntityInlineStyle.lowercased().contains("tracker.example"))
+        XCTAssertTrue(sanitizedEntityInlineStyle.contains(">ok</p>"))
     }
 
     func testSanitizeCSSStripsExternalImportsAndURLsWhilePreservingRelativeAssets() {

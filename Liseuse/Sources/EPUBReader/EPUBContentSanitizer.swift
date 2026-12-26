@@ -31,6 +31,11 @@ enum EPUBContentSanitizer {
         options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
 
+    private static let inlineStyleHTMLTagRegex = try! NSRegularExpression(
+        pattern: #"<[^<>]*>"#,
+        options: [.dotMatchesLineSeparators]
+    )
+
     private static let openHeadTagRegex = try! NSRegularExpression(
         pattern: #"<head(?:\s[^>]*)?>"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators]
@@ -52,10 +57,17 @@ enum EPUBContentSanitizer {
     )
 
     static func sanitizeCSS(_ css: String) -> String {
-        var result = replaceMatches(of: externalImportRegex, in: css, with: "")
-        result = replaceMatches(of: externalCSSURLRegex, in: result, with: "none")
-        result = replaceMatches(of: cssExpressionRegex, in: result, with: "none")
-        return result
+        var current = css
+        for _ in 0..<16 {
+            var next = replaceMatches(of: externalImportRegex, in: current, with: "")
+            next = replaceMatches(of: externalCSSURLRegex, in: next, with: "none")
+            next = replaceMatches(of: cssExpressionRegex, in: next, with: "none")
+            if next == current {
+                return next
+            }
+            current = next
+        }
+        return ""
     }
 
     static func sanitizeChapterHTML(
@@ -180,16 +192,36 @@ enum EPUBContentSanitizer {
         return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 
+    private static func sanitizeInlineStyleBody(_ rawCSS: String) -> String {
+        var current = sanitizeCSS(rawCSS)
+        if current.contains("<") {
+            var stabilized = false
+            for _ in 0..<16 {
+                let next = replaceMatches(of: inlineStyleHTMLTagRegex, in: current, with: "")
+                if next == current {
+                    stabilized = true
+                    break
+                }
+                current = next
+            }
+            if !stabilized {
+                return ""
+            }
+            current = current.replacingOccurrences(of: "<", with: "\\3C ")
+        }
+        return current
+    }
+
     private static func sanitizeHTMLTagsAndAttributes(in html: String) -> String {
         var current = html
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             let next = sanitizeHTMLTagsAndAttributesPass(in: current)
             if next == current {
                 return next
             }
             current = next
         }
-        return current
+        return current.replacingOccurrences(of: "<", with: "&lt;")
     }
 
     private static func sanitizeHTMLTagsAndAttributesPass(in html: String) -> String {
@@ -375,14 +407,14 @@ enum EPUBContentSanitizer {
                 if let closeMatch = findClosingTag(named: "style", in: html, from: afterTagEnd) {
                     let rawCSS = String(html[afterTagEnd..<closeMatch.bodyEnd])
                     output.append(sanitizedOpen)
-                    output.append(sanitizeCSS(rawCSS))
+                    output.append(sanitizeInlineStyleBody(rawCSS))
                     output.append("</style>")
                     cursor = closeMatch.afterCloseTag
                     continue
                 } else {
                     let rawCSS = String(html[afterTagEnd..<end])
                     output.append(sanitizedOpen)
-                    output.append(sanitizeCSS(rawCSS))
+                    output.append(sanitizeInlineStyleBody(rawCSS))
                     output.append("</style>")
                     break
                 }
@@ -676,7 +708,8 @@ enum EPUBContentSanitizer {
             }
 
             if lowerName == "style", let value = attr.value {
-                let cleanedStyle = sanitizeCSS(value)
+                let decodedStyle = decodeHTMLEntities(value)
+                let cleanedStyle = sanitizeCSS(decodedStyle)
                 keptAttributes.append(
                     ParsedAttribute(name: attr.name, value: cleanedStyle)
                 )
