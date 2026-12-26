@@ -15,6 +15,11 @@ import { parseLocalEpub } from '../parsers/epubParser';
 import { parseLocalPdf } from '../parsers/pdfParser';
 import { clampFontSize, EPUB_TYPOGRAPHY_LIMITS } from '../tokens/editorialTokens';
 import {
+  LIQUID_GLASS_THEMES,
+  type AppearanceMode,
+  type LiquidGlassThemeTokens,
+} from '../tokens/liquidGlassTokens';
+import {
   automaticStatus,
   computeProgressFraction,
   type Book,
@@ -42,6 +47,7 @@ export interface LiseuseState {
   epubSettings: EPUBTypographySettings;
   pdfSettings: PDFDisplaySettings;
   brightness: number;
+  appearanceMode: AppearanceMode;
   isEmptyMode: boolean;
   activeBookId: string | null;
   pendingDuplicate: PendingDuplicateImport | null;
@@ -106,6 +112,7 @@ export type LiseuseAction =
   | { type: 'ADJUST_FONT_SIZE'; delta: number }
   | { type: 'UPDATE_PDF_SETTINGS'; patch: Partial<PDFDisplaySettings> }
   | { type: 'SET_BRIGHTNESS'; value: number }
+  | { type: 'SET_APPEARANCE_MODE'; mode: AppearanceMode }
   | { type: 'TOGGLE_INTERNET_ARCHIVE' }
   | { type: 'ADD_WEB_SOURCE'; source: WebSource }
   | { type: 'UPDATE_WEB_SOURCE'; sourceId: string; patch: Partial<Omit<WebSource, 'id'>> }
@@ -123,6 +130,10 @@ function clampBrightness(value: number): number {
   return Math.round(Math.min(Math.max(value, 0.15), 1.0) * 100) / 100;
 }
 
+function parseAppearanceMode(value: unknown): AppearanceMode {
+  return value === 'dark' ? 'dark' : 'light';
+}
+
 export function createEmptyLiseuseState(): LiseuseState {
   const demoDefaults = createDemoState();
   return {
@@ -135,6 +146,7 @@ export function createEmptyLiseuseState(): LiseuseState {
     epubSettings: demoDefaults.epubSettings,
     pdfSettings: demoDefaults.pdfSettings,
     brightness: 1.0,
+    appearanceMode: 'light',
     isEmptyMode: true,
     activeBookId: null,
     pendingDuplicate: null,
@@ -147,6 +159,7 @@ export function createInitialLiseuseState(referenceDate: Date = new Date()): Lis
   const demo = createDemoState(referenceDate);
   return {
     ...demo,
+    appearanceMode: 'light',
     isEmptyMode: false,
     activeBookId: null,
     pendingDuplicate: null,
@@ -165,6 +178,7 @@ interface PersistedSessionPayload {
   epubSettings: EPUBTypographySettings;
   pdfSettings: PDFDisplaySettings;
   brightness: number;
+  appearanceMode: AppearanceMode;
   isEmptyMode: boolean;
 }
 
@@ -202,6 +216,7 @@ function saveStateToSession(state: LiseuseState): void {
       epubSettings: state.epubSettings,
       pdfSettings: state.pdfSettings,
       brightness: state.brightness,
+      appearanceMode: state.appearanceMode,
       isEmptyMode: state.isEmptyMode,
     };
     storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
@@ -246,6 +261,7 @@ export function loadStateFromSession(): LiseuseState | null {
         : base.pdfSettings,
       brightness:
         typeof parsed.brightness === 'number' ? clampBrightness(parsed.brightness) : 1.0,
+      appearanceMode: parseAppearanceMode(parsed.appearanceMode),
       isEmptyMode: Boolean(parsed.isEmptyMode),
       activeBookId: null,
       pendingDuplicate: null,
@@ -274,12 +290,14 @@ export function liseuseReducer(state: LiseuseState, action: LiseuseAction): Lise
     }
 
     case 'TOGGLE_EMPTY_MODE': {
-      return state.isEmptyMode ? createInitialLiseuseState() : createEmptyLiseuseState();
+      const next = state.isEmptyMode ? createInitialLiseuseState() : createEmptyLiseuseState();
+      return { ...next, appearanceMode: state.appearanceMode };
     }
 
     case 'SET_EMPTY_MODE': {
       if (action.empty === state.isEmptyMode) return state;
-      return action.empty ? createEmptyLiseuseState() : createInitialLiseuseState();
+      const next = action.empty ? createEmptyLiseuseState() : createInitialLiseuseState();
+      return { ...next, appearanceMode: state.appearanceMode };
     }
 
     case 'SET_IMPORTING': {
@@ -642,6 +660,13 @@ export function liseuseReducer(state: LiseuseState, action: LiseuseAction): Lise
       };
     }
 
+    case 'SET_APPEARANCE_MODE': {
+      return {
+        ...state,
+        appearanceMode: action.mode,
+      };
+    }
+
     case 'TOGGLE_INTERNET_ARCHIVE': {
       return {
         ...state,
@@ -803,6 +828,8 @@ export interface LiseuseStoreContextValue {
   decreaseFontSize: () => void;
   updatePdfSettings: (patch: Partial<PDFDisplaySettings>) => void;
   setBrightness: (value: number) => void;
+  setAppearanceMode: (mode: AppearanceMode) => void;
+  toggleAppearanceMode: () => void;
   toggleInternetArchive: () => void;
   addWebSource: (input: WebSourceInput) => void;
   updateWebSource: (sourceId: string, patch: Partial<Omit<WebSource, 'id'>>) => void;
@@ -971,6 +998,17 @@ export function LiseuseStoreProvider({
     dispatch({ type: 'SET_BRIGHTNESS', value });
   }, []);
 
+  const setAppearanceMode = useCallback((mode: AppearanceMode) => {
+    dispatch({ type: 'SET_APPEARANCE_MODE', mode });
+  }, []);
+
+  const toggleAppearanceMode = useCallback(() => {
+    dispatch({
+      type: 'SET_APPEARANCE_MODE',
+      mode: state.appearanceMode === 'dark' ? 'light' : 'dark',
+    });
+  }, [state.appearanceMode]);
+
   const toggleInternetArchive = useCallback(() => {
     dispatch({ type: 'TOGGLE_INTERNET_ARCHIVE' });
   }, []);
@@ -1066,6 +1104,8 @@ export function LiseuseStoreProvider({
       decreaseFontSize,
       updatePdfSettings,
       setBrightness,
+      setAppearanceMode,
+      toggleAppearanceMode,
       toggleInternetArchive,
       addWebSource,
       updateWebSource,
@@ -1101,6 +1141,8 @@ export function LiseuseStoreProvider({
       decreaseFontSize,
       updatePdfSettings,
       setBrightness,
+      setAppearanceMode,
+      toggleAppearanceMode,
       toggleInternetArchive,
       addWebSource,
       updateWebSource,
@@ -1119,4 +1161,9 @@ export function useLiseuseStore(): LiseuseStoreContextValue {
     throw new Error('useLiseuseStore doit être utilisé dans un LiseuseStoreProvider.');
   }
   return ctx;
+}
+
+export function useAppearanceTheme(): LiquidGlassThemeTokens {
+  const { state } = useLiseuseStore();
+  return LIQUID_GLASS_THEMES[state.appearanceMode];
 }

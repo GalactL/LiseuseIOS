@@ -26,6 +26,7 @@ export type SFSymbolName =
   | 'crop'
   | 'sun.max'
   | 'sun.max.fill'
+  | 'moon'
   | 'calendar'
   | 'flame'
   | 'lock.fill'
@@ -312,6 +313,13 @@ export function SFSymbol({
           <line x1="16.9" y1="16.9" x2="18.5" y2="18.5" />
           <line x1="18.5" y1="5.5" x2="16.9" y2="7.1" />
           <line x1="7.1" y1="16.9" x2="5.5" y2="18.5" />
+        </svg>
+      );
+
+    case 'moon':
+      return (
+        <svg {...common}>
+          <path d="M20.2 14.4A8.5 8.5 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6z" />
         </svg>
       );
 

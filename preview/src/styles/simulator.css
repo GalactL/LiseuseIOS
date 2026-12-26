@@ -2,6 +2,23 @@
   --font-ios-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
   --font-ios-serif: "Iowan Old Style", Georgia, "Palatino Linotype", Palatino, serif;
   --font-ios-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --lg-focus-ring: #0066D6;
+  --lg-fallback-card: #FFFFFF;
+  --lg-fallback-elevated: #FFFFFF;
+  --lg-fallback-nav: #FFFFFF;
+  --lg-fallback-border: rgba(29, 29, 31, 0.16);
+  --lg-studio-bg: #E8ECF2;
+  --lg-studio-fg: #1D1D1F;
+}
+
+[data-appearance="dark"] {
+  --lg-focus-ring: #58ACFF;
+  --lg-fallback-card: #20232C;
+  --lg-fallback-elevated: #171920;
+  --lg-fallback-nav: #1E2028;
+  --lg-fallback-border: rgba(255, 255, 255, 0.22);
+  --lg-studio-bg: #0B0D12;
+  --lg-studio-fg: #F5F5F7;
 }
 
 *,
@@ -20,8 +37,8 @@ body,
   font-family: var(--font-ios-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background-color: #efece6;
-  color: #1c1b18;
+  background-color: var(--lg-studio-bg);
+  color: var(--lg-studio-fg);
 }
 
 /* Smooth hidden scrollbars inside the simulated iPhone screen */
@@ -54,11 +71,29 @@ select:focus-visible,
 [role="tab"]:focus-visible,
 [role="switch"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid #9a6b16;
+  outline: 2px solid var(--lg-focus-ring, #0066D6);
   outline-offset: 2px;
 }
 
-/* Authentic iOS UISlider styling */
+/* Tactile iOS Liquid Glass press spring */
+.lg-pressable {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lg-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Liquid Glass surface hooks for reduced-transparency fallback */
+.lg-glass,
+.lg-glass-elevated,
+.lg-glass-nav,
+.lg-glass-reader {
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+/* Authentic iOS UISlider styling with Apple Blue progress fill */
 input[type="range"].ios-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -77,7 +112,13 @@ input[type="range"].ios-slider:disabled {
 input[type="range"].ios-slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 999px;
-  background: var(--slider-track, rgba(28, 27, 24, 0.16));
+  background: linear-gradient(
+    to right,
+    var(--slider-fill, #007AFF) 0%,
+    var(--slider-fill, #007AFF) var(--slider-pct, 0%),
+    var(--slider-track, rgba(28, 27, 24, 0.16)) var(--slider-pct, 0%),
+    var(--slider-track, rgba(28, 27, 24, 0.16)) 100%
+  );
 }
 
 input[type="range"].ios-slider::-webkit-slider-thumb {
@@ -86,9 +127,12 @@ input[type="range"].ios-slider::-webkit-slider-thumb {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #ffffff;
-  border: 0.5px solid rgba(0, 0, 0, 0.12);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  background: linear-gradient(180deg, #ffffff 0%, #f5f7fa 100%);
+  border: 0.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 6px rgba(0, 0, 0, 0.22),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.14);
   margin-top: -9px;
   transition: transform 0.12s ease;
 }
@@ -100,16 +144,25 @@ input[type="range"].ios-slider:active::-webkit-slider-thumb {
 input[type="range"].ios-slider::-moz-range-track {
   height: 4px;
   border-radius: 999px;
-  background: var(--slider-track, rgba(28, 27, 24, 0.16));
+  background: linear-gradient(
+    to right,
+    var(--slider-fill, #007AFF) 0%,
+    var(--slider-fill, #007AFF) var(--slider-pct, 0%),
+    var(--slider-track, rgba(28, 27, 24, 0.16)) var(--slider-pct, 0%),
+    var(--slider-track, rgba(28, 27, 24, 0.16)) 100%
+  );
 }
 
 input[type="range"].ios-slider::-moz-range-thumb {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #ffffff;
-  border: 0.5px solid rgba(0, 0, 0, 0.12);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  background: linear-gradient(180deg, #ffffff 0%, #f5f7fa 100%);
+  border: 0.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 2px 6px rgba(0, 0, 0, 0.22),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.14);
 }
 
 /* Editorial EPUB prose styling inside multi-column reader */
@@ -270,11 +323,55 @@ input[type="range"].ios-slider::-moz-range-thumb {
   }
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .lg-glass,
+  .lg-glass-elevated,
+  .lg-glass-nav,
+  .lg-glass-reader {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border-color: var(--lg-fallback-border) !important;
+  }
+
+  .lg-glass {
+    background: var(--lg-fallback-card) !important;
+  }
+
+  .lg-glass-elevated {
+    background: var(--lg-fallback-elevated) !important;
+  }
+
+  .lg-glass-nav {
+    background: var(--lg-fallback-nav) !important;
+  }
+
+  .lg-glass-reader {
+    background: var(--lg-reader-fallback, var(--lg-fallback-card)) !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pdf-anim-slide-next,
   .pdf-anim-slide-prev,
   .pdf-anim-curl-next,
-  .pdf-anim-curl-prev {
+  .pdf-anim-curl-prev,
+  .lg-sheet-rise,
+  .lg-alert-pop,
+  .lg-fade-in {
+    animation: none !important;
+  }
+
+  .lg-pressable,
+  .lg-pressable:active:not(:disabled),
+  input[type="range"].ios-slider::-webkit-slider-thumb,
+  input[type="range"].ios-slider:active::-webkit-slider-thumb {
+    transition: none !important;
+    transform: none !important;
+  }
+
+  [style*="iosSheetRise"],
+  [style*="iosAlertPop"],
+  [style*="iosFadeIn"] {
     animation: none !important;
   }
 }
