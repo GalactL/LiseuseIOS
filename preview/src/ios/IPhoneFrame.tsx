@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import {
-  EDITORIAL_PALETTE,
-  type IPhoneDeviceSpec,
-} from '../tokens/editorialTokens';
+import type { IPhoneDeviceSpec } from '../tokens/editorialTokens';
+import { LIQUID_GLASS_THEMES } from '../tokens/liquidGlassTokens';
 
 export type DeviceOrientation = 'portrait' | 'landscape';
 
@@ -58,7 +56,7 @@ export function IPhoneFrame({
   hideStatusBar = false,
   brightness = 1,
   applyBrightnessOverlay = false,
-  screenBackground = EDITORIAL_PALETTE.papier,
+  screenBackground = LIQUID_GLASS_THEMES.light.canvasBg,
   children,
 }: IPhoneFrameProps): React.ReactElement {
   const isPortrait = orientation === 'portrait';
@@ -90,13 +88,13 @@ export function IPhoneFrame({
 
   const statusInk =
     statusBarStyle === 'light-content'
-      ? EDITORIAL_PALETTE.encreNuit
-      : EDITORIAL_PALETTE.encre;
+      ? LIQUID_GLASS_THEMES.dark.statusInk
+      : LIQUID_GLASS_THEMES.light.statusInk;
 
   const homeIndicatorColor =
     statusBarStyle === 'light-content'
-      ? 'rgba(237, 234, 226, 0.72)'
-      : 'rgba(28, 27, 24, 0.82)';
+      ? LIQUID_GLASS_THEMES.dark.homeIndicator
+      : LIQUID_GLASS_THEMES.light.homeIndicator;
 
   const dimmingOpacity = applyBrightnessOverlay
     ? Math.max(0, Math.min(0.75, (1 - brightness) * 0.75))

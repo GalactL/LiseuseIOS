@@ -14,13 +14,21 @@ import { PDFReaderScreen } from './screens/PDFReaderScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { StatisticsScreen } from './screens/StatisticsScreen';
 import { WebSourcesScreen } from './screens/WebSourcesScreen';
-import { LiseuseStoreProvider, useLiseuseStore } from './store/useLiseuseStore';
 import {
-  EDITORIAL_PALETTE,
+  LiseuseStoreProvider,
+  useAppearanceTheme,
+  useLiseuseStore,
+} from './store/useLiseuseStore';
+import {
   IPHONE_DEVICES,
   READING_THEMES,
   type IPhoneDeviceId,
 } from './tokens/editorialTokens';
+import {
+  GLASS_RADII,
+  getGlassSurfaceStyle,
+  getTabBarScrollClearance,
+} from './tokens/liquidGlassTokens';
 
 export function LiseuseSimulatorShell(): React.ReactElement {
   const {
@@ -34,7 +42,9 @@ export function LiseuseSimulatorShell(): React.ReactElement {
     importDuplicateCopy,
     cancelPendingDuplicate,
     closeBook,
+    setAppearanceMode,
   } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const [deviceId, setDeviceId] = useState<IPhoneDeviceId>('standard');
   const [orientation, setOrientation] = useState<DeviceOrientation>('portrait');
@@ -99,10 +109,14 @@ export function LiseuseSimulatorShell(): React.ReactElement {
       ]
     : null;
 
-  const statusBarStyle = activeReaderTheme?.isDark ? 'light-content' : 'dark-content';
+  const statusBarStyle = activeReaderTheme
+    ? activeReaderTheme.isDark
+      ? 'light-content'
+      : 'dark-content'
+    : theme.statusBarStyle;
   const screenBackground = activeReaderTheme
     ? activeReaderTheme.background
-    : EDITORIAL_PALETTE.papier;
+    : theme.canvasBg;
 
   const handleOpenAuthorizedSourcesFromSourcesTab = useCallback(() => {
     setActiveTab('reglages');
@@ -118,6 +132,7 @@ export function LiseuseSimulatorShell(): React.ReactElement {
 
   return (
     <div
+      data-appearance={state.appearanceMode}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -127,9 +142,10 @@ export function LiseuseSimulatorShell(): React.ReactElement {
         width: '100%',
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: '#efece6',
-        backgroundImage:
-          'radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.72) 0%, rgba(239, 236, 230, 0.96) 72%)',
+        backgroundColor: theme.studioBg,
+        backgroundImage: theme.studioGradient,
+        color: theme.textPrimary,
+        transition: 'background-color 240ms ease',
         position: 'relative',
       }}
     >
@@ -151,6 +167,8 @@ export function LiseuseSimulatorShell(): React.ReactElement {
         onSelectDevice={setDeviceId}
         orientation={orientation}
         onSelectOrientation={setOrientation}
+        appearanceMode={state.appearanceMode}
+        onSelectAppearanceMode={setAppearanceMode}
         isEmptyMode={state.isEmptyMode}
         onToggleEmptyMode={toggleEmptyMode}
         onTriggerImport={triggerLocalImport}
@@ -189,20 +207,25 @@ export function LiseuseSimulatorShell(): React.ReactElement {
               flexDirection: 'column',
               minHeight: 0,
               position: 'relative',
-              backgroundColor: EDITORIAL_PALETTE.papier,
+              overflow: 'hidden',
+              backgroundColor: theme.canvasBg,
+              backgroundImage: theme.canvasHalos,
             }}
           >
             <div
               data-testid="app-tab-content"
-              style={{
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                minHeight: 0,
-                backgroundColor: EDITORIAL_PALETTE.papier,
-                paddingLeft: safeAreas.left,
-                paddingRight: safeAreas.right,
-              }}
+              style={
+                {
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  minHeight: 0,
+                  backgroundColor: 'transparent',
+                  paddingLeft: safeAreas.left,
+                  paddingRight: safeAreas.right,
+                  '--lg-tabbar-clearance': `${getTabBarScrollClearance(safeAreas.bottom)}px`,
+                } as React.CSSProperties
+              }
             >
               {activeTab === 'bibliotheque' && (
                 <LibraryScreen
@@ -315,9 +338,9 @@ export function LiseuseSimulatorShell(): React.ReactElement {
             position: 'fixed',
             inset: 0,
             zIndex: 200,
-            backgroundColor: 'rgba(28, 27, 24, 0.54)',
-            backdropFilter: 'blur(6px)',
-            WebkitBackdropFilter: 'blur(6px)',
+            backgroundColor: theme.scrimBg,
+            backdropFilter: 'blur(8px)',
+            WebkitBackdropFilter: 'blur(8px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -326,14 +349,14 @@ export function LiseuseSimulatorShell(): React.ReactElement {
           }}
         >
           <div
+            className="lg-glass-elevated"
             style={{
               maxWidth: 420,
               width: '100%',
               padding: '32px 28px',
-              borderRadius: 20,
-              backgroundColor: EDITORIAL_PALETTE.papier,
-              border: `2px dashed ${EDITORIAL_PALETTE.encre}`,
-              boxShadow: '0 20px 48px rgba(0, 0, 0, 0.28)',
+              borderRadius: GLASS_RADII.heroCard,
+              ...getGlassSurfaceStyle(theme, 'elevated'),
+              border: `2px dashed ${theme.accentFill}`,
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -341,18 +364,18 @@ export function LiseuseSimulatorShell(): React.ReactElement {
               gap: 10,
             }}
           >
-            <SFSymbol name="books.vertical" size={38} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="books.vertical" size={38} color={theme.accentText} />
             <div
               style={{
                 fontFamily: 'var(--font-ios-serif)',
                 fontSize: 22,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.textPrimary,
               }}
             >
               Déposez votre EPUB ou PDF
             </div>
-            <div style={{ fontSize: 14, color: EDITORIAL_PALETTE.pierre, lineHeight: 1.45 }}>
+            <div style={{ fontSize: 14, color: theme.textSecondary, lineHeight: 1.45 }}>
               Importation 100 % locale dans l’aperçu Liseuse — aucun fichier n’est envoyé sur
               Internet.
             </div>

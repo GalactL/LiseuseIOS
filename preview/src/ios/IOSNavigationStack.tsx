@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
 
 export interface IOSNavigationStackProps {
   rootView: React.ReactNode;
@@ -16,6 +16,7 @@ export function IOSNavigationStack({
   pushedView,
   onPop,
 }: IOSNavigationStackProps): React.ReactElement {
+  const theme = useAppearanceTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rootViewRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; time: number; width: number } | null>(null);
@@ -85,7 +86,8 @@ export function IOSNavigationStack({
         width: '100%',
         height: '100%',
         overflow: 'hidden',
-        backgroundColor: EDITORIAL_PALETTE.papier,
+        backgroundColor: theme.canvasBg,
+        backgroundImage: theme.canvasHalos,
       }}
     >
       {/* Root View with subtle parallax dimming when a pushed view is active */}
@@ -133,10 +135,14 @@ export function IOSNavigationStack({
             inset: 0,
             display: 'flex',
             flexDirection: 'column',
-            backgroundColor: EDITORIAL_PALETTE.papier,
+            backgroundColor: theme.canvasBg,
+            backgroundImage: theme.canvasHalos,
             transform: `translateX(${dragOffsetX}px)`,
             transition: isDragging ? 'none' : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
-            boxShadow: '-8px 0 24px rgba(0, 0, 0, 0.16)',
+            boxShadow:
+              theme.mode === 'dark'
+                ? '-8px 0 28px rgba(0, 0, 0, 0.48)'
+                : '-8px 0 24px rgba(15, 23, 42, 0.16)',
             zIndex: 10,
             touchAction: 'pan-y',
           }}

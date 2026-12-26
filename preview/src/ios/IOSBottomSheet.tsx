@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EDITORIAL_PALETTE, type ReadingThemeTokens } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
+import type { ReadingThemeTokens } from '../tokens/editorialTokens';
+import {
+  GLASS_MOTION,
+  GLASS_RADII,
+  READER_GLASS_THEMES,
+  getGlassSurfaceStyle,
+  getReaderGlassStyle,
+} from '../tokens/liquidGlassTokens';
 import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSBottomSheetProps {
@@ -14,7 +22,7 @@ export interface IOSBottomSheetProps {
 }
 
 /**
- * Authentic iOS 18 `.sheet` modal rising from the bottom of the iPhone viewport
+ * Authentic iOS Liquid Glass `.sheet` modal rising from the bottom of the iPhone viewport
  * with drag grabber pill, downward swipe-to-dismiss gesture, and Escape key support.
  */
 export function IOSBottomSheet({
@@ -27,6 +35,7 @@ export function IOSBottomSheet({
   maxHeightPercent = 90,
   children,
 }: IOSBottomSheetProps): React.ReactElement | null {
+  const appTheme = useAppearanceTheme();
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startRef = useRef<{ y: number; time: number } | null>(null);
@@ -42,12 +51,16 @@ export function IOSBottomSheet({
 
   if (!isOpen) return null;
 
-  const bg = theme ? theme.background : EDITORIAL_PALETTE.papier;
-  const fg = theme ? theme.foreground : EDITORIAL_PALETTE.encre;
-  const border = theme ? theme.border : EDITORIAL_PALETTE.bordure;
-  const grabberColor = theme?.isDark
-    ? 'rgba(237, 234, 226, 0.34)'
-    : 'rgba(28, 27, 24, 0.22)';
+  const readerGlass = theme ? READER_GLASS_THEMES[theme.id] : null;
+  const surfaceStyle = readerGlass
+    ? getReaderGlassStyle(readerGlass, 'sheet')
+    : getGlassSurfaceStyle(appTheme, 'elevated');
+  const surfaceClassName = readerGlass ? 'lg-glass-reader' : 'lg-glass-elevated';
+  const fg = readerGlass ? readerGlass.textPrimary : appTheme.textPrimary;
+  const hairline = readerGlass ? readerGlass.hairline : appTheme.hairline;
+  const scrimBg = readerGlass ? readerGlass.scrimBg : appTheme.scrimBg;
+  const grabberColor = readerGlass ? readerGlass.grabber : appTheme.grabber;
+  const closeColor = readerGlass ? readerGlass.accentText : appTheme.accentText;
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Allow interactive buttons inside header to click normally
@@ -103,30 +116,39 @@ export function IOSBottomSheet({
         style={{
           position: 'absolute',
           inset: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.42)',
+          backgroundColor: scrimBg,
           animation: 'iosFadeIn 180ms ease',
         }}
       />
 
       {/* Sheet container */}
       <div
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          width: '100%',
-          maxHeight: `${maxHeightPercent}%`,
-          backgroundColor: bg,
-          color: fg,
-          borderTopLeftRadius: 20,
-          borderTopRightRadius: 20,
-          boxShadow: '0 -12px 36px rgba(0, 0, 0, 0.24)',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-          transform: `translateY(${dragY}px)`,
-          transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-          animation: dragY === 0 && !isDragging ? 'iosSheetRise 260ms cubic-bezier(0.22, 1, 0.36, 1)' : undefined,
-        }}
+        className={surfaceClassName}
+        style={
+          {
+            position: 'relative',
+            zIndex: 1,
+            width: '100%',
+            maxHeight: `${maxHeightPercent}%`,
+            ...surfaceStyle,
+            borderBottom: 'none',
+            color: fg,
+            borderTopLeftRadius: GLASS_RADII.sheet,
+            borderTopRightRadius: GLASS_RADII.sheet,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+            transform: `translateY(${dragY}px)`,
+            transition: isDragging ? 'none' : `transform ${GLASS_MOTION.sheetSpring}`,
+            animation:
+              dragY === 0 && !isDragging
+                ? `iosSheetRise ${GLASS_MOTION.sheetSpring}`
+                : undefined,
+            ...(readerGlass
+              ? { '--lg-reader-fallback': readerGlass.reducedTransparencyBg }
+              : {}),
+          } as React.CSSProperties
+        }
       >
         {/* Drag grabber + inline navigation bar */}
         <div
@@ -139,7 +161,7 @@ export function IOSBottomSheet({
             paddingBottom: 10,
             paddingLeft: 12,
             paddingRight: 12,
-            borderBottom: `1px solid ${border}`,
+            borderBottom: `1px solid ${hairline}`,
             cursor: 'grab',
             flexShrink: 0,
             touchAction: 'none',
@@ -183,6 +205,7 @@ export function IOSBottomSheet({
               {trailingAction ?? (
                 <button
                   type="button"
+                  className="lg-pressable"
                   onClick={onClose}
                   style={{
                     background: 'none',
@@ -190,7 +213,7 @@ export function IOSBottomSheet({
                     padding: '6px 8px',
                     fontSize: 15,
                     fontWeight: 600,
-                    color: fg,
+                    color: closeColor,
                     cursor: 'pointer',
                   }}
                 >

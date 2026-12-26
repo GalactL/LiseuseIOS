@@ -2,17 +2,25 @@ import React from 'react';
 import type { DeviceOrientation } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import {
-  EDITORIAL_PALETTE,
   IPHONE_DEVICE_ORDER,
   IPHONE_DEVICES,
   type IPhoneDeviceId,
 } from '../tokens/editorialTokens';
+import {
+  GLASS_BLUR,
+  GLASS_RADII,
+  LIQUID_GLASS_THEMES,
+  type AppearanceMode,
+  type LiquidGlassThemeTokens,
+} from '../tokens/liquidGlassTokens';
 
 export interface SimulatorToolbarProps {
   deviceId: IPhoneDeviceId;
   onSelectDevice: (id: IPhoneDeviceId) => void;
   orientation: DeviceOrientation;
   onSelectOrientation: (orientation: DeviceOrientation) => void;
+  appearanceMode: AppearanceMode;
+  onSelectAppearanceMode: (mode: AppearanceMode) => void;
   isEmptyMode: boolean;
   onToggleEmptyMode: () => void;
   onTriggerImport: () => void;
@@ -28,22 +36,27 @@ export function SimulatorToolbar({
   onSelectDevice,
   orientation,
   onSelectOrientation,
+  appearanceMode,
+  onSelectAppearanceMode,
   isEmptyMode,
   onToggleEmptyMode,
   onTriggerImport,
   onResetDemo,
   isImporting,
 }: SimulatorToolbarProps): React.ReactElement {
+  const theme = LIQUID_GLASS_THEMES[appearanceMode];
+  const groupStyle = segmentedGroupStyle(theme);
+
   return (
     <header
       aria-label="Barre de contrôle du simulateur iPhone"
       style={{
         width: '100%',
         padding: '10px 16px',
-        backgroundColor: 'rgba(250, 248, 244, 0.92)',
-        backdropFilter: 'blur(14px)',
-        WebkitBackdropFilter: 'blur(14px)',
-        borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+        backgroundColor: theme.studioToolbarBg,
+        backdropFilter: GLASS_BLUR.subtle,
+        WebkitBackdropFilter: GLASS_BLUR.subtle,
+        borderBottom: `1px solid ${theme.hairline}`,
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
@@ -54,11 +67,7 @@ export function SimulatorToolbar({
       }}
     >
       {/* iPhone Model Segmented Selector */}
-      <div
-        role="group"
-        aria-label="Modèle d'iPhone"
-        style={segmentedGroupStyle}
-      >
+      <div role="group" aria-label="Modèle d'iPhone" style={groupStyle}>
         {IPHONE_DEVICE_ORDER.map((id) => {
           const spec = IPHONE_DEVICES[id];
           const active = deviceId === id;
@@ -66,9 +75,10 @@ export function SimulatorToolbar({
             <button
               key={id}
               type="button"
+              className="lg-pressable"
               aria-pressed={active}
               onClick={() => onSelectDevice(id)}
-              style={segmentedBtnStyle(active)}
+              style={segmentedBtnStyle(theme, active)}
             >
               {spec.name}
             </button>
@@ -77,11 +87,7 @@ export function SimulatorToolbar({
       </div>
 
       {/* Orientation Toggle */}
-      <div
-        role="group"
-        aria-label="Orientation"
-        style={segmentedGroupStyle}
-      >
+      <div role="group" aria-label="Orientation" style={groupStyle}>
         {(
           [
             { id: 'portrait', label: 'Portrait' },
@@ -93,9 +99,10 @@ export function SimulatorToolbar({
             <button
               key={opt.id}
               type="button"
+              className="lg-pressable"
               aria-pressed={active}
               onClick={() => onSelectOrientation(opt.id)}
-              style={segmentedBtnStyle(active)}
+              style={segmentedBtnStyle(theme, active)}
             >
               {opt.label}
             </button>
@@ -103,29 +110,62 @@ export function SimulatorToolbar({
         })}
       </div>
 
+      {/* Appearance Mode Toggle */}
+      <div role="group" aria-label="Apparence" style={groupStyle}>
+        {(
+          [
+            { id: 'light', label: 'Clair', icon: 'sun.max' },
+            { id: 'dark', label: 'Sombre', icon: 'moon' },
+          ] as const
+        ).map((opt) => {
+          const active = appearanceMode === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              className="lg-pressable"
+              aria-pressed={active}
+              onClick={() => onSelectAppearanceMode(opt.id)}
+              style={{
+                ...segmentedBtnStyle(theme, active),
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <SFSymbol
+                name={opt.icon}
+                size={13}
+                color={active ? theme.textPrimary : theme.textSecondary}
+                strokeWidth={active ? 2 : 1.75}
+              />
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Library State Toggle */}
-      <div
-        role="group"
-        aria-label="État de la bibliothèque"
-        style={segmentedGroupStyle}
-      >
+      <div role="group" aria-label="État de la bibliothèque" style={groupStyle}>
         <button
           type="button"
+          className="lg-pressable"
           aria-pressed={!isEmptyMode}
           onClick={() => {
             if (isEmptyMode) onToggleEmptyMode();
           }}
-          style={segmentedBtnStyle(!isEmptyMode)}
+          style={segmentedBtnStyle(theme, !isEmptyMode)}
         >
           Bibliothèque remplie
         </button>
         <button
           type="button"
+          className="lg-pressable"
           aria-pressed={isEmptyMode}
           onClick={() => {
             if (!isEmptyMode) onToggleEmptyMode();
           }}
-          style={segmentedBtnStyle(isEmptyMode)}
+          style={segmentedBtnStyle(theme, isEmptyMode)}
         >
           Bibliothèque vide
         </button>
@@ -135,16 +175,21 @@ export function SimulatorToolbar({
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <button
           type="button"
+          className="lg-pressable"
           disabled={isImporting}
           onClick={onTriggerImport}
           style={{
-            padding: '6px 12px',
-            borderRadius: 999,
+            padding: '6px 13px',
+            borderRadius: GLASS_RADII.pill,
             border: 'none',
-            backgroundColor: EDITORIAL_PALETTE.encre,
-            color: EDITORIAL_PALETTE.papier,
+            backgroundColor: theme.accentButtonBg,
+            color: theme.accentButtonText,
             fontSize: 12.5,
             fontWeight: 600,
+            boxShadow:
+              theme.mode === 'light'
+                ? '0 2px 8px rgba(0, 102, 214, 0.22)'
+                : '0 2px 10px rgba(0, 108, 230, 0.34)',
             display: 'inline-flex',
             alignItems: 'center',
             gap: 6,
@@ -152,19 +197,29 @@ export function SimulatorToolbar({
             opacity: isImporting ? 0.7 : 1,
           }}
         >
-          <SFSymbol name="plus" size={13} color={EDITORIAL_PALETTE.papier} strokeWidth={2.3} />
+          <SFSymbol
+            name="plus"
+            size={13}
+            color={theme.accentButtonText}
+            strokeWidth={2.3}
+          />
           <span>{isImporting ? 'Import en cours…' : 'Importer EPUB / PDF'}</span>
         </button>
 
         <button
           type="button"
+          className="lg-pressable"
           onClick={onResetDemo}
           style={{
-            padding: '6px 11px',
-            borderRadius: 999,
-            border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-            backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-            color: EDITORIAL_PALETTE.encre,
+            padding: '6px 12px',
+            borderRadius: GLASS_RADII.pill,
+            border: `1px solid ${theme.glassBorder}`,
+            backgroundColor: theme.glassBg,
+            boxShadow:
+              theme.mode === 'light'
+                ? `${theme.insetHighlight}, 0 1px 3px rgba(15, 23, 42, 0.06)`
+                : `${theme.insetHighlight}, 0 2px 6px rgba(0, 0, 0, 0.28)`,
+            color: theme.textPrimary,
             fontSize: 12.5,
             fontWeight: 500,
             display: 'inline-flex',
@@ -173,7 +228,7 @@ export function SimulatorToolbar({
             cursor: 'pointer',
           }}
         >
-          <SFSymbol name="arrow.clockwise" size={12.5} color={EDITORIAL_PALETTE.pierre} />
+          <SFSymbol name="arrow.clockwise" size={12.5} color={theme.textSecondary} />
           <span>Réinitialiser la démo</span>
         </button>
       </div>
@@ -185,42 +240,51 @@ export function SimulatorToolbar({
           alignItems: 'center',
           gap: 5,
           padding: '4px 10px',
-          borderRadius: 999,
-          backgroundColor: EDITORIAL_PALETTE.sepia,
-          border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+          borderRadius: GLASS_RADII.pill,
+          backgroundColor: theme.glassSubtleBg,
+          border: `1px solid ${theme.glassOuterRim}`,
           fontSize: 11.5,
           fontWeight: 500,
-          color: EDITORIAL_PALETTE.pierre,
+          color: theme.textSecondary,
           whiteSpace: 'nowrap',
         }}
       >
-        <SFSymbol name="lock.fill" size={10.5} color={EDITORIAL_PALETTE.pierre} />
+        <SFSymbol name="lock.fill" size={11} color={theme.textSecondary} />
         <span>100 % local · hors ligne · aucun fichier envoyé</span>
       </span>
     </header>
   );
 }
 
-const segmentedGroupStyle: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  padding: 2.5,
-  borderRadius: 10,
-  backgroundColor: 'rgba(28, 27, 24, 0.06)',
-  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-  gap: 2,
-};
+function segmentedGroupStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    padding: 3,
+    borderRadius: GLASS_RADII.segmentedTrack,
+    backgroundColor: theme.glassSubtleBg,
+    border: `1px solid ${theme.glassOuterRim}`,
+    gap: 2,
+  };
+}
 
-function segmentedBtnStyle(active: boolean): React.CSSProperties {
+function segmentedBtnStyle(
+  theme: LiquidGlassThemeTokens,
+  active: boolean
+): React.CSSProperties {
   return {
     padding: '5px 10px',
-    borderRadius: 7.5,
+    borderRadius: 9,
     border: 'none',
-    backgroundColor: active ? EDITORIAL_PALETTE.surfaceElevee : 'transparent',
-    color: active ? EDITORIAL_PALETTE.encre : EDITORIAL_PALETTE.pierre,
+    backgroundColor: active ? theme.segmentedActiveBg : 'transparent',
+    color: active ? theme.textPrimary : theme.textSecondary,
     fontSize: 12,
     fontWeight: active ? 600 : 500,
-    boxShadow: active ? '0 1px 3px rgba(0, 0, 0, 0.1)' : 'none',
+    boxShadow: active
+      ? theme.mode === 'light'
+        ? '0 1px 4px rgba(15, 23, 42, 0.10), 0 0.5px 1px rgba(15, 23, 42, 0.06)'
+        : '0 1px 4px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+      : 'none',
     cursor: 'pointer',
     whiteSpace: 'nowrap',
   };

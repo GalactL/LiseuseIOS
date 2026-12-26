@@ -1,5 +1,10 @@
 import React from 'react';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
+import {
+  GLASS_RADII,
+  getGlassSurfaceStyle,
+  getTabBarBottomOffset,
+} from '../tokens/liquidGlassTokens';
 import { SFSymbol, type SFSymbolName } from './SFSymbol';
 
 export type AppTabId = 'bibliotheque' | 'sources' | 'statistiques' | 'reglages';
@@ -26,7 +31,7 @@ export interface IOSTabBarProps {
 }
 
 /**
- * Translucent frosted iOS 18 bottom tab bar matching Liseuse's 4 tabs.
+ * Detached floating iOS Liquid Glass bottom tab bar capsule hovering above the Home Indicator.
  */
 export function IOSTabBar({
   activeTab,
@@ -35,75 +40,108 @@ export function IOSTabBar({
   safeAreaLeft = 0,
   safeAreaRight = 0,
 }: IOSTabBarProps): React.ReactElement {
+  const theme = useAppearanceTheme();
+
   return (
-    <nav
-      role="tablist"
-      aria-label="Navigation principale"
+    <div
+      data-testid="ios-tabbar-anchor"
       style={{
-        position: 'relative',
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
         zIndex: 30,
-        display: 'grid',
-        gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-        paddingTop: 6,
-        paddingBottom: Math.max(8, safeAreaBottom > 0 ? safeAreaBottom - 10 : 8),
-        paddingLeft: 4 + safeAreaLeft,
-        paddingRight: 4 + safeAreaRight,
-        backgroundColor: 'rgba(250, 248, 244, 0.90)',
-        backdropFilter: 'blur(20px)',
-        WebkitBackdropFilter: 'blur(20px)',
-        borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-        flexShrink: 0,
+        pointerEvents: 'none',
+        display: 'flex',
+        justifyContent: 'center',
+        paddingBottom: getTabBarBottomOffset(safeAreaBottom),
+        paddingLeft: 14 + safeAreaLeft,
+        paddingRight: 14 + safeAreaRight,
       }}
     >
-      {APP_TABS.map((tab) => {
-        const isActive = tab.id === activeTab;
-        const color = isActive ? EDITORIAL_PALETTE.encre : EDITORIAL_PALETTE.pierre;
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={isActive}
-            aria-label={tab.label}
-            onClick={() => onSelectTab(tab.id)}
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 3,
-              minHeight: 44,
-              background: 'none',
-              border: 'none',
-              padding: '2px 4px',
-              cursor: 'pointer',
-              color,
-              fontFamily: 'var(--font-ios-sans)',
-            }}
-          >
-            <SFSymbol
-              name={tab.icon}
-              size={22}
-              color={color}
-              strokeWidth={isActive ? 2 : 1.65}
-            />
-            <span
+      <nav
+        role="tablist"
+        aria-label="Navigation principale"
+        className="lg-glass-nav"
+        style={{
+          pointerEvents: 'auto',
+          width: '100%',
+          maxWidth: 460,
+          height: 62,
+          borderRadius: GLASS_RADII.tabBar,
+          padding: 4,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 2,
+          ...getGlassSurfaceStyle(theme, 'nav'),
+        }}
+      >
+        {APP_TABS.map((tab) => {
+          const isActive = tab.id === activeTab;
+          const iconColor = isActive
+            ? theme.mode === 'light'
+              ? theme.accentFill
+              : theme.accentText
+            : theme.textSecondary;
+          const labelColor = isActive ? theme.accentText : theme.textSecondary;
+
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-label={tab.label}
+              className="lg-pressable"
+              onClick={() => onSelectTab(tab.id)}
               style={{
-                fontSize: 10,
-                fontWeight: isActive ? 600 : 500,
-                lineHeight: 1.15,
-                letterSpacing: '-0.01em',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                maxWidth: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 2,
+                minHeight: 54,
+                borderRadius: 28,
+                backgroundColor: isActive ? theme.glassActivePillBg : 'transparent',
+                border: isActive
+                  ? `1px solid ${theme.glassActivePillBorder}`
+                  : '1px solid transparent',
+                boxShadow: isActive
+                  ? theme.mode === 'light'
+                    ? `${theme.insetHighlight}, 0 2px 8px rgba(0, 102, 214, 0.14)`
+                    : `${theme.insetHighlight}, 0 2px 10px rgba(10, 132, 255, 0.20)`
+                  : 'none',
+                padding: '4px 2px',
+                cursor: 'pointer',
+                color: labelColor,
+                fontFamily: 'var(--font-ios-sans)',
               }}
             >
-              {tab.label}
-            </span>
-          </button>
-        );
-      })}
-    </nav>
+              <SFSymbol
+                name={tab.icon}
+                size={21}
+                color={iconColor}
+                strokeWidth={isActive ? 2.1 : 1.65}
+              />
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: isActive ? 600 : 500,
+                  lineHeight: 1.15,
+                  letterSpacing: '-0.02em',
+                  color: labelColor,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  maxWidth: '100%',
+                }}
+              >
+                {tab.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
   );
 }

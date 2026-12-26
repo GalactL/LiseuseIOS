@@ -1,5 +1,5 @@
 import React from 'react';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
 
 export interface IOSToggleProps {
   checked: boolean;
@@ -10,15 +10,18 @@ export interface IOSToggleProps {
 }
 
 /**
- * Authentic iOS 18 UISwitch control (51×31 pt pill with spring knob).
+ * Authentic iOS Liquid Glass UISwitch control (51×31 pt pill with specular spring knob).
  */
 export function IOSToggle({
   checked,
   onChange,
   ariaLabel,
   disabled = false,
-  activeColor = EDITORIAL_PALETTE.encre,
+  activeColor,
 }: IOSToggleProps): React.ReactElement {
+  const theme = useAppearanceTheme();
+  const resolvedActiveColor = activeColor ?? theme.accentFill;
+
   return (
     <button
       type="button"
@@ -37,7 +40,7 @@ export function IOSToggle({
         border: 'none',
         padding: 0,
         cursor: disabled ? 'default' : 'pointer',
-        backgroundColor: checked ? activeColor : 'rgba(120, 120, 128, 0.28)',
+        backgroundColor: checked ? resolvedActiveColor : theme.toggleOffBg,
         transition: 'background-color 180ms ease',
         flexShrink: 0,
         opacity: disabled ? 0.5 : 1,
@@ -52,8 +55,9 @@ export function IOSToggle({
           width: 27,
           height: 27,
           borderRadius: '50%',
-          backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-          boxShadow: '0 2px 6px rgba(0,0,0,0.22), 0 0.5px 1px rgba(0,0,0,0.1)',
+          backgroundColor: '#FFFFFF',
+          boxShadow:
+            'inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 6px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12)',
           transition: 'left 200ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       />

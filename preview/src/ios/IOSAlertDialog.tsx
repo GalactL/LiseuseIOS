@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme } from '../store/useLiseuseStore';
+import { GLASS_RADII, getGlassSurfaceStyle } from '../tokens/liquidGlassTokens';
 import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSAlertAction {
@@ -24,7 +25,7 @@ export interface IOSAlertDialogProps {
 }
 
 /**
- * Authentic frosted iOS 18 alert modal & confirmation action sheet
+ * Authentic iOS Liquid Glass alert modal & confirmation action sheet
  * (matching SwiftUI `.alert` and `.confirmationDialog`).
  */
 export function IOSAlertDialog({
@@ -36,6 +37,7 @@ export function IOSAlertDialog({
   onDismiss,
   inputConfig,
 }: IOSAlertDialogProps): React.ReactElement | null {
+  const theme = useAppearanceTheme();
   const [inputValue, setInputValue] = useState(inputConfig?.initialValue ?? '');
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -48,6 +50,8 @@ export function IOSAlertDialog({
   useModalAccessibility({ isOpen, onClose: onDismiss, containerRef: dialogRef });
 
   if (!isOpen) return null;
+
+  const elevatedGlass = getGlassSurfaceStyle(theme, 'elevated');
 
   if (variant === 'actionSheet') {
     const cancelAction = actions.find((a) => a.role === 'cancel');
@@ -76,7 +80,7 @@ export function IOSAlertDialog({
           style={{
             position: 'absolute',
             inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.42)',
+            backgroundColor: theme.scrimBg,
             animation: 'iosFadeIn 160ms ease',
           }}
         />
@@ -92,27 +96,25 @@ export function IOSAlertDialog({
           }}
         >
           <div
+            className="lg-glass-elevated"
             style={{
-              borderRadius: 14,
-              backgroundColor: 'rgba(250, 248, 244, 0.96)',
-              backdropFilter: 'blur(24px)',
-              WebkitBackdropFilter: 'blur(24px)',
+              borderRadius: GLASS_RADII.actionSheet,
+              ...elevatedGlass,
               overflow: 'hidden',
-              boxShadow: '0 8px 28px rgba(0, 0, 0, 0.18)',
             }}
           >
             <div
               style={{
                 padding: '14px 16px',
                 textAlign: 'center',
-                borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderBottom: `1px solid ${theme.hairline}`,
               }}
             >
               <div
                 style={{
                   fontSize: 13,
                   fontWeight: 600,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                 }}
               >
                 {title}
@@ -123,7 +125,7 @@ export function IOSAlertDialog({
                     marginTop: 5,
                     fontSize: 12.5,
                     lineHeight: 1.4,
-                    color: EDITORIAL_PALETTE.pierre,
+                    color: theme.textSecondary,
                   }}
                 >
                   {message}
@@ -135,20 +137,21 @@ export function IOSAlertDialog({
               <button
                 key={`${action.label}-${idx}`}
                 type="button"
+                className="lg-pressable"
                 onClick={action.onPress}
                 style={{
                   width: '100%',
                   minHeight: 50,
                   padding: '12px 16px',
                   border: 'none',
-                  borderTop: idx > 0 ? `1px solid ${EDITORIAL_PALETTE.bordure}` : 'none',
+                  borderTop: idx > 0 ? `1px solid ${theme.hairline}` : 'none',
                   background: 'transparent',
                   fontSize: 17,
                   fontWeight: action.role === 'destructive' ? 500 : 400,
                   color:
                     action.role === 'destructive'
-                      ? EDITORIAL_PALETTE.destructiveRed
-                      : EDITORIAL_PALETTE.encre,
+                      ? theme.destructive
+                      : theme.accentText,
                   cursor: 'pointer',
                 }}
               >
@@ -160,18 +163,17 @@ export function IOSAlertDialog({
           {cancelAction && (
             <button
               type="button"
+              className="lg-glass-elevated lg-pressable"
               onClick={cancelAction.onPress}
               style={{
                 width: '100%',
                 minHeight: 50,
-                borderRadius: 14,
-                border: 'none',
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
+                borderRadius: GLASS_RADII.actionSheet,
+                ...elevatedGlass,
                 fontSize: 17,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.accentText,
                 cursor: 'pointer',
-                boxShadow: '0 6px 20px rgba(0, 0, 0, 0.14)',
               }}
             >
               {cancelAction.label}
@@ -182,7 +184,7 @@ export function IOSAlertDialog({
     );
   }
 
-  // Standard centered frosted iOS Alert
+  // Standard centered iOS Liquid Glass Alert
   return (
     <div
       ref={dialogRef}
@@ -206,22 +208,20 @@ export function IOSAlertDialog({
         style={{
           position: 'absolute',
           inset: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.38)',
+          backgroundColor: theme.scrimBg,
           animation: 'iosFadeIn 150ms ease',
         }}
       />
 
       <div
+        className="lg-glass-elevated"
         style={{
           position: 'relative',
           zIndex: 1,
           width: '100%',
-          maxWidth: 278,
-          borderRadius: 14,
-          backgroundColor: 'rgba(250, 248, 244, 0.96)',
-          backdropFilter: 'blur(24px)',
-          WebkitBackdropFilter: 'blur(24px)',
-          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.24)',
+          maxWidth: 284,
+          borderRadius: GLASS_RADII.alert,
+          ...elevatedGlass,
           overflow: 'hidden',
           animation: 'iosAlertPop 180ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
@@ -232,7 +232,7 @@ export function IOSAlertDialog({
               margin: 0,
               fontSize: 16.5,
               fontWeight: 600,
-              color: EDITORIAL_PALETTE.encre,
+              color: theme.textPrimary,
               lineHeight: 1.28,
             }}
           >
@@ -244,7 +244,7 @@ export function IOSAlertDialog({
                 margin: '6px 0 0',
                 fontSize: 13,
                 lineHeight: 1.4,
-                color: EDITORIAL_PALETTE.pierre,
+                color: theme.textSecondary,
               }}
             >
               {message}
@@ -266,10 +266,10 @@ export function IOSAlertDialog({
                 marginTop: 12,
                 width: '100%',
                 padding: '8px 10px',
-                borderRadius: 8,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-                backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-                color: EDITORIAL_PALETTE.encre,
+                borderRadius: GLASS_RADII.input,
+                border: `1px solid ${theme.hairline}`,
+                backgroundColor: theme.glassSubtleBg,
+                color: theme.textPrimary,
                 fontSize: 14,
                 fontFamily: 'var(--font-ios-sans)',
               }}
@@ -282,7 +282,7 @@ export function IOSAlertDialog({
             style={{
               display: 'grid',
               gridTemplateColumns: '1fr 1fr',
-              borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+              borderTop: `1px solid ${theme.hairline}`,
             }}
           >
             <button
@@ -291,11 +291,11 @@ export function IOSAlertDialog({
               style={{
                 minHeight: 44,
                 border: 'none',
-                borderRight: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderRight: `1px solid ${theme.hairline}`,
                 background: 'transparent',
                 fontSize: 16,
                 fontWeight: 400,
-                color: EDITORIAL_PALETTE.pierre,
+                color: theme.accentText,
                 cursor: 'pointer',
               }}
             >
@@ -311,9 +311,7 @@ export function IOSAlertDialog({
                 background: 'transparent',
                 fontSize: 16,
                 fontWeight: 600,
-                color: inputValue.trim()
-                  ? EDITORIAL_PALETTE.encre
-                  : EDITORIAL_PALETTE.pierre,
+                color: inputValue.trim() ? theme.accentText : theme.textSecondary,
                 opacity: inputValue.trim() ? 1 : 0.45,
                 cursor: inputValue.trim() ? 'pointer' : 'default',
               }}
@@ -326,7 +324,7 @@ export function IOSAlertDialog({
             style={{
               display: 'flex',
               flexDirection: actions.length === 2 ? 'row' : 'column',
-              borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+              borderTop: `1px solid ${theme.hairline}`,
             }}
           >
             {actions.map((action, idx) => (
@@ -341,19 +339,19 @@ export function IOSAlertDialog({
                   border: 'none',
                   borderTop:
                     actions.length !== 2 && idx > 0
-                      ? `1px solid ${EDITORIAL_PALETTE.bordure}`
+                      ? `1px solid ${theme.hairline}`
                       : 'none',
                   borderLeft:
                     actions.length === 2 && idx > 0
-                      ? `1px solid ${EDITORIAL_PALETTE.bordure}`
+                      ? `1px solid ${theme.hairline}`
                       : 'none',
                   background: 'transparent',
                   fontSize: 15.5,
                   fontWeight: action.role === 'cancel' ? 600 : 500,
                   color:
                     action.role === 'destructive'
-                      ? EDITORIAL_PALETTE.destructiveRed
-                      : EDITORIAL_PALETTE.encre,
+                      ? theme.destructive
+                      : theme.accentText,
                   cursor: 'pointer',
                 }}
               >
