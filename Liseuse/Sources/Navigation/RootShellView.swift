@@ -1,14 +1,53 @@
 import SwiftUI
 
+@MainActor
 struct RootShellView: View {
-    @State private var selectedSection: AppSection = .bibliotheque
+    @State private var ownedStore: LibraryStore?
+    @State private var internalSelection: AppSection = .bibliotheque
+
+    private let providedStore: LibraryStore?
+    private let providedSelection: Binding<AppSection>?
+
+    init() {
+        self.providedStore = nil
+        self.providedSelection = nil
+        self._ownedStore = State(initialValue: LibraryStore())
+    }
+
+    init(
+        libraryStore: LibraryStore,
+        selectedSection: Binding<AppSection>? = nil
+    ) {
+        self.providedStore = libraryStore
+        self.providedSelection = selectedSection
+        self._ownedStore = State(initialValue: nil)
+    }
+
+    private var activeStore: LibraryStore {
+        if let providedStore {
+            return providedStore
+        }
+        if let ownedStore {
+            return ownedStore
+        }
+        return LibraryStore()
+    }
+
+    private var activeSelection: Binding<AppSection> {
+        providedSelection ?? $internalSelection
+    }
 
     var body: some View {
-        TabView(selection: $selectedSection) {
+        TabView(selection: activeSelection) {
             ForEach(AppSection.allCases) { section in
                 Tab(section.title, systemImage: section.systemImage, value: section) {
                     NavigationStack {
-                        SectionShellView(section: section)
+                        switch section {
+                        case .bibliotheque:
+                            LibraryView(store: activeStore)
+                        case .sources, .statistiques, .reglages:
+                            SectionShellView(section: section)
+                        }
                     }
                 }
             }
@@ -20,6 +59,10 @@ struct RootShellView: View {
 
 private struct SectionShellView: View {
     let section: AppSection
+
+    init(section: AppSection) {
+        self.section = section
+    }
 
     var body: some View {
         ZStack {
@@ -64,5 +107,6 @@ private struct SectionShellView: View {
         }
         .navigationTitle(section.title)
         .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
+        .toolbarColorScheme(.light, for: .navigationBar)
     }
 }

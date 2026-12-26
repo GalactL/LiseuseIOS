@@ -90,6 +90,12 @@ final class LiseuseScaffoldTests: XCTestCase {
         }
         XCTAssertTrue(supportsPDF, "CFBundleDocumentTypes must include com.adobe.pdf")
 
+        let supportsEPUB = documentTypes.contains { entry in
+            let types = entry["LSItemContentTypes"] as? [String] ?? []
+            return types.contains("org.idpf.epub-container")
+        }
+        XCTAssertTrue(supportsEPUB, "CFBundleDocumentTypes must include org.idpf.epub-container")
+
         let ats = try XCTUnwrap(
             info["NSAppTransportSecurity"] as? [String: Any],
             "NSAppTransportSecurity must be explicitly configured"

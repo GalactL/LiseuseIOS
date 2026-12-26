@@ -19,14 +19,42 @@ extension ReadingTheme: Codable {
     }
 }
 
+enum BookFormat: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case pdf
+    case epub
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .pdf:
+            return "PDF"
+        case .epub:
+            return "EPUB"
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .pdf:
+            return "pdf"
+        case .epub:
+            return "epub"
+        }
+    }
+}
+
 struct Book: Identifiable, Codable, Equatable, Hashable, Sendable {
     let id: UUID
     var title: String
     var author: String?
     let sha256: String
     let fileSizeBytes: Int64
+    let format: BookFormat
     let pageCount: Int
     var currentPageIndex: Int
+    var currentChapterIndex: Int
+    var chapterProgressFraction: Double
     var status: ReadingStatus
     var isFavorite: Bool
     var shelfIDs: [UUID]
@@ -37,14 +65,39 @@ struct Book: Identifiable, Codable, Equatable, Hashable, Sendable {
     var autoCropMargins: Bool
     var prefersReflowMode: Bool
 
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case author
+        case sha256
+        case fileSizeBytes
+        case format
+        case pageCount
+        case currentPageIndex
+        case currentChapterIndex
+        case chapterProgressFraction
+        case status
+        case isFavorite
+        case shelfIDs
+        case addedAt
+        case lastOpenedAt
+        case hasThumbnail
+        case preferredTheme
+        case autoCropMargins
+        case prefersReflowMode
+    }
+
     init(
         id: UUID = UUID(),
         title: String,
         author: String? = nil,
         sha256: String,
         fileSizeBytes: Int64,
+        format: BookFormat = .pdf,
         pageCount: Int,
         currentPageIndex: Int = 0,
+        currentChapterIndex: Int = 0,
+        chapterProgressFraction: Double = 0.0,
         status: ReadingStatus = .toRead,
         isFavorite: Bool = false,
         shelfIDs: [UUID] = [],
@@ -60,8 +113,11 @@ struct Book: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.author = author
         self.sha256 = sha256
         self.fileSizeBytes = fileSizeBytes
+        self.format = format
         self.pageCount = pageCount
         self.currentPageIndex = currentPageIndex
+        self.currentChapterIndex = currentChapterIndex
+        self.chapterProgressFraction = chapterProgressFraction
         self.status = status
         self.isFavorite = isFavorite
         self.shelfIDs = shelfIDs
@@ -73,21 +129,59 @@ struct Book: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.prefersReflowMode = prefersReflowMode
     }
 
-    /// Reading progress in `0.0...1.0` based on 0-indexed `currentPageIndex`.
-    /// Page `0` yields `0.0` and the last page (`pageCount - 1`) yields `1.0`,
-    /// with out-of-bounds indices clamped safely to `0...(pageCount - 1)`.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
+        sha256 = try container.decode(String.self, forKey: .sha256)
+        fileSizeBytes = try container.decode(Int64.self, forKey: .fileSizeBytes)
+        format = try container.decodeIfPresent(BookFormat.self, forKey: .format) ?? .pdf
+        pageCount = try container.decode(Int.self, forKey: .pageCount)
+        currentPageIndex = try container.decode(Int.self, forKey: .currentPageIndex)
+        currentChapterIndex = try container.decodeIfPresent(Int.self, forKey: .currentChapterIndex) ?? 0
+        chapterProgressFraction = try container.decodeIfPresent(Double.self, forKey: .chapterProgressFraction) ?? 0.0
+        status = try container.decode(ReadingStatus.self, forKey: .status)
+        isFavorite = try container.decode(Bool.self, forKey: .isFavorite)
+        shelfIDs = try container.decode([UUID].self, forKey: .shelfIDs)
+        addedAt = try container.decode(Date.self, forKey: .addedAt)
+        lastOpenedAt = try container.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+        hasThumbnail = try container.decode(Bool.self, forKey: .hasThumbnail)
+        preferredTheme = try container.decodeIfPresent(ReadingTheme.self, forKey: .preferredTheme)
+        autoCropMargins = try container.decode(Bool.self, forKey: .autoCropMargins)
+        prefersReflowMode = try container.decode(Bool.self, forKey: .prefersReflowMode)
+    }
+
+    /// Reading progress in `0.0...1.0`.
+    /// For PDFs, based on 0-indexed `currentPageIndex` (`0` -> `0.0`, `pageCount - 1` -> `1.0`).
+    /// For EPUBs, based on 0-indexed `currentChapterIndex` and `chapterProgressFraction` across `pageCount` chapters.
     var progressFraction: Double {
-        guard pageCount > 0 else {
-            return 0.0
+        switch format {
+        case .pdf:
+            guard pageCount > 0 else {
+                return 0.0
+            }
+            if status == .finished {
+                return 1.0
+            }
+            if pageCount == 1 {
+                return currentPageIndex > 0 ? 1.0 : 0.0
+            }
+            let clamped = min(max(currentPageIndex, 0), pageCount - 1)
+            return Double(clamped) / Double(pageCount - 1)
+        case .epub:
+            if status == .finished {
+                return 1.0
+            }
+            let clampedChapterProgress = chapterProgressFraction.isFinite
+                ? min(max(chapterProgressFraction, 0.0), 1.0)
+                : 0.0
+            if pageCount <= 0 {
+                return clampedChapterProgress
+            }
+            let clampedChapter = min(max(currentChapterIndex, 0), pageCount - 1)
+            return min(1.0, max(0.0, (Double(clampedChapter) + clampedChapterProgress) / Double(pageCount)))
         }
-        if status == .finished {
-            return 1.0
-        }
-        if pageCount == 1 {
-            return currentPageIndex > 0 ? 1.0 : 0.0
-        }
-        let clamped = min(max(currentPageIndex, 0), pageCount - 1)
-        return Double(clamped) / Double(pageCount - 1)
     }
 }
 

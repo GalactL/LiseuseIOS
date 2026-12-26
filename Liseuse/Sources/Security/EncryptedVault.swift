@@ -132,6 +132,7 @@ final class EncryptedVault: @unchecked Sendable {
     let rootDirectory: URL
 
     private let pdfsDirectoryURL: URL
+    private let epubsDirectoryURL: URL
     private let thumbnailsDirectoryURL: URL
     private let tmpDirectoryURL: URL
     private let catalogFileURL: URL
@@ -190,6 +191,7 @@ final class EncryptedVault: @unchecked Sendable {
         inMemoryThresholdBytes: Int = EncryptedVault.defaultInMemoryThresholdBytes
     ) throws {
         let pdfsDir = rootDirectory.appendingPathComponent("pdfs", isDirectory: true)
+        let epubsDir = rootDirectory.appendingPathComponent("epubs", isDirectory: true)
         let thumbnailsDir = rootDirectory.appendingPathComponent("thumbnails", isDirectory: true)
         let tmpDir = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
         let catalogURL = rootDirectory.appendingPathComponent("catalog.enc", isDirectory: false)
@@ -224,6 +226,7 @@ final class EncryptedVault: @unchecked Sendable {
             let hasExistingData = try Self.hasExistingEncryptedData(
                 catalogFileURL: catalogURL,
                 pdfsDirectoryURL: pdfsDir,
+                epubsDirectoryURL: epubsDir,
                 thumbnailsDirectoryURL: thumbnailsDir,
                 fileManager: fileManager
             )
@@ -251,6 +254,7 @@ final class EncryptedVault: @unchecked Sendable {
 
         self.rootDirectory = rootDirectory
         self.pdfsDirectoryURL = pdfsDir
+        self.epubsDirectoryURL = epubsDir
         self.thumbnailsDirectoryURL = thumbnailsDir
         self.tmpDirectoryURL = tmpDir
         self.catalogFileURL = catalogURL
@@ -373,6 +377,167 @@ final class EncryptedVault: @unchecked Sendable {
         }
     }
 
+    func importEPUB(
+        data: Data,
+        suggestedTitle: String? = nil,
+        allowDuplicate: Bool = false
+    ) throws -> Book {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let validated = try EPUBValidator.validate(data)
+        let catalog = try loadCatalogLocked()
+
+        if !allowDuplicate,
+           let existing = catalog.books.first(where: {
+               $0.sha256.lowercased() == validated.sha256.lowercased()
+           }) {
+            throw VaultError.duplicateBook(existingID: existing.id, sha256: validated.sha256)
+        }
+
+        let resolvedTitle = Self.resolveTitle(
+            pdfTitle: validated.title,
+            suggestedTitle: suggestedTitle
+        )
+        let bookID = UUID()
+        let epubURL = epubFileURL(for: bookID)
+        let thumbnailURL = thumbnailFileURL(for: bookID)
+        let fileManager = FileManager.default
+
+        let previousCatalogData: Data?
+        if fileManager.fileExists(atPath: catalogFileURL.path) {
+            do {
+                previousCatalogData = try Data(contentsOf: catalogFileURL)
+            } catch {
+                VaultLogger.error("Failed to snapshot existing catalog before EPUB import", code: "catalog_snapshot")
+                throw VaultError.ioFailure
+            }
+        } else {
+            previousCatalogData = nil
+        }
+        var attemptedCatalogSave = false
+
+        do {
+            let sealedEPUB = try AESGCMCipher.seal(
+                data,
+                using: masterKey,
+                authenticating: Self.epubAAD(for: bookID)
+            )
+            try writeProtectedAtomically(sealedEPUB, to: epubURL)
+
+            var hasThumbnail = false
+            if let thumbnailData = validated.coverImageData {
+                let sealedThumbnail = try AESGCMCipher.seal(
+                    thumbnailData,
+                    using: masterKey,
+                    authenticating: Self.thumbnailAAD(for: bookID)
+                )
+                try writeProtectedAtomically(sealedThumbnail, to: thumbnailURL)
+                hasThumbnail = true
+            }
+
+            let book = Book(
+                id: bookID,
+                title: resolvedTitle,
+                author: validated.author,
+                sha256: validated.sha256,
+                fileSizeBytes: validated.fileSizeBytes,
+                format: .epub,
+                pageCount: validated.chapterCount,
+                hasThumbnail: hasThumbnail
+            )
+
+            var updatedCatalog = catalog
+            updatedCatalog.books.append(book)
+            attemptedCatalogSave = true
+            try saveCatalogLocked(updatedCatalog)
+            return book
+        } catch {
+            try? Self.removeItemIfExists(at: epubURL, fileManager: fileManager)
+            try? Self.removeItemIfExists(at: thumbnailURL, fileManager: fileManager)
+            if attemptedCatalogSave {
+                if let previousCatalogData {
+                    try? Self.writeProtectedAtomically(
+                        previousCatalogData,
+                        to: catalogFileURL,
+                        protection: protection
+                    )
+                } else {
+                    try? Self.removeItemIfExists(at: catalogFileURL, fileManager: fileManager)
+                }
+            }
+            throw error
+        }
+    }
+
+    func importBook(
+        data: Data,
+        fileExtension: String? = nil,
+        suggestedTitle: String? = nil,
+        allowDuplicate: Bool = false
+    ) throws -> Book {
+        guard !data.isEmpty else {
+            throw VaultError.emptyData
+        }
+
+        if PDFValidator.hasValidPDFHeader(data) {
+            return try importPDF(
+                data: data,
+                suggestedTitle: suggestedTitle,
+                allowDuplicate: allowDuplicate
+            )
+        }
+
+        if EPUBValidator.hasValidZIPHeader(data) {
+            return try importEPUB(
+                data: data,
+                suggestedTitle: suggestedTitle,
+                allowDuplicate: allowDuplicate
+            )
+        }
+
+        switch fileExtension?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pdf":
+            return try importPDF(
+                data: data,
+                suggestedTitle: suggestedTitle,
+                allowDuplicate: allowDuplicate
+            )
+        case "epub":
+            return try importEPUB(
+                data: data,
+                suggestedTitle: suggestedTitle,
+                allowDuplicate: allowDuplicate
+            )
+        default:
+            throw VaultError.unsupportedFileFormat
+        }
+    }
+
+    func loadEPUBData(bookID: UUID) throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let epubURL = epubFileURL(for: bookID)
+        guard FileManager.default.fileExists(atPath: epubURL.path) else {
+            throw VaultError.fileNotFound
+        }
+
+        let sealedData: Data
+        do {
+            sealedData = try Data(contentsOf: epubURL)
+        } catch {
+            VaultLogger.error("Failed to read encrypted EPUB blob", code: "epub_read")
+            throw VaultError.ioFailure
+        }
+
+        return try AESGCMCipher.open(
+            sealedData,
+            using: masterKey,
+            authenticating: Self.epubAAD(for: bookID)
+        )
+    }
+
     func saveThumbnail(_ imageData: Data, for bookID: UUID) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -485,7 +650,79 @@ final class EncryptedVault: @unchecked Sendable {
 
         let fileManager = FileManager.default
         try Self.removeItemIfExists(at: pdfFileURL(for: id), fileManager: fileManager)
+        try Self.removeItemIfExists(at: epubFileURL(for: id), fileManager: fileManager)
         try Self.removeItemIfExists(at: thumbnailFileURL(for: id), fileManager: fileManager)
+    }
+
+    func updateBook(_ book: Book) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        guard let index = catalog.books.firstIndex(where: { $0.id == book.id }) else {
+            throw VaultError.fileNotFound
+        }
+        catalog.books[index] = book
+        try saveCatalogLocked(catalog)
+    }
+
+    func createShelf(name: String) throws -> Shelf {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextSortOrder = (catalog.shelves.map(\.sortOrder).max() ?? -1) + 1
+        let shelf = Shelf(name: trimmedName, sortOrder: nextSortOrder)
+        catalog.shelves.append(shelf)
+        try saveCatalogLocked(catalog)
+        return shelf
+    }
+
+    func renameShelf(id: UUID, name: String) throws -> Shelf {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        guard let index = catalog.shelves.firstIndex(where: { $0.id == id }) else {
+            throw VaultError.fileNotFound
+        }
+        catalog.shelves[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = catalog.shelves[index]
+        try saveCatalogLocked(catalog)
+        return updated
+    }
+
+    func deleteShelf(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        catalog.shelves.removeAll { $0.id == id }
+        for index in catalog.books.indices {
+            catalog.books[index].shelfIDs.removeAll { $0 == id }
+        }
+        try saveCatalogLocked(catalog)
+    }
+
+    func setShelves(_ shelfIDs: [UUID], forBook bookID: UUID) throws -> Book {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        guard let bookIndex = catalog.books.firstIndex(where: { $0.id == bookID }) else {
+            throw VaultError.fileNotFound
+        }
+
+        let validShelfIDs = Set(catalog.shelves.map(\.id))
+        var seen = Set<UUID>()
+        let filteredShelfIDs = shelfIDs.filter { id in
+            validShelfIDs.contains(id) && seen.insert(id).inserted
+        }
+        catalog.books[bookIndex].shelfIDs = filteredShelfIDs
+        let updated = catalog.books[bookIndex]
+        try saveCatalogLocked(catalog)
+        return updated
     }
 
     func purgeEphemeralFiles() {
@@ -511,12 +748,20 @@ final class EncryptedVault: @unchecked Sendable {
         pdfsDirectoryURL.appendingPathComponent("\(bookID.uuidString).enc", isDirectory: false)
     }
 
+    private func epubFileURL(for bookID: UUID) -> URL {
+        epubsDirectoryURL.appendingPathComponent("\(bookID.uuidString).enc", isDirectory: false)
+    }
+
     private func thumbnailFileURL(for bookID: UUID) -> URL {
         thumbnailsDirectoryURL.appendingPathComponent("\(bookID.uuidString).enc", isDirectory: false)
     }
 
     private static func pdfAAD(for bookID: UUID) -> Data {
         Data("liseuse:v1:pdf:\(bookID.uuidString)".utf8)
+    }
+
+    private static func epubAAD(for bookID: UUID) -> Data {
+        Data("liseuse:v1:epub:\(bookID.uuidString)".utf8)
     }
 
     private static func thumbnailAAD(for bookID: UUID) -> Data {
@@ -617,6 +862,7 @@ final class EncryptedVault: @unchecked Sendable {
         let directories = [
             rootDirectory,
             rootDirectory.appendingPathComponent("pdfs", isDirectory: true),
+            rootDirectory.appendingPathComponent("epubs", isDirectory: true),
             rootDirectory.appendingPathComponent("thumbnails", isDirectory: true),
             rootDirectory.appendingPathComponent("tmp", isDirectory: true)
         ]
@@ -710,6 +956,7 @@ final class EncryptedVault: @unchecked Sendable {
     private static func hasExistingEncryptedData(
         catalogFileURL: URL,
         pdfsDirectoryURL: URL,
+        epubsDirectoryURL: URL,
         thumbnailsDirectoryURL: URL,
         fileManager: FileManager
     ) throws -> Bool {
@@ -717,7 +964,7 @@ final class EncryptedVault: @unchecked Sendable {
             return true
         }
 
-        for directory in [pdfsDirectoryURL, thumbnailsDirectoryURL] {
+        for directory in [pdfsDirectoryURL, epubsDirectoryURL, thumbnailsDirectoryURL] {
             let contents: [URL]
             do {
                 contents = try fileManager.contentsOfDirectory(
@@ -807,6 +1054,7 @@ final class EncryptedVault: @unchecked Sendable {
         )
 
         let pdfsDirectory = rootDirectory.appendingPathComponent("pdfs", isDirectory: true)
+        let epubsDirectory = rootDirectory.appendingPathComponent("epubs", isDirectory: true)
         let thumbnailsDirectory = rootDirectory.appendingPathComponent("thumbnails", isDirectory: true)
         let tmpDirectory = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
         let catalogURL = rootDirectory.appendingPathComponent("catalog.enc", isDirectory: false)
@@ -815,6 +1063,7 @@ final class EncryptedVault: @unchecked Sendable {
         try removeItemIfExists(at: catalogURL, fileManager: fileManager)
         try removeItemIfExists(at: metadataURL, fileManager: fileManager)
         try removeAllContents(of: pdfsDirectory, fileManager: fileManager)
+        try removeAllContents(of: epubsDirectory, fileManager: fileManager)
         try removeAllContents(of: thumbnailsDirectory, fileManager: fileManager)
         try removeAllContents(of: tmpDirectory, fileManager: fileManager)
 
