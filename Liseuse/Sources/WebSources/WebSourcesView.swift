@@ -4,6 +4,9 @@ struct WebSourcesView: View {
     @Bindable var store: WebSourcesStore
     private let onOpenSettings: (() -> Void)?
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(EyeProtectionController.self) private var eyeProtection
+
     @State private var activeBrowserSource: WebSource? = nil
 
     init(
@@ -12,6 +15,10 @@ struct WebSourcesView: View {
     ) {
         self._store = Bindable(wrappedValue: store)
         self.onOpenSettings = onOpenSettings
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
     }
 
     private var canSubmitDirectURL: Bool {
@@ -28,8 +35,7 @@ struct WebSourcesView: View {
 
     var body: some View {
         ZStack {
-            EditorialPalette.papier
-                .ignoresSafeArea()
+            LiquidGlassCanvasBackground(palette: palette)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -55,14 +61,13 @@ struct WebSourcesView: View {
                     authorizedSourcesCard
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 20)
+                .padding(.top, 20)
+                .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
         }
         .navigationTitle(AppSection.sources.title)
-        .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-        .toolbarColorScheme(.light, for: .navigationBar)
         .onAppear {
             store.reload()
         }
@@ -77,20 +82,20 @@ struct WebSourcesView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "key.slash")
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.destructive)
                     .accessibilityHidden(true)
 
                 Text("Coffre-fort indisponible")
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
             }
 
             Text(store.errorMessage ?? VaultError.keyMismatch.localizedDescription)
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .editorialCard()
+        .liquidGlassCard(palette: palette)
         .accessibilityElement(children: .combine)
     }
 
@@ -98,17 +103,17 @@ struct WebSourcesView: View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title3)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.accentFill)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(message)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(book.title)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,12 +123,12 @@ struct WebSourcesView: View {
             } label: {
                 Text("Ouvrir")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.papier)
+                    .foregroundStyle(palette.accentButtonText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
                         Capsule()
-                            .fill(EditorialPalette.encre)
+                            .fill(palette.accentButtonBg)
                     )
             }
             .buttonStyle(.plain)
@@ -134,34 +139,27 @@ struct WebSourcesView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .frame(minWidth: 28, minHeight: 28)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Fermer la confirmation d'import")
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(EditorialPalette.sepia)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(EditorialPalette.bordure, lineWidth: 1)
-        )
+        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
     }
 
     private func errorBanner(message: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.destructive)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
 
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -170,20 +168,18 @@ struct WebSourcesView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .frame(minWidth: 28, minHeight: 28)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Fermer le message d'erreur")
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(EditorialPalette.surfaceElevee)
-        )
+        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(EditorialPalette.encre.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: LiquidGlassRadii.sectionCard, style: .continuous)
+                .stroke(palette.destructive.opacity(0.40), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -194,11 +190,11 @@ struct WebSourcesView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Import par lien HTTPS direct")
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text("Collez l'adresse HTTPS d'un fichier EPUB sans DRM ou PDF pour l'ajouter directement à votre coffre-fort chiffré.")
                     .font(.subheadline)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -211,16 +207,16 @@ struct WebSourcesView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.go)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(EditorialPalette.papier)
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                        .fill(palette.glassSubtleBg)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(EditorialPalette.bordure, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                        .stroke(palette.hairline, lineWidth: 1)
                 )
                 .onSubmit {
                     guard canSubmitDirectURL else {
@@ -240,22 +236,24 @@ struct WebSourcesView: View {
                     Group {
                         if store.isImportingDirectURL {
                             ProgressView()
-                                .tint(EditorialPalette.papier)
+                                .tint(palette.accentButtonText)
                                 .scaleEffect(0.85)
                         } else {
                             Text("Importer")
-                                .font(.subheadline.weight(.medium))
+                                .font(.subheadline.weight(.semibold))
                         }
                     }
-                    .foregroundStyle(EditorialPalette.papier)
+                    .foregroundStyle(
+                        canSubmitDirectURL ? palette.accentButtonText : palette.textSecondary
+                    )
                     .frame(minWidth: 84, minHeight: 40)
                     .padding(.horizontal, 12)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
                             .fill(
                                 canSubmitDirectURL
-                                    ? EditorialPalette.encre
-                                    : EditorialPalette.pierre.opacity(0.45)
+                                    ? palette.accentButtonBg
+                                    : palette.glassSubtleBg
                             )
                     )
                 }
@@ -264,7 +262,7 @@ struct WebSourcesView: View {
                 .accessibilityLabel("Importer le livre depuis le lien HTTPS")
             }
         }
-        .editorialCard()
+        .liquidGlassCard(palette: palette)
     }
 
     // MARK: - Card 2: Built-in Public Source — Internet Archive
@@ -274,16 +272,16 @@ struct WebSourcesView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Internet Archive")
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text("Domaine public")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accentText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(
                         Capsule()
-                            .fill(EditorialPalette.sepia)
+                            .fill(palette.accentTintBg)
                     )
 
                 Spacer()
@@ -295,16 +293,16 @@ struct WebSourcesView: View {
                     text: $store.searchQuery
                 )
                 .submitLabel(.search)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(EditorialPalette.papier)
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                        .fill(palette.glassSubtleBg)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(EditorialPalette.bordure, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                        .stroke(palette.hairline, lineWidth: 1)
                 )
                 .onSubmit {
                     Task {
@@ -321,22 +319,24 @@ struct WebSourcesView: View {
                     Group {
                         if store.isSearching {
                             ProgressView()
-                                .tint(EditorialPalette.papier)
+                                .tint(palette.accentButtonText)
                                 .scaleEffect(0.85)
                         } else {
                             Text("Rechercher")
-                                .font(.subheadline.weight(.medium))
+                                .font(.subheadline.weight(.semibold))
                         }
                     }
-                    .foregroundStyle(EditorialPalette.papier)
+                    .foregroundStyle(
+                        canSubmitSearch ? palette.accentButtonText : palette.textSecondary
+                    )
                     .frame(minWidth: 96, minHeight: 40)
                     .padding(.horizontal, 12)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
                             .fill(
                                 canSubmitSearch
-                                    ? EditorialPalette.encre
-                                    : EditorialPalette.pierre.opacity(0.45)
+                                    ? palette.accentButtonBg
+                                    : palette.glassSubtleBg
                             )
                     )
                 }
@@ -347,41 +347,43 @@ struct WebSourcesView: View {
 
             Toggle("Fonds francophone", isOn: $store.frenchOnlySearch)
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.encre)
-                .tint(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
+                .tint(palette.accentFill)
                 .accessibilityHint("Limiter la recherche aux ouvrages en français")
 
             if store.isSearching {
                 HStack(spacing: 10) {
                     ProgressView()
-                        .tint(EditorialPalette.encre)
+                        .tint(palette.accentFill)
                     Text("Recherche sur Internet Archive…")
                         .font(.subheadline)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                 }
                 .padding(.vertical, 6)
             } else if !store.searchResults.isEmpty {
-                Divider()
-                    .overlay(EditorialPalette.bordure)
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 0.5)
 
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(store.searchResults) { result in
                         searchResultRow(for: result)
 
                         if result.id != store.searchResults.last?.id {
-                            Divider()
-                                .overlay(EditorialPalette.bordure)
+                            Rectangle()
+                                .fill(palette.hairline)
+                                .frame(height: 0.5)
                         }
                     }
                 }
             } else {
                 Text("Aucune requête n'est lancée automatiquement. Saisissez un titre ou un auteur puis appuyez sur Rechercher.")
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .editorialCard()
+        .liquidGlassCard(palette: palette)
     }
 
     private func searchResultRow(for result: WebBookSearchResult) -> some View {
@@ -395,7 +397,7 @@ struct WebSourcesView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(result.title)
                         .font(.system(.subheadline, design: .serif).weight(.medium))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     let subtitleParts = [result.author, result.year]
@@ -409,7 +411,7 @@ struct WebSourcesView: View {
                     if !subtitleParts.isEmpty {
                         Text(subtitleParts.joined(separator: " · "))
                             .font(.caption)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
                     }
 
@@ -477,12 +479,12 @@ struct WebSourcesView: View {
     private func formatBadge(_ label: String) -> some View {
         Text(label)
             .font(.system(.caption2, design: .monospaced).weight(.semibold))
-            .foregroundStyle(EditorialPalette.encre)
-            .padding(.horizontal, 6)
+            .foregroundStyle(palette.accentText)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(
                 Capsule()
-                    .fill(EditorialPalette.sepia)
+                    .fill(palette.accentTintBg)
             )
     }
 
@@ -496,23 +498,23 @@ struct WebSourcesView: View {
             Group {
                 if isLoading {
                     ProgressView()
-                        .tint(isPrimary ? EditorialPalette.papier : EditorialPalette.encre)
+                        .tint(isPrimary ? palette.accentButtonText : palette.accentText)
                         .scaleEffect(0.8)
                 } else {
                     Text(title)
                         .font(.caption.weight(.semibold))
                 }
             }
-            .foregroundStyle(isPrimary ? EditorialPalette.papier : EditorialPalette.encre)
+            .foregroundStyle(isPrimary ? palette.accentButtonText : palette.accentText)
             .frame(minWidth: 72, minHeight: 32)
             .padding(.horizontal, 10)
             .background(
                 Capsule()
-                    .fill(isPrimary ? EditorialPalette.encre : EditorialPalette.papier)
+                    .fill(isPrimary ? palette.accentButtonBg : palette.glassSubtleBg)
             )
             .overlay(
                 Capsule()
-                    .stroke(EditorialPalette.bordure, lineWidth: isPrimary ? 0 : 1)
+                    .stroke(palette.hairline, lineWidth: isPrimary ? 0 : 1)
             )
         }
         .buttonStyle(.plain)
@@ -526,7 +528,7 @@ struct WebSourcesView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Sites autorisés")
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Spacer()
 
@@ -534,8 +536,8 @@ struct WebSourcesView: View {
                     AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
                 } label: {
                     Text("Gérer")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
                 }
                 .accessibilityHint("Ajouter, modifier ou supprimer vos sites HTTPS autorisés")
             }
@@ -544,7 +546,7 @@ struct WebSourcesView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Ajoutez vos bibliothèques HTTPS de confiance ou choisissez en un geste parmi les sources francophones du domaine public dans Réglages → Sites autorisés.")
                         .font(.subheadline)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 10) {
@@ -552,13 +554,13 @@ struct WebSourcesView: View {
                             AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
                         } label: {
                             Text("Ajouter un site")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(EditorialPalette.papier)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.accentButtonText)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
                                 .background(
                                     Capsule()
-                                        .fill(EditorialPalette.encre)
+                                        .fill(palette.accentButtonBg)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -569,16 +571,16 @@ struct WebSourcesView: View {
                             } label: {
                                 Text("Ouvrir Réglages")
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(EditorialPalette.encre)
+                                    .foregroundStyle(palette.textPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 10)
                                     .background(
                                         Capsule()
-                                            .fill(EditorialPalette.papier)
+                                            .fill(palette.glassSubtleBg)
                                     )
                                     .overlay(
                                         Capsule()
-                                            .stroke(EditorialPalette.bordure, lineWidth: 1)
+                                            .stroke(palette.hairline, lineWidth: 1)
                                     )
                             }
                             .buttonStyle(.plain)
@@ -594,26 +596,26 @@ struct WebSourcesView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "lock.shield")
                                     .font(.body)
-                                    .foregroundStyle(EditorialPalette.encre)
+                                    .foregroundStyle(palette.accentText)
                                     .frame(width: 28)
                                     .accessibilityHidden(true)
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(source.name)
                                         .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(EditorialPalette.encre)
+                                        .foregroundStyle(palette.textPrimary)
                                         .multilineTextAlignment(.leading)
 
                                     Text(source.allowedHosts.joined(separator: ", "))
                                         .font(.caption)
-                                        .foregroundStyle(EditorialPalette.pierre)
+                                        .foregroundStyle(palette.textSecondary)
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                                 Image(systemName: "chevron.right")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(EditorialPalette.pierre)
+                                    .foregroundStyle(palette.textSecondary)
                                     .accessibilityHidden(true)
                             }
                             .padding(.vertical, 10)
@@ -624,29 +626,23 @@ struct WebSourcesView: View {
                         .accessibilityHint("Ouvrir dans le navigateur cloisonné HTTPS")
 
                         if source.id != store.enabledWebSources.last?.id {
-                            Divider()
-                                .overlay(EditorialPalette.bordure)
+                            Rectangle()
+                                .fill(palette.hairline)
+                                .frame(height: 0.5)
                         }
                     }
                 }
             }
         }
-        .editorialCard()
+        .liquidGlassCard(palette: palette)
     }
 }
 
 private extension View {
-    func editorialCard() -> some View {
+    func liquidGlassCard(palette: LiquidGlassPalette) -> some View {
         self
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(EditorialPalette.surfaceElevee)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
-            )
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.card, palette: palette)
     }
 }

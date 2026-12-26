@@ -189,20 +189,26 @@ final class LiseuseScreenshotTests: XCTestCase {
             timeout: 10,
             description: "Barre de navigation Réglages"
         )
+        pause(0.6)
+        captureScreenshot(named: "11-reglages.png")
+
+        let internetArchiveSwitch = app.switches["Internet Archive"]
+        scrollUntilExists(internetArchiveSwitch, in: app)
         waitForElement(
-            app.switches["Internet Archive"],
+            internetArchiveSwitch,
             timeout: 10,
             description: "Interrupteur Internet Archive dans Réglages"
         )
+
+        let securitySection = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Sécurité et confidentialité"))
+            .firstMatch
+        scrollUntilExists(securitySection, in: app)
         waitForElement(
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS[cd] %@", "Sécurité et confidentialité"))
-                .firstMatch,
+            securitySection,
             timeout: 10,
             description: "Section Sécurité et confidentialité"
         )
-        pause(0.6)
-        captureScreenshot(named: "11-reglages.png")
 
         // 12. Écran Sites autorisés
         let authorizedSitesPredicate = NSPredicate(
@@ -220,6 +226,7 @@ final class LiseuseScreenshotTests: XCTestCase {
             timeout: 10,
             description: "Ligne Sites autorisés dans Réglages"
         ) {
+            scrollUntilHittable(authorizedSitesRow, in: app)
             authorizedSitesRow.tap()
         }
         waitForElement(
@@ -345,8 +352,8 @@ final class LiseuseScreenshotTests: XCTestCase {
     }
 
     @MainActor
-    private func tapCenter(of app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    private func doubleTapCenter(of app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
     }
 
     @MainActor
@@ -356,7 +363,7 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
         for _ in 0..<3 {
-            tapCenter(of: app)
+            doubleTapCenter(of: app)
             if settingsButton.waitForExistence(timeout: 4) {
                 return
             }
@@ -376,14 +383,14 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
 
-        tapCenter(of: app)
+        doubleTapCenter(of: app)
         let firstDeadline = Date().addingTimeInterval(1.5)
         while settingsButton.exists && Date() < firstDeadline {
             pause(0.15)
         }
 
         if settingsButton.exists {
-            tapCenter(of: app)
+            doubleTapCenter(of: app)
             let retryDeadline = Date().addingTimeInterval(2.5)
             while settingsButton.exists && Date() < retryDeadline {
                 pause(0.15)
@@ -398,7 +405,7 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
         for _ in 0..<3 {
-            tapCenter(of: app)
+            doubleTapCenter(of: app)
             if autoCropButton.waitForExistence(timeout: 4) {
                 return
             }
@@ -450,13 +457,56 @@ final class LiseuseScreenshotTests: XCTestCase {
     @MainActor
     private func tapTab(named title: String, in app: XCUIApplication) {
         let tabBarButton = app.tabBars.buttons[title]
-        if tabBarButton.waitForExistence(timeout: 6) {
+        if tabBarButton.waitForExistence(timeout: 2) {
             tabBarButton.tap()
             return
         }
         let fallbackButton = app.buttons[title].firstMatch
         waitForElement(fallbackButton, timeout: 8, description: "Onglet \(title)")
         fallbackButton.tap()
+    }
+
+    @MainActor
+    private func scrollUntilExists(
+        _ element: XCUIElement,
+        in app: XCUIApplication,
+        maxSwipes: Int = 3
+    ) {
+        if element.waitForExistence(timeout: 2) {
+            return
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeUp()
+            pause(0.3)
+            if element.exists {
+                return
+            }
+        }
+    }
+
+    @MainActor
+    private func scrollUntilHittable(
+        _ element: XCUIElement,
+        in app: XCUIApplication,
+        maxSwipes: Int = 3
+    ) {
+        if element.exists && element.isHittable {
+            return
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeUp()
+            pause(0.3)
+            if element.exists && element.isHittable {
+                return
+            }
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeDown()
+            pause(0.3)
+            if element.exists && element.isHittable {
+                return
+            }
+        }
     }
 
     @MainActor

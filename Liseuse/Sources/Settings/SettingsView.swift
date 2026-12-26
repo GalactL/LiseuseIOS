@@ -3,8 +3,17 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var webSourcesStore: WebSourcesStore
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     init(webSourcesStore: WebSourcesStore) {
         self._webSourcesStore = Bindable(wrappedValue: webSourcesStore)
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
     }
 
     private var internetArchiveBinding: Binding<Bool> {
@@ -43,78 +52,24 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Internet Archive", isOn: internetArchiveBinding)
-                    .foregroundStyle(EditorialPalette.encre)
-                    .tint(EditorialPalette.encre)
-                    .disabled(webSourcesStore.isKeyMismatch)
-                    .accessibilityHint("Active ou masque la recherche Internet Archive dans l'onglet Sources")
-            } header: {
-                Text("Sources publiques intégrées")
-            } footer: {
-                Text("Rechercher et importer des livres du domaine public en EPUB ou PDF. Aucune requête n'est envoyée automatiquement.")
-                    .foregroundStyle(EditorialPalette.pierre)
-            }
-            .listRowBackground(EditorialPalette.surfaceElevee)
+        ZStack {
+            LiquidGlassCanvasBackground(palette: palette)
 
-            Section {
-                NavigationLink {
-                    AuthorizedSourcesSettingsView(store: webSourcesStore)
-                } label: {
-                    HStack {
-                        Text("Sites autorisés")
-                            .foregroundStyle(EditorialPalette.encre)
-
-                        Spacer()
-
-                        Text(configuredSitesSummary)
-                            .font(.subheadline)
-                            .foregroundStyle(EditorialPalette.pierre)
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    appearanceSection
+                    publicSourcesSection
+                    authorizedSourcesSection
+                    securitySection
                 }
-                .accessibilityLabel("Sites autorisés, \(configuredSitesSummary)")
-                .accessibilityHint("Configurer vos sites HTTPS autorisés et les sources francophones recommandées")
-            } header: {
-                Text("Sites autorisés")
-            } footer: {
-                Text("Gérez les domaines autorisés dans le navigateur cloisonné et ajoutez en un geste les bibliothèques francophones du domaine public.")
-                    .foregroundStyle(EditorialPalette.pierre)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
             }
-            .listRowBackground(EditorialPalette.surfaceElevee)
-
-            Section("Sécurité et confidentialité") {
-                securitySummaryRow(
-                    icon: "lock.fill",
-                    title: "HTTPS obligatoire",
-                    detail: "Les liens HTTP non chiffrés et les adresses locales ou privées sont bloqués automatiquement."
-                )
-
-                securitySummaryRow(
-                    icon: "safari",
-                    title: "Navigateur cloisonné éphémère",
-                    detail: "La navigation est limitée à vos domaines autorisés, sans cookies ni historique conservés."
-                )
-
-                securitySummaryRow(
-                    icon: "lock.shield",
-                    title: "Coffre-fort local chiffré AES-GCM",
-                    detail: "Vos livres, couvertures et réglages restent chiffrés localement sur cet appareil."
-                )
-
-                securitySummaryRow(
-                    icon: "hand.raised",
-                    title: "Aucune télémétrie",
-                    detail: "Aucun compte requis, aucun suivi et aucune requête réseau en arrière-plan."
-                )
-            }
-            .listRowBackground(EditorialPalette.surfaceElevee)
         }
-        .scrollContentBackground(.hidden)
-        .background(EditorialPalette.papier)
         .navigationTitle(AppSection.reglages.title)
-        .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-        .toolbarColorScheme(.light, for: .navigationBar)
         .onAppear {
             webSourcesStore.reload()
         }
@@ -127,6 +82,235 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Section 1: Apparence
+
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Apparence")
+
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Thème de l'application")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textPrimary)
+
+                    HStack(spacing: 4) {
+                        appearanceModeButton(mode: .light, systemImage: "sun.max")
+                        appearanceModeButton(mode: .dark, systemImage: "moon")
+                    }
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(
+                            cornerRadius: LiquidGlassRadii.segmentedTrack,
+                            style: .continuous
+                        )
+                        .fill(palette.glassSubtleBg)
+                    )
+                    .overlay(
+                        RoundedRectangle(
+                            cornerRadius: LiquidGlassRadii.segmentedTrack,
+                            style: .continuous
+                        )
+                        .stroke(palette.hairline, lineWidth: 0.75)
+                    )
+
+                    Text("Le mode Sombre passe automatiquement les lecteurs EPUB et PDF en thème Nuit (en préservant Sépia).")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                hairlineDivider
+
+                EyeProtectionControlSection(
+                    controller: eyeProtection,
+                    primaryColor: palette.textPrimary,
+                    secondaryColor: palette.textSecondary,
+                    accentColor: palette.accentFill,
+                    accentTextColor: palette.accentText,
+                    hairlineColor: palette.hairline,
+                    showsHeader: true
+                )
+            }
+            .padding(16)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        }
+    }
+
+    private func appearanceModeButton(
+        mode: AppAppearanceMode,
+        systemImage: String
+    ) -> some View {
+        let isSelected = appearanceStore.mode == mode
+
+        return Button {
+            if reduceMotion {
+                appearanceStore.setMode(mode, syncing: libraryStore)
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    appearanceStore.setMode(mode, syncing: libraryStore)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.subheadline.weight(.medium))
+                    .accessibilityHidden(true)
+
+                Text(mode.displayName)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(palette.glassActivePillBorder, lineWidth: 0.75)
+                        )
+                        .shadow(color: palette.shadowColor.opacity(0.65), radius: 4, x: 0, y: 2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Thème \(mode.displayName)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    // MARK: - Section 2: Sources publiques intégrées
+
+    private var publicSourcesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Sources publiques intégrées")
+
+            VStack(alignment: .leading, spacing: 0) {
+                Toggle("Internet Archive", isOn: internetArchiveBinding)
+                    .font(.body)
+                    .foregroundStyle(palette.textPrimary)
+                    .tint(palette.accentFill)
+                    .disabled(webSourcesStore.isKeyMismatch)
+                    .accessibilityHint("Active ou masque la recherche Internet Archive dans l'onglet Sources")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+
+            Text("Rechercher et importer des livres du domaine public en EPUB ou PDF. Aucune requête n'est envoyée automatiquement.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - Section 3: Sites autorisés
+
+    private var authorizedSourcesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Sites autorisés")
+
+            NavigationLink {
+                AuthorizedSourcesSettingsView(store: webSourcesStore)
+            } label: {
+                HStack(spacing: 12) {
+                    Text("Sites autorisés")
+                        .font(.body)
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+
+                    Text(configuredSitesSummary)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+            .accessibilityLabel("Sites autorisés, \(configuredSitesSummary)")
+            .accessibilityHint("Configurer vos sites HTTPS autorisés et les sources francophones recommandées")
+
+            Text("Gérez les domaines autorisés dans le navigateur cloisonné et ajoutez en un geste les bibliothèques francophones du domaine public.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - Section 4: Sécurité et confidentialité
+
+    private var securitySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Sécurité et confidentialité")
+
+            VStack(alignment: .leading, spacing: 0) {
+                securitySummaryRow(
+                    icon: "lock.fill",
+                    title: "HTTPS obligatoire",
+                    detail: "Les liens HTTP non chiffrés et les adresses locales ou privées sont bloqués automatiquement."
+                )
+
+                hairlineDivider
+                    .padding(.leading, 36)
+
+                securitySummaryRow(
+                    icon: "safari",
+                    title: "Navigateur cloisonné éphémère",
+                    detail: "La navigation est limitée à vos domaines autorisés, sans cookies ni historique conservés."
+                )
+
+                hairlineDivider
+                    .padding(.leading, 36)
+
+                securitySummaryRow(
+                    icon: "lock.shield",
+                    title: "Coffre-fort local chiffré AES-GCM",
+                    detail: "Vos livres, couvertures et réglages restent chiffrés localement sur cet appareil."
+                )
+
+                hairlineDivider
+                    .padding(.leading, 36)
+
+                securitySummaryRow(
+                    icon: "hand.raised",
+                    title: "Aucune télémétrie",
+                    detail: "Aucun compte requis, aucun suivi et aucune requête réseau en arrière-plan."
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        }
+    }
+
+    // MARK: - Shared Helpers
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .tracking(0.5)
+            .foregroundStyle(palette.textSecondary)
+            .textCase(.uppercase)
+            .padding(.horizontal, 4)
+    }
+
+    private var hairlineDivider: some View {
+        Rectangle()
+            .fill(palette.hairline)
+            .frame(height: 0.5)
+    }
+
     private func securitySummaryRow(
         icon: String,
         title: String,
@@ -135,7 +319,7 @@ struct SettingsView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.accentText)
                 .frame(width: 24, alignment: .center)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
@@ -143,15 +327,15 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }
 }
