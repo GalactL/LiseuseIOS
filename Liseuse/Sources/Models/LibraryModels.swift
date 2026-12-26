@@ -307,6 +307,18 @@ struct ReaderPreferences: Codable, Equatable, Hashable, Sendable {
     var fontFamily: ReaderFontFamily
     var fontSizePoints: Double
     var lineSpacing: ReaderLineSpacing
+    var isInternetArchiveEnabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case theme
+        case pageTransition
+        case autoCropMargins
+        case twoPageSpreadOnPadLandscape
+        case fontFamily
+        case fontSizePoints
+        case lineSpacing
+        case isInternetArchiveEnabled
+    }
 
     init(
         theme: ReadingTheme = .papier,
@@ -315,7 +327,8 @@ struct ReaderPreferences: Codable, Equatable, Hashable, Sendable {
         twoPageSpreadOnPadLandscape: Bool = true,
         fontFamily: ReaderFontFamily = .serif,
         fontSizePoints: Double = 18.0,
-        lineSpacing: ReaderLineSpacing = .normal
+        lineSpacing: ReaderLineSpacing = .normal,
+        isInternetArchiveEnabled: Bool = true
     ) {
         self.theme = theme
         self.pageTransition = pageTransition
@@ -324,6 +337,19 @@ struct ReaderPreferences: Codable, Equatable, Hashable, Sendable {
         self.fontFamily = fontFamily
         self.fontSizePoints = fontSizePoints
         self.lineSpacing = lineSpacing
+        self.isInternetArchiveEnabled = isInternetArchiveEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try container.decode(ReadingTheme.self, forKey: .theme)
+        pageTransition = try container.decode(PageTransitionStyle.self, forKey: .pageTransition)
+        autoCropMargins = try container.decode(Bool.self, forKey: .autoCropMargins)
+        twoPageSpreadOnPadLandscape = try container.decode(Bool.self, forKey: .twoPageSpreadOnPadLandscape)
+        fontFamily = try container.decode(ReaderFontFamily.self, forKey: .fontFamily)
+        fontSizePoints = try container.decode(Double.self, forKey: .fontSizePoints)
+        lineSpacing = try container.decode(ReaderLineSpacing.self, forKey: .lineSpacing)
+        isInternetArchiveEnabled = try container.decodeIfPresent(Bool.self, forKey: .isInternetArchiveEnabled) ?? true
     }
 
     static let `default` = ReaderPreferences()

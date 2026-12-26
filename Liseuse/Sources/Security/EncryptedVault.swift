@@ -725,6 +725,53 @@ final class EncryptedVault: @unchecked Sendable {
         return updated
     }
 
+    @discardableResult
+    func addWebSource(_ source: WebSource) throws -> WebSource {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        if let existingIndex = catalog.webSources.firstIndex(where: { $0.id == source.id }) {
+            catalog.webSources[existingIndex] = source
+        } else {
+            catalog.webSources.append(source)
+        }
+        try saveCatalogLocked(catalog)
+        return source
+    }
+
+    @discardableResult
+    func updateWebSource(_ source: WebSource) throws -> WebSource {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        guard let index = catalog.webSources.firstIndex(where: { $0.id == source.id }) else {
+            throw VaultError.fileNotFound
+        }
+        catalog.webSources[index] = source
+        try saveCatalogLocked(catalog)
+        return source
+    }
+
+    func deleteWebSource(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        catalog.webSources.removeAll { $0.id == id }
+        try saveCatalogLocked(catalog)
+    }
+
+    func setInternetArchiveEnabled(_ enabled: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        catalog.readerPreferences.isInternetArchiveEnabled = enabled
+        try saveCatalogLocked(catalog)
+    }
+
     func purgeEphemeralFiles() {
         lock.lock()
         defer { lock.unlock() }

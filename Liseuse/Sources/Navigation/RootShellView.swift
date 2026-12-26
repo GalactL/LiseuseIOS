@@ -3,15 +3,23 @@ import SwiftUI
 @MainActor
 struct RootShellView: View {
     @State private var ownedStore: LibraryStore?
+    @State private var ownedWebSourcesStore: WebSourcesStore
     @State private var internalSelection: AppSection = .bibliotheque
 
     private let providedStore: LibraryStore?
     private let providedSelection: Binding<AppSection>?
 
     init() {
+        let store = LibraryStore()
         self.providedStore = nil
         self.providedSelection = nil
-        self._ownedStore = State(initialValue: LibraryStore())
+        self._ownedStore = State(initialValue: store)
+        self._ownedWebSourcesStore = State(
+            initialValue: WebSourcesStore(
+                libraryStore: store,
+                loadImmediately: false
+            )
+        )
     }
 
     init(
@@ -21,6 +29,16 @@ struct RootShellView: View {
         self.providedStore = libraryStore
         self.providedSelection = selectedSection
         self._ownedStore = State(initialValue: nil)
+        self._ownedWebSourcesStore = State(
+            initialValue: WebSourcesStore(
+                libraryStore: libraryStore,
+                loadImmediately: false,
+                onOpenImportedBook: { book in
+                    selectedSection?.wrappedValue = .bibliotheque
+                    libraryStore.openBook(book)
+                }
+            )
+        )
     }
 
     private var activeStore: LibraryStore {
@@ -45,8 +63,17 @@ struct RootShellView: View {
                         switch section {
                         case .bibliotheque:
                             LibraryView(store: activeStore)
-                        case .sources, .statistiques, .reglages:
+                        case .sources:
+                            WebSourcesView(
+                                store: ownedWebSourcesStore,
+                                onOpenSettings: {
+                                    activeSelection.wrappedValue = .reglages
+                                }
+                            )
+                        case .statistiques:
                             SectionShellView(section: section)
+                        case .reglages:
+                            SettingsView(webSourcesStore: ownedWebSourcesStore)
                         }
                     }
                 }
@@ -54,6 +81,13 @@ struct RootShellView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tint(EditorialPalette.encre)
+        .onAppear {
+            ownedWebSourcesStore.onOpenImportedBook = { book in
+                activeSelection.wrappedValue = .bibliotheque
+                activeStore.openBook(book)
+            }
+            ownedWebSourcesStore.reload()
+        }
     }
 }
 
