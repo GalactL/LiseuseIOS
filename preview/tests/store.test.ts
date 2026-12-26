@@ -275,4 +275,29 @@ describe('Demo Library & Liseuse Store', () => {
     expect(state.shelves).toHaveLength(3);
     expect(state.isEmptyMode).toBe(false);
   });
+
+  it('defaults appearanceMode to light, switches light/dark, persists across empty mode, and resets on RESET_DEMO', () => {
+    let state = createInitialLiseuseState(fixedDate);
+    expect(state.appearanceMode).toBe('light');
+
+    state = liseuseReducer(state, { type: 'SET_APPEARANCE_MODE', mode: 'dark' });
+    expect(state.appearanceMode).toBe('dark');
+
+    state = liseuseReducer(state, { type: 'SET_APPEARANCE_MODE', mode: 'light' });
+    expect(state.appearanceMode).toBe('light');
+
+    // Switch back to dark and verify it persists across TOGGLE_EMPTY_MODE in both directions
+    state = liseuseReducer(state, { type: 'SET_APPEARANCE_MODE', mode: 'dark' });
+    state = liseuseReducer(state, { type: 'TOGGLE_EMPTY_MODE' });
+    expect(state.isEmptyMode).toBe(true);
+    expect(state.appearanceMode).toBe('dark');
+
+    state = liseuseReducer(state, { type: 'TOGGLE_EMPTY_MODE' });
+    expect(state.isEmptyMode).toBe(false);
+    expect(state.appearanceMode).toBe('dark');
+
+    // RESET_DEMO resets appearanceMode back to light
+    state = liseuseReducer(state, { type: 'RESET_DEMO', referenceDate: fixedDate });
+    expect(state.appearanceMode).toBe('light');
+  });
 });

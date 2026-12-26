@@ -69,13 +69,15 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
   it('switches iPhone device sizes and Portrait/Landscape orientation', () => {
     const bezel = container.querySelector('[data-testid="iphone-hardware-bezel"]');
     const tabContent = container.querySelector('[data-testid="app-tab-content"]') as HTMLElement;
-    const tabBar = container.querySelector('[role="tablist"]') as HTMLElement;
+    const tabBarAnchor = container.querySelector(
+      '[data-testid="ios-tabbar-anchor"]'
+    ) as HTMLElement;
     expect(bezel?.getAttribute('data-device')).toBe('standard');
     expect(bezel?.getAttribute('data-orientation')).toBe('portrait');
     expect(tabContent.style.paddingLeft).toBe('0px');
     expect(tabContent.style.paddingRight).toBe('0px');
-    expect(tabBar.style.paddingLeft).toBe('4px');
-    expect(tabBar.style.paddingRight).toBe('4px');
+    expect(tabBarAnchor.style.paddingLeft).toBe('14px');
+    expect(tabBarAnchor.style.paddingRight).toBe('14px');
 
     click(findButtonByText(container, 'iPhone SE (compact)'));
     expect(bezel?.getAttribute('data-device')).toBe('se');
@@ -85,21 +87,23 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     expect(bezel?.getAttribute('data-orientation')).toBe('landscape');
     expect(tabContent.style.paddingLeft).toBe('0px');
     expect(tabContent.style.paddingRight).toBe('0px');
+    expect(tabBarAnchor.style.paddingLeft).toBe('14px');
+    expect(tabBarAnchor.style.paddingRight).toBe('14px');
 
     click(findButtonByText(container, 'iPhone 16 Pro Max'));
     expect(bezel?.getAttribute('data-device')).toBe('promax');
     expect(container.querySelector('[data-testid="dynamic-island"]')).not.toBeNull();
     expect(tabContent.style.paddingLeft).toBe('52px');
     expect(tabContent.style.paddingRight).toBe('52px');
-    expect(tabBar.style.paddingLeft).toBe('56px');
-    expect(tabBar.style.paddingRight).toBe('56px');
+    expect(tabBarAnchor.style.paddingLeft).toBe('66px');
+    expect(tabBarAnchor.style.paddingRight).toBe('66px');
 
     click(findButtonByText(container, 'Portrait'));
     expect(bezel?.getAttribute('data-orientation')).toBe('portrait');
     expect(tabContent.style.paddingLeft).toBe('0px');
     expect(tabContent.style.paddingRight).toBe('0px');
-    expect(tabBar.style.paddingLeft).toBe('4px');
-    expect(tabBar.style.paddingRight).toBe('4px');
+    expect(tabBarAnchor.style.paddingLeft).toBe('14px');
+    expect(tabBarAnchor.style.paddingRight).toBe('14px');
   });
 
   it('switches across all 4 tabs and pushes/pops Sites autorisés in Settings', () => {
@@ -745,5 +749,82 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     expect(pdfHud.getAttribute('aria-hidden')).toBe('true');
     expect(pdfHud.hasAttribute('inert')).toBe(true);
     expect(pdfHud.style.visibility).toBe('hidden');
+  });
+
+  it('synchronizes Light/Dark mode between SimulatorToolbar, Settings Apparence, and status bar while preserving EPUB reader theme overrides', () => {
+    const appearanceRoot = container.querySelector('[data-appearance]') as HTMLElement;
+    const statusBar = container.querySelector('[data-testid="ios-status-bar"]') as HTMLElement;
+    const toolbarAppearanceGroup = container.querySelector(
+      '[aria-label="Barre de contrôle du simulateur iPhone"] [role="group"][aria-label="Apparence"]'
+    ) as HTMLElement;
+    expect(appearanceRoot).not.toBeNull();
+    expect(statusBar).not.toBeNull();
+    expect(toolbarAppearanceGroup).not.toBeNull();
+
+    const toolbarLightBtn = findButtonByText(toolbarAppearanceGroup, 'Clair');
+    const toolbarDarkBtn = findButtonByText(toolbarAppearanceGroup, 'Sombre');
+
+    // Default starts in Light Mode (dark-content #1D1D1F)
+    expect(appearanceRoot.getAttribute('data-appearance')).toBe('light');
+    expect(statusBar.style.color).toBe('rgb(29, 29, 31)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#1D1D1F');
+    expect(toolbarLightBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toolbarDarkBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking Sombre in SimulatorToolbar switches root to dark, updates status bar to #F5F5F7,
+    // and reflects aria-checked="true" on Sombre radio inside Réglages -> Apparence
+    click(toolbarDarkBtn);
+    expect(appearanceRoot.getAttribute('data-appearance')).toBe('dark');
+    expect(statusBar.style.color).toBe('rgb(245, 245, 247)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#F5F5F7');
+    expect(toolbarDarkBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toolbarLightBtn.getAttribute('aria-pressed')).toBe('false');
+
+    click(container.querySelector('button[role="tab"][aria-label="Réglages"]'));
+    const settingsRadioGroup = container.querySelector(
+      '[role="radiogroup"][aria-label="Thème de l\'application"]'
+    ) as HTMLElement;
+    expect(settingsRadioGroup).not.toBeNull();
+    const settingsLightRadio = findButtonByText(settingsRadioGroup, 'Clair');
+    const settingsDarkRadio = findButtonByText(settingsRadioGroup, 'Sombre');
+    expect(settingsDarkRadio.getAttribute('aria-checked')).toBe('true');
+    expect(settingsLightRadio.getAttribute('aria-checked')).toBe('false');
+
+    // Clicking Clair inside Réglages -> Apparence switches back to Light Mode and syncs SimulatorToolbar
+    click(settingsLightRadio);
+    expect(appearanceRoot.getAttribute('data-appearance')).toBe('light');
+    expect(statusBar.style.color).toBe('rgb(29, 29, 31)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#1D1D1F');
+    expect(settingsLightRadio.getAttribute('aria-checked')).toBe('true');
+    expect(settingsDarkRadio.getAttribute('aria-checked')).toBe('false');
+    expect(toolbarLightBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(toolbarDarkBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Opening EPUB reader in Dark Mode: Papier still overrides status bar to dark-content (#1D1D1F),
+    // and switching to Nuit uses light-content (#F5F5F7)
+    click(toolbarDarkBtn);
+    expect(appearanceRoot.getAttribute('data-appearance')).toBe('dark');
+    click(container.querySelector('button[role="tab"][aria-label="Bibliothèque"]'));
+    click(
+      container.querySelector(
+        'button[aria-label^="Reprendre la lecture de Le Tour du monde"]'
+      )
+    );
+
+    const reader = container.querySelector('[data-testid="epub-reader-screen"]');
+    expect(reader?.getAttribute('data-theme')).toBe('papier');
+    expect(statusBar.style.color).toBe('rgb(29, 29, 31)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#1D1D1F');
+
+    click(container.querySelector('button[aria-label="Réglages d\'affichage"]'));
+    click(findButtonByText(container, 'Nuit'));
+    expect(reader?.getAttribute('data-theme')).toBe('nuit');
+    expect(statusBar.style.color).toBe('rgb(245, 245, 247)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#F5F5F7');
+
+    click(findButtonByText(container, 'Papier'));
+    expect(reader?.getAttribute('data-theme')).toBe('papier');
+    expect(statusBar.style.color).toBe('rgb(29, 29, 31)');
+    expect(statusBar.querySelector('svg')?.getAttribute('fill')).toBe('#1D1D1F');
   });
 });
