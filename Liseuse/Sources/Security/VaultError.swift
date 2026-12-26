@@ -43,7 +43,7 @@ enum VaultError: Error, LocalizedError, Equatable, Sendable {
         case .unsupportedFileFormat:
             return "Ce format de fichier n'est pas pris en charge. Importez un fichier EPUB (sans DRM) ou PDF."
         case .duplicateBook:
-            return "Ce document PDF est déjà présent dans votre bibliothèque."
+            return "Ce livre est déjà présent dans votre bibliothèque."
         case .keyMismatch:
             return "La clé de chiffrement de cet appareil ne correspond plus au coffre-fort (par exemple après une réinstallation). Réinitialisez le coffre-fort pour repartir sur une base saine."
         case .corruptedEncryptedData:

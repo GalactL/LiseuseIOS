@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 struct ValidatedEPUB: Equatable, Sendable {
@@ -24,9 +25,15 @@ enum EPUBValidator {
         "eot",
         "ttc"
     ]
+    private static let drmMarkerEntryPaths: [String] = [
+        "META-INF/rights.xml",
+        "META-INF/sinf.xml"
+    ]
     private static let maxMimetypeBytes = 256
     private static let maxXMLBytes = 5 * 1024 * 1024
     private static let maxCoverImageBytes = 15 * 1024 * 1024
+    private static let maxCoverPixelDimension: Int64 = 16_384
+    private static let maxCoverPixelCount: Int64 = 40_000_000
 
     static func hasValidZIPHeader(_ data: Data) -> Bool {
         guard data.count >= zipSignatureBytes.count else {
@@ -71,6 +78,12 @@ enum EPUBValidator {
             throw VaultError.corruptedEPUB
         }
 
+        for drmMarkerPath in drmMarkerEntryPaths {
+            if archive.containsEntry(named: drmMarkerPath) {
+                throw VaultError.drmProtectedEPUB
+            }
+        }
+
         let encryptionEntryPath = "META-INF/encryption.xml"
         if archive.containsEntry(named: encryptionEntryPath) {
             let encryptionData: Data
@@ -82,7 +95,7 @@ enum EPUBValidator {
             } catch {
                 throw VaultError.drmProtectedEPUB
             }
-            try validateEncryptionXML(encryptionData)
+            try validateEncryptionXML(encryptionData, in: archive)
         }
 
         let opfData = try archive.extractEntry(named: opfPath, maxBytes: maxXMLBytes)
@@ -125,27 +138,57 @@ enum EPUBValidator {
     }
 
     static func renderThumbnail(from coverImageData: Data, maxDimension: CGFloat = 360) -> Data? {
-        guard maxDimension > 0,
-              !coverImageData.isEmpty,
-              let image = UIImage(data: coverImageData) else {
+        guard maxDimension.isFinite,
+              maxDimension > 0,
+              !coverImageData.isEmpty else {
             return nil
         }
 
-        let sourceSize = image.size
-        guard sourceSize.width > 0, sourceSize.height > 0 else {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false
+        ]
+        guard let source = CGImageSourceCreateWithData(
+            coverImageData as CFData,
+            sourceOptions as CFDictionary
+        ) else {
             return nil
         }
 
-        let targetSize = thumbnailSize(for: sourceSize, maxDimension: maxDimension)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = false
-
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let rendered = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pixelWidthNumber = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let pixelHeightNumber = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
+            return nil
         }
-        return rendered.jpegData(compressionQuality: 0.82) ?? rendered.pngData()
+
+        let pixelWidth = pixelWidthNumber.int64Value
+        let pixelHeight = pixelHeightNumber.int64Value
+        guard pixelWidth > 0,
+              pixelHeight > 0,
+              pixelWidth <= maxCoverPixelDimension,
+              pixelHeight <= maxCoverPixelDimension,
+              pixelWidth * pixelHeight <= maxCoverPixelCount else {
+            return nil
+        }
+
+        let clampedMaxDimension = min(maxDimension, CGFloat(maxCoverPixelDimension))
+        let maxPixelSize = max(1, Int(clampedMaxDimension.rounded()))
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(
+            source,
+            0,
+            thumbnailOptions as CFDictionary
+        ) else {
+            return nil
+        }
+
+        let image = UIImage(cgImage: thumbnail)
+        return image.jpegData(compressionQuality: 0.82) ?? image.pngData()
     }
 
     // MARK: - Private XML Parsing Helpers
@@ -183,7 +226,7 @@ enum EPUBValidator {
         return delegate.resolvedOPFPath
     }
 
-    private static func validateEncryptionXML(_ data: Data) throws {
+    private static func validateEncryptionXML(_ data: Data, in archive: ZIPArchiveReader) throws {
         let delegate = EncryptionXMLDelegate()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
@@ -203,21 +246,25 @@ enum EPUBValidator {
 
             guard let uri = entry.cipherReferenceURI?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !uri.isEmpty,
-                  isAllowedFontURI(uri) else {
+                  isAllowedFontURI(uri, in: archive) else {
                 throw VaultError.drmProtectedEPUB
             }
         }
     }
 
-    private static func isAllowedFontURI(_ uri: String) -> Bool {
-        let withoutFragment = uri.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-            .first
-            .map(String.init) ?? uri
-        let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-            .first
-            .map(String.init) ?? withoutFragment
-        let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
-        let ext = (decoded as NSString).pathExtension.lowercased()
+    private static func isAllowedFontURI(_ uri: String, in archive: ZIPArchiveReader) -> Bool {
+        guard let decoded = uri.removingPercentEncoding,
+              !decoded.isEmpty,
+              !decoded.contains("#"),
+              !decoded.contains("?"),
+              !decoded.contains("\\"),
+              !decoded.contains(".."),
+              let normalized = ZIPArchiveReader.normalizeRelativePath(decoded),
+              archive.containsEntry(named: normalized) else {
+            return false
+        }
+
+        let ext = (normalized as NSString).pathExtension.lowercased()
         return allowedFontFileExtensions.contains(ext)
     }
 
@@ -310,15 +357,6 @@ enum EPUBValidator {
             return (lowerID == "cover-image" || lowerID == "cover")
                 && item.mediaType.lowercased().hasPrefix("image/")
         }
-    }
-
-    private static func thumbnailSize(for sourceSize: CGSize, maxDimension: CGFloat) -> CGSize {
-        let clampedMax = max(1, maxDimension)
-        let longestSide = max(sourceSize.width, sourceSize.height)
-        let scale = min(1.0, clampedMax / longestSide)
-        let width = max(1, (sourceSize.width * scale).rounded())
-        let height = max(1, (sourceSize.height * scale).rounded())
-        return CGSize(width: width, height: height)
     }
 
     // MARK: - XML Delegates

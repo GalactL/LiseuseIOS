@@ -292,7 +292,8 @@ final class LibraryModelsTests: XCTestCase {
             pageCount: 24,
             currentChapterIndex: 5,
             chapterProgressFraction: 0.4,
-            status: .reading
+            status: .reading,
+            addedAt: Date(timeIntervalSince1970: 1_735_689_600)
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

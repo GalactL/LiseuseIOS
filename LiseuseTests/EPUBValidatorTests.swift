@@ -577,6 +577,89 @@ final class EPUBValidatorTests: XCTestCase {
         XCTAssertEqual(validated.chapterCount, 3)
     }
 
+    func testEPUBValidatorRejectsDRMMarkersAndPercentEncodedFontURITricks() {
+        let adobeRightsEPUB = EPUBTestFixture.makeEPUB(
+            extraEntries: [
+                .init(
+                    path: "META-INF/rights.xml",
+                    data: Data("<rights xmlns=\"http://ns.adobe.com/adept\"/>".utf8),
+                    compressionMethod: 0
+                )
+            ]
+        )
+        XCTAssertThrowsError(try EPUBValidator.validate(adobeRightsEPUB)) { error in
+            XCTAssertEqual(error as? VaultError, .drmProtectedEPUB)
+        }
+
+        let fairPlaySinfEPUB = EPUBTestFixture.makeEPUB(
+            extraEntries: [
+                .init(
+                    path: "META-INF/sinf.xml",
+                    data: Data("<fairplay/>".utf8),
+                    compressionMethod: 0
+                )
+            ]
+        )
+        XCTAssertThrowsError(try EPUBValidator.validate(fairPlaySinfEPUB)) { error in
+            XCTAssertEqual(error as? VaultError, .drmProtectedEPUB)
+        }
+
+        let percentEncodedFragmentXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
+                    xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+          <enc:EncryptedData>
+            <enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+            <enc:CipherData>
+              <enc:CipherReference URI="OEBPS/text/chapter1.xhtml%23x.ttf"/>
+            </enc:CipherData>
+          </enc:EncryptedData>
+        </encryption>
+        """
+        let percentEncodedFragmentEPUB = EPUBTestFixture.makeEPUB(
+            encryptionXML: percentEncodedFragmentXML
+        )
+        XCTAssertThrowsError(try EPUBValidator.validate(percentEncodedFragmentEPUB)) { error in
+            XCTAssertEqual(error as? VaultError, .drmProtectedEPUB)
+        }
+
+        let missingFontEntryXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
+                    xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+          <enc:EncryptedData>
+            <enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+            <enc:CipherData>
+              <enc:CipherReference URI="OEBPS/fonts/missing.ttf"/>
+            </enc:CipherData>
+          </enc:EncryptedData>
+        </encryption>
+        """
+        let missingFontEntryEPUB = EPUBTestFixture.makeEPUB(
+            encryptionXML: missingFontEntryXML
+        )
+        XCTAssertThrowsError(try EPUBValidator.validate(missingFontEntryEPUB)) { error in
+            XCTAssertEqual(error as? VaultError, .drmProtectedEPUB)
+        }
+    }
+
+    func testEPUBValidatorRenderThumbnailDownsamplingAndImageBombRejection() throws {
+        let largeCover = EPUBTestFixture.makeSamplePNG(width: 800, height: 600)
+        let thumbnailData = try XCTUnwrap(EPUBValidator.renderThumbnail(from: largeCover, maxDimension: 200))
+        let thumbnailImage = try XCTUnwrap(UIImage(data: thumbnailData))
+        XCTAssertGreaterThan(thumbnailImage.size.width, 0)
+        XCTAssertGreaterThan(thumbnailImage.size.height, 0)
+        XCTAssertLessThanOrEqual(max(thumbnailImage.size.width, thumbnailImage.size.height), 200)
+        XCTAssertGreaterThan(thumbnailImage.size.width, thumbnailImage.size.height)
+
+        XCTAssertNil(EPUBValidator.renderThumbnail(from: Data()))
+        XCTAssertNil(EPUBValidator.renderThumbnail(from: Data("not an image".utf8)))
+        XCTAssertNil(EPUBValidator.renderThumbnail(from: largeCover, maxDimension: 0))
+
+        let oversizedPNGHeader = makeSyntheticPNGHeader(width: 20_000, height: 20_000)
+        XCTAssertNil(EPUBValidator.renderThumbnail(from: oversizedPNGHeader, maxDimension: 360))
+    }
+
     // MARK: - EncryptedVault EPUB & Catalog Tests
 
     func testEncryptedVaultEPUBRoundTripTamperDuplicateDeleteAndImportBookRouting() throws {
@@ -623,6 +706,10 @@ final class EPUBValidatorTests: XCTestCase {
             XCTAssertEqual(
                 error as? VaultError,
                 .duplicateBook(existingID: imported.id, sha256: imported.sha256)
+            )
+            XCTAssertEqual(
+                error.localizedDescription,
+                "Ce livre est déjà présent dans votre bibliothèque."
             )
         }
 
@@ -735,6 +822,32 @@ final class EPUBValidatorTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func makeSyntheticPNGHeader(width: UInt32, height: UInt32) -> Data {
+        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        var ihdrBody = Data("IHDR".utf8)
+        var bigEndianWidth = width.bigEndian
+        var bigEndianHeight = height.bigEndian
+        withUnsafeBytes(of: &bigEndianWidth) { ihdrBody.append(contentsOf: $0) }
+        withUnsafeBytes(of: &bigEndianHeight) { ihdrBody.append(contentsOf: $0) }
+        ihdrBody.append(contentsOf: [8, 2, 0, 0, 0])
+
+        var ihdrLength = UInt32(13).bigEndian
+        withUnsafeBytes(of: &ihdrLength) { data.append(contentsOf: $0) }
+        data.append(ihdrBody)
+        var ihdrCRC = ZIPArchiveReader.crc32(of: ihdrBody).bigEndian
+        withUnsafeBytes(of: &ihdrCRC) { data.append(contentsOf: $0) }
+
+        let iendBody = Data("IEND".utf8)
+        var iendLength = UInt32(0).bigEndian
+        withUnsafeBytes(of: &iendLength) { data.append(contentsOf: $0) }
+        data.append(iendBody)
+        var iendCRC = ZIPArchiveReader.crc32(of: iendBody).bigEndian
+        withUnsafeBytes(of: &iendCRC) { data.append(contentsOf: $0) }
+
+        return data
+    }
 
     private func isExcludedFromBackup(_ url: URL) throws -> Bool {
         let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
