@@ -24,21 +24,21 @@ struct RootShellView: View {
 
     init(
         libraryStore: LibraryStore,
+        webSourcesStore: WebSourcesStore? = nil,
         selectedSection: Binding<AppSection>? = nil
     ) {
         self.providedStore = libraryStore
         self.providedSelection = selectedSection
         self._ownedStore = State(initialValue: nil)
-        self._ownedWebSourcesStore = State(
-            initialValue: WebSourcesStore(
-                libraryStore: libraryStore,
-                loadImmediately: false,
-                onOpenImportedBook: { book in
-                    selectedSection?.wrappedValue = .bibliotheque
-                    libraryStore.openBook(book)
-                }
-            )
+        let resolvedWebSourcesStore = webSourcesStore ?? WebSourcesStore(
+            libraryStore: libraryStore,
+            loadImmediately: false,
+            onOpenImportedBook: { book in
+                selectedSection?.wrappedValue = .bibliotheque
+                libraryStore.openBook(book)
+            }
         )
+        self._ownedWebSourcesStore = State(initialValue: resolvedWebSourcesStore)
     }
 
     private var activeStore: LibraryStore {
