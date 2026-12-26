@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IOSAlertDialog } from '../ios/IOSAlertDialog';
+import { useIPhoneOverlayPortal } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
 import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
@@ -39,6 +41,7 @@ export function LibraryScreen({
 }: LibraryScreenProps): React.ReactElement {
   const { state, openBook, toggleFavorite, setBookStatus, deleteBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const portalTarget = useIPhoneOverlayPortal();
 
   const [displayMode, setDisplayMode] = useState<LibraryDisplayMode>('grid');
   const [selectedFilter, setSelectedFilter] = useState<LibraryStatusFilter>('all');
@@ -107,6 +110,225 @@ export function LibraryScreen({
     padding: 0,
     flexShrink: 0,
   };
+
+  const bookMenuOverlay = liveMenuBook ? (
+    <div
+      ref={menuDialogRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Actions pour ${liveMenuBook.title}`}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 65,
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'flex-end',
+        padding: '12px 10px 24px',
+      }}
+    >
+      <div
+        aria-hidden="true"
+        onClick={() => setMenuBook(null)}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundColor: theme.scrimBg,
+          animation: 'iosFadeIn 150ms ease',
+        }}
+      />
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+          animation: 'iosSheetRise 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
+        <div
+          className="lg-glass-elevated"
+          style={{
+            borderRadius: GLASS_RADII.actionSheet,
+            ...getGlassSurfaceStyle(theme, 'elevated'),
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              padding: '12px 16px',
+              borderBottom: `1px solid ${theme.hairline}`,
+            }}
+          >
+            <div
+              style={{
+                fontFamily: 'var(--font-ios-serif)',
+                fontSize: 14,
+                fontWeight: 600,
+                color: theme.textPrimary,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {liveMenuBook.title}
+            </div>
+            <div style={{ fontSize: 12, color: theme.textSecondary }}>
+              {liveMenuBook.author}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="lg-pressable"
+            onClick={() => {
+              const id = liveMenuBook.id;
+              setMenuBook(null);
+              openBook(id);
+            }}
+            style={menuItemStyle(theme, false)}
+          >
+            <span>Ouvrir</span>
+            <SFSymbol name="book" size={17} color={theme.textPrimary} />
+          </button>
+
+          <button
+            type="button"
+            className="lg-pressable"
+            onClick={() => {
+              const target = liveMenuBook;
+              setMenuBook(null);
+              setBookToEdit(target);
+            }}
+            style={menuItemStyle(theme, true)}
+          >
+            <span>Renommer / Étagères…</span>
+            <SFSymbol name="pencil" size={17} color={theme.textPrimary} />
+          </button>
+
+          <button
+            type="button"
+            className="lg-pressable"
+            onClick={() => {
+              toggleFavorite(liveMenuBook.id);
+              setMenuBook(null);
+            }}
+            style={menuItemStyle(theme, true)}
+          >
+            <span>
+              {liveMenuBook.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+            </span>
+            <SFSymbol
+              name={liveMenuBook.isFavorite ? 'star.slash' : 'star'}
+              size={17}
+              color={liveMenuBook.isFavorite ? theme.bookmarkGold : theme.textPrimary}
+            />
+          </button>
+
+          {/* Inline Statut de lecture submenu */}
+          <div
+            style={{
+              borderTop: `1px solid ${theme.hairline}`,
+              padding: '10px 16px 12px',
+              backgroundColor: theme.glassSubtleBg,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                color: theme.textSecondary,
+                marginBottom: 8,
+              }}
+            >
+              Statut de lecture
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {STATUS_MENU_OPTIONS.map((st) => {
+                const active = liveMenuBook.status === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    className="lg-pressable"
+                    onClick={() => {
+                      setBookStatus(liveMenuBook.id, st);
+                      setMenuBook(null);
+                    }}
+                    style={{
+                      flex: 1,
+                      minHeight: 34,
+                      padding: '5px 8px',
+                      borderRadius: GLASS_RADII.innerRow,
+                      border: active ? '1px solid transparent' : `1px solid ${theme.hairline}`,
+                      backgroundColor: active ? theme.accentButtonBg : theme.glassBg,
+                      color: active ? theme.accentButtonText : theme.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: active ? 600 : 500,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 4,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {active && (
+                      <SFSymbol
+                        name="checkmark"
+                        size={12}
+                        color={theme.accentButtonText}
+                        strokeWidth={2.4}
+                      />
+                    )}
+                    <span>{READING_STATUS_LABELS[st]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="lg-pressable"
+            onClick={() => {
+              const target = liveMenuBook;
+              setMenuBook(null);
+              setBookToDelete(target);
+            }}
+            style={{
+              ...menuItemStyle(theme, true),
+              color: theme.destructive,
+            }}
+          >
+            <span>Supprimer définitivement</span>
+            <SFSymbol name="trash" size={17} color={theme.destructive} />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="lg-glass-elevated lg-pressable"
+          onClick={() => setMenuBook(null)}
+          style={{
+            width: '100%',
+            minHeight: 50,
+            borderRadius: GLASS_RADII.actionSheet,
+            ...getGlassSurfaceStyle(theme, 'elevated'),
+            fontSize: 16.5,
+            fontWeight: 600,
+            color: theme.accentText,
+            cursor: 'pointer',
+          }}
+        >
+          Annuler
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div
@@ -866,224 +1088,8 @@ export function LibraryScreen({
       </div>
 
       {/* Book Overflow / Context Action Sheet */}
-      {liveMenuBook && (
-        <div
-          ref={menuDialogRef}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Actions pour ${liveMenuBook.title}`}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 65,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
-            padding: '12px 10px 24px',
-          }}
-        >
-          <div
-            aria-hidden="true"
-            onClick={() => setMenuBook(null)}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              backgroundColor: theme.scrimBg,
-              animation: 'iosFadeIn 150ms ease',
-            }}
-          />
-          <div
-            style={{
-              position: 'relative',
-              zIndex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              animation: 'iosSheetRise 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            <div
-              className="lg-glass-elevated"
-              style={{
-                borderRadius: GLASS_RADII.actionSheet,
-                ...getGlassSurfaceStyle(theme, 'elevated'),
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  padding: '12px 16px',
-                  borderBottom: `1px solid ${theme.hairline}`,
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: 'var(--font-ios-serif)',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    color: theme.textPrimary,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {liveMenuBook.title}
-                </div>
-                <div style={{ fontSize: 12, color: theme.textSecondary }}>
-                  {liveMenuBook.author}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="lg-pressable"
-                onClick={() => {
-                  const id = liveMenuBook.id;
-                  setMenuBook(null);
-                  openBook(id);
-                }}
-                style={menuItemStyle(theme, false)}
-              >
-                <span>Ouvrir</span>
-                <SFSymbol name="book" size={17} color={theme.textPrimary} />
-              </button>
-
-              <button
-                type="button"
-                className="lg-pressable"
-                onClick={() => {
-                  const target = liveMenuBook;
-                  setMenuBook(null);
-                  setBookToEdit(target);
-                }}
-                style={menuItemStyle(theme, true)}
-              >
-                <span>Renommer / Étagères…</span>
-                <SFSymbol name="pencil" size={17} color={theme.textPrimary} />
-              </button>
-
-              <button
-                type="button"
-                className="lg-pressable"
-                onClick={() => {
-                  toggleFavorite(liveMenuBook.id);
-                  setMenuBook(null);
-                }}
-                style={menuItemStyle(theme, true)}
-              >
-                <span>
-                  {liveMenuBook.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-                </span>
-                <SFSymbol
-                  name={liveMenuBook.isFavorite ? 'star.slash' : 'star'}
-                  size={17}
-                  color={liveMenuBook.isFavorite ? theme.bookmarkGold : theme.textPrimary}
-                />
-              </button>
-
-              {/* Inline Statut de lecture submenu */}
-              <div
-                style={{
-                  borderTop: `1px solid ${theme.hairline}`,
-                  padding: '10px 16px 12px',
-                  backgroundColor: theme.glassSubtleBg,
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 600,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em',
-                    color: theme.textSecondary,
-                    marginBottom: 8,
-                  }}
-                >
-                  Statut de lecture
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {STATUS_MENU_OPTIONS.map((st) => {
-                    const active = liveMenuBook.status === st;
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        className="lg-pressable"
-                        onClick={() => {
-                          setBookStatus(liveMenuBook.id, st);
-                          setMenuBook(null);
-                        }}
-                        style={{
-                          flex: 1,
-                          minHeight: 34,
-                          padding: '5px 8px',
-                          borderRadius: GLASS_RADII.innerRow,
-                          border: active ? '1px solid transparent' : `1px solid ${theme.hairline}`,
-                          backgroundColor: active ? theme.accentButtonBg : theme.glassBg,
-                          color: active ? theme.accentButtonText : theme.textPrimary,
-                          fontSize: 12.5,
-                          fontWeight: active ? 600 : 500,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 4,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {active && (
-                          <SFSymbol
-                            name="checkmark"
-                            size={12}
-                            color={theme.accentButtonText}
-                            strokeWidth={2.4}
-                          />
-                        )}
-                        <span>{READING_STATUS_LABELS[st]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="lg-pressable"
-                onClick={() => {
-                  const target = liveMenuBook;
-                  setMenuBook(null);
-                  setBookToDelete(target);
-                }}
-                style={{
-                  ...menuItemStyle(theme, true),
-                  color: theme.destructive,
-                }}
-              >
-                <span>Supprimer définitivement</span>
-                <SFSymbol name="trash" size={17} color={theme.destructive} />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              className="lg-glass-elevated lg-pressable"
-              onClick={() => setMenuBook(null)}
-              style={{
-                width: '100%',
-                minHeight: 50,
-                borderRadius: GLASS_RADII.actionSheet,
-                ...getGlassSurfaceStyle(theme, 'elevated'),
-                fontSize: 16.5,
-                fontWeight: 600,
-                color: theme.accentText,
-                cursor: 'pointer',
-              }}
-            >
-              Annuler
-            </button>
-          </div>
-        </div>
-      )}
+      {bookMenuOverlay &&
+        (portalTarget ? createPortal(bookMenuOverlay, portalTarget) : bookMenuOverlay)}
 
       {/* Book Edit Sheet */}
       <BookEditSheet book={liveBookToEdit} onClose={() => setBookToEdit(null)} />

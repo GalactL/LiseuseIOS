@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppearanceTheme } from '../store/useLiseuseStore';
 import { GLASS_RADII, getGlassSurfaceStyle } from '../tokens/liquidGlassTokens';
+import { useIPhoneOverlayPortal } from './IPhoneFrame';
 import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSAlertAction {
@@ -36,8 +38,9 @@ export function IOSAlertDialog({
   actions,
   onDismiss,
   inputConfig,
-}: IOSAlertDialogProps): React.ReactElement | null {
+}: IOSAlertDialogProps): React.ReactElement | React.ReactPortal | null {
   const theme = useAppearanceTheme();
+  const portalTarget = useIPhoneOverlayPortal();
   const [inputValue, setInputValue] = useState(inputConfig?.initialValue ?? '');
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -57,7 +60,7 @@ export function IOSAlertDialog({
     const cancelAction = actions.find((a) => a.role === 'cancel');
     const mainActions = actions.filter((a) => a.role !== 'cancel');
 
-    return (
+    const overlay = (
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -184,10 +187,12 @@ export function IOSAlertDialog({
         </div>
       </div>
     );
+
+    return portalTarget ? createPortal(overlay, portalTarget) : overlay;
   }
 
   // Standard centered iOS Liquid Glass Alert
-  return (
+  const overlay = (
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -360,12 +365,14 @@ export function IOSAlertDialog({
                   cursor: 'pointer',
                 }}
               >
-                {action.label}
-              </button>
-            ))}
-          </div>
-        )}
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
-}
+    );
+
+    return portalTarget ? createPortal(overlay, portalTarget) : overlay;
+  }

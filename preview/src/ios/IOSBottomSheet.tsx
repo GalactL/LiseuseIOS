@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppearanceTheme } from '../store/useLiseuseStore';
 import type { ReadingThemeTokens } from '../tokens/editorialTokens';
 import {
@@ -8,6 +9,7 @@ import {
   getGlassSurfaceStyle,
   getReaderGlassStyle,
 } from '../tokens/liquidGlassTokens';
+import { useIPhoneOverlayPortal } from './IPhoneFrame';
 import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSBottomSheetProps {
@@ -34,8 +36,9 @@ export function IOSBottomSheet({
   theme,
   maxHeightPercent = 90,
   children,
-}: IOSBottomSheetProps): React.ReactElement | null {
+}: IOSBottomSheetProps): React.ReactElement | React.ReactPortal | null {
   const appTheme = useAppearanceTheme();
+  const portalTarget = useIPhoneOverlayPortal();
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startRef = useRef<{ y: number; time: number } | null>(null);
@@ -94,7 +97,7 @@ export function IOSBottomSheet({
     }
   };
 
-  return (
+  const overlay = (
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -243,4 +246,6 @@ export function IOSBottomSheet({
       </div>
     </div>
   );
+
+  return portalTarget ? createPortal(overlay, portalTarget) : overlay;
 }

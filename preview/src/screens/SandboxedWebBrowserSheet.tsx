@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
-import type { SafeAreaInsets } from '../ios/IPhoneFrame';
+import { useIPhoneOverlayPortal, type SafeAreaInsets } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
 import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
@@ -33,9 +34,10 @@ export function SandboxedWebBrowserSheet({
   safeAreas,
   onClose,
   onBookImported,
-}: SandboxedWebBrowserSheetProps): React.ReactElement {
+}: SandboxedWebBrowserSheetProps): React.ReactElement | React.ReactPortal {
   const { importSimulatedBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const portalTarget = useIPhoneOverlayPortal();
 
   const initialHost = useMemo(() => {
     try {
@@ -102,7 +104,7 @@ export function SandboxedWebBrowserSheet({
     }
   };
 
-  return (
+  const overlay = (
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -609,4 +611,6 @@ export function SandboxedWebBrowserSheet({
       </footer>
     </div>
   );
+
+  return portalTarget ? createPortal(overlay, portalTarget) : overlay;
 }

@@ -1,6 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import type { IPhoneDeviceSpec } from '../tokens/editorialTokens';
 import { LIQUID_GLASS_THEMES } from '../tokens/liquidGlassTokens';
+
+export const IPhoneOverlayPortalContext = React.createContext<HTMLElement | null>(null);
+
+export function useIPhoneOverlayPortal(): HTMLElement | null {
+  return useContext(IPhoneOverlayPortalContext);
+}
 
 export type DeviceOrientation = 'portrait' | 'landscape';
 
@@ -71,6 +77,7 @@ export function IPhoneFrame({
   const outerRadius = device.hasDynamicIsland ? 66 : 44;
 
   const [scale, setScale] = useState(1);
+  const [contentContainer, setContentContainer] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const computeScale = () => {
@@ -298,6 +305,7 @@ export function IPhoneFrame({
         >
           {/* App Content Layer */}
           <div
+            ref={setContentContainer}
             style={{
               position: 'relative',
               width: '100%',
@@ -307,7 +315,9 @@ export function IPhoneFrame({
               overflow: 'hidden',
             }}
           >
-            {children}
+            <IPhoneOverlayPortalContext.Provider value={contentContainer}>
+              {children}
+            </IPhoneOverlayPortalContext.Provider>
           </div>
 
           {/* Authentic iOS 18 Status Bar */}
