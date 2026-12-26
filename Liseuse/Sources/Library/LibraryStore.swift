@@ -1,0 +1,549 @@
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let existingBook: Book
+    let rawData: Data
+    let fileExtension: String?
+    let suggestedTitle: String?
+    let sha256: String
+
+    init(
+        id: UUID = UUID(),
+        existingBook: Book,
+        rawData: Data,
+        fileExtension: String?,
+        suggestedTitle: String?,
+        sha256: String
+    ) {
+        self.id = id
+        self.existingBook = existingBook
+        self.rawData = rawData
+        self.fileExtension = fileExtension
+        self.suggestedTitle = suggestedTitle
+        self.sha256 = sha256
+    }
+}
+
+@MainActor
+@Observable
+final class LibraryStore {
+    private(set) var books: [Book] = []
+    private(set) var shelves: [Shelf] = []
+    var selectedFilter: LibraryStatusFilter = .all
+    var selectedShelfID: UUID? = nil
+    var displayMode: LibraryDisplayMode = .grid
+    var selectedBookToOpen: Book? = nil
+    var pendingDuplicate: PendingDuplicateImport? = nil
+    var errorMessage: String? = nil
+    private(set) var isKeyMismatch: Bool = false
+
+    @ObservationIgnored private var vault: EncryptedVault?
+    @ObservationIgnored private let vaultFactory: () throws -> EncryptedVault
+    @ObservationIgnored private let vaultResetter: () throws -> Void
+    @ObservationIgnored private let inboxDirectoryProvider: () -> URL?
+    @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
+
+    static var supportedImportTypes: [UTType] {
+        [.epub, .pdf]
+    }
+
+    static func defaultInboxDirectory() -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
+
+    convenience init() {
+        self.init(
+            vaultFactory: { try EncryptedVault() },
+            vaultResetter: { try EncryptedVault.resetVault() },
+            inboxDirectoryProvider: LibraryStore.defaultInboxDirectory
+        )
+    }
+
+    init(
+        vaultFactory: @escaping () throws -> EncryptedVault,
+        vaultResetter: @escaping () throws -> Void,
+        inboxDirectoryProvider: @escaping () -> URL? = LibraryStore.defaultInboxDirectory
+    ) {
+        self.vaultFactory = vaultFactory
+        self.vaultResetter = vaultResetter
+        self.inboxDirectoryProvider = inboxDirectoryProvider
+        initializeVault()
+    }
+
+    // MARK: - Computed Properties
+
+    var continueReadingBook: Book? {
+        let openedBooks = books.filter { $0.lastOpenedAt != nil }
+        if let mostRecentOpened = openedBooks.sorted(by: { lhs, rhs in
+            let lhsDate = lhs.lastOpenedAt ?? .distantPast
+            let rhsDate = rhs.lastOpenedAt ?? .distantPast
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            if lhs.addedAt != rhs.addedAt {
+                return lhs.addedAt > rhs.addedAt
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }).first {
+            return mostRecentOpened
+        }
+
+        return books
+            .filter { $0.status == .reading }
+            .sorted { lhs, rhs in
+                if lhs.addedAt != rhs.addedAt {
+                    return lhs.addedAt > rhs.addedAt
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+            .first
+    }
+
+    var filteredBooks: [Book] {
+        books
+            .filter { book in
+                guard selectedFilter.matches(book) else {
+                    return false
+                }
+                if let selectedShelfID {
+                    return book.shelfIDs.contains(selectedShelfID)
+                }
+                return true
+            }
+            .sorted { lhs, rhs in
+                let lhsDate = lhs.lastOpenedAt ?? lhs.addedAt
+                let rhsDate = rhs.lastOpenedAt ?? rhs.addedAt
+                if lhsDate != rhsDate {
+                    return lhsDate > rhsDate
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    // MARK: - Catalog & Import Operations
+
+    func reload() {
+        guard let vault else {
+            return
+        }
+
+        do {
+            let catalog = try vault.loadCatalog()
+            books = catalog.books
+            shelves = catalog.shelves.sorted { lhs, rhs in
+                if lhs.sortOrder != rhs.sortOrder {
+                    return lhs.sortOrder < rhs.sortOrder
+                }
+                return lhs.createdAt < rhs.createdAt
+            }
+            if let selectedShelfID,
+               !shelves.contains(where: { $0.id == selectedShelfID }) {
+                self.selectedShelfID = nil
+            }
+        } catch VaultError.keyMismatch {
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.warning("Key mismatch encountered while reloading library catalog")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to reload library catalog", code: "catalog_reload")
+        }
+    }
+
+    func importFile(at url: URL) {
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+            cleanupInboxCopyIfNeeded(at: url)
+        }
+
+        let rawSuggestedTitle = url.deletingPathExtension().lastPathComponent
+        let suggestedTitle = rawSuggestedTitle.isEmpty ? nil : rawSuggestedTitle
+        let rawExtension = url.pathExtension
+        let fileExtension = rawExtension.isEmpty ? nil : rawExtension
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            errorMessage = VaultError.ioFailure.localizedDescription
+            VaultLogger.error("Failed to read file for library import", code: "import_read")
+            return
+        }
+
+        _ = importData(
+            data,
+            fileExtension: fileExtension,
+            suggestedTitle: suggestedTitle
+        )
+    }
+
+    @discardableResult
+    func importData(
+        _ data: Data,
+        fileExtension: String? = nil,
+        suggestedTitle: String? = nil,
+        allowDuplicate: Bool = false
+    ) -> Book? {
+        guard let vault else {
+            if isKeyMismatch {
+                errorMessage = VaultError.keyMismatch.localizedDescription
+            } else {
+                errorMessage = VaultError.ioFailure.localizedDescription
+            }
+            return nil
+        }
+
+        do {
+            let importedBook = try vault.importBook(
+                data: data,
+                fileExtension: fileExtension,
+                suggestedTitle: suggestedTitle,
+                allowDuplicate: allowDuplicate
+            )
+            errorMessage = nil
+            reload()
+            if importedBook.hasThumbnail,
+               let thumbnail = try? vault.loadThumbnail(for: importedBook.id) {
+                thumbnailCache[importedBook.id] = thumbnail
+            }
+            VaultLogger.info("Imported book into encrypted vault")
+            return importedBook
+        } catch let VaultError.duplicateBook(existingID, sha256) {
+            reload()
+            if let existingBook = books.first(where: { $0.id == existingID }) {
+                pendingDuplicate = PendingDuplicateImport(
+                    existingBook: existingBook,
+                    rawData: data,
+                    fileExtension: fileExtension,
+                    suggestedTitle: suggestedTitle,
+                    sha256: sha256
+                )
+            } else {
+                errorMessage = VaultError.duplicateBook(existingID: existingID, sha256: sha256).localizedDescription
+            }
+            VaultLogger.info("Detected duplicate book during import")
+            return nil
+        } catch let vaultError as VaultError {
+            errorMessage = vaultError.localizedDescription
+            VaultLogger.error("Rejected book import", code: "import_vault_error")
+            return nil
+        } catch {
+            errorMessage = VaultError.ioFailure.localizedDescription
+            VaultLogger.error("Unexpected failure during book import", code: "import_unknown")
+            return nil
+        }
+    }
+
+    func openExistingDuplicate() {
+        guard let duplicate = pendingDuplicate else {
+            return
+        }
+        pendingDuplicate = nil
+        openBook(duplicate.existingBook)
+    }
+
+    @discardableResult
+    func confirmImportDuplicateCopy() -> Book? {
+        guard let duplicate = pendingDuplicate else {
+            return nil
+        }
+        pendingDuplicate = nil
+        return importData(
+            duplicate.rawData,
+            fileExtension: duplicate.fileExtension,
+            suggestedTitle: duplicate.suggestedTitle,
+            allowDuplicate: true
+        )
+    }
+
+    func cancelPendingDuplicate() {
+        pendingDuplicate = nil
+    }
+
+    // MARK: - Book Mutations
+
+    func openBook(_ book: Book) {
+        markBookOpened(id: book.id)
+        selectedBookToOpen = books.first(where: { $0.id == book.id }) ?? book
+    }
+
+    func markBookOpened(id: UUID) {
+        mutateBook(id: id) { book in
+            book.lastOpenedAt = Date()
+        }
+    }
+
+    func renameBook(id: UUID, title: String, author: String?) {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            return
+        }
+        let trimmedAuthor = author?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedAuthor = (trimmedAuthor?.isEmpty == false) ? trimmedAuthor : nil
+
+        mutateBook(id: id) { book in
+            book.title = trimmedTitle
+            book.author = normalizedAuthor
+        }
+    }
+
+    func toggleFavorite(id: UUID) {
+        mutateBook(id: id) { book in
+            book.isFavorite.toggle()
+        }
+    }
+
+    func setStatus(_ status: ReadingStatus, for bookID: UUID) {
+        mutateBook(id: bookID) { book in
+            book.status = status
+        }
+    }
+
+    func updateProgress(
+        for bookID: UUID,
+        pageIndex: Int? = nil,
+        chapterIndex: Int? = nil,
+        chapterProgress: Double? = nil
+    ) {
+        mutateBook(id: bookID) { book in
+            if let pageIndex {
+                book.currentPageIndex = max(0, pageIndex)
+            }
+            if let chapterIndex {
+                book.currentChapterIndex = max(0, chapterIndex)
+            }
+            if let chapterProgress, chapterProgress.isFinite {
+                book.chapterProgressFraction = min(max(chapterProgress, 0.0), 1.0)
+            }
+            book = LibraryStatusTransition.applyingAutomaticStatus(to: book)
+        }
+    }
+
+    func deleteBook(id: UUID) {
+        guard let vault else {
+            return
+        }
+        do {
+            try vault.deleteBook(id: id)
+            thumbnailCache.removeValue(forKey: id)
+            if selectedBookToOpen?.id == id {
+                selectedBookToOpen = nil
+            }
+            if pendingDuplicate?.existingBook.id == id {
+                pendingDuplicate = nil
+            }
+            errorMessage = nil
+            reload()
+            VaultLogger.info("Deleted book from encrypted vault")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to delete book", code: "delete_book")
+        }
+    }
+
+    // MARK: - Shelf Operations
+
+    @discardableResult
+    func createShelf(name: String) -> Shelf? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, let vault else {
+            return nil
+        }
+        do {
+            let shelf = try vault.createShelf(name: trimmedName)
+            errorMessage = nil
+            reload()
+            return shelf
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to create shelf", code: "create_shelf")
+            return nil
+        }
+    }
+
+    func renameShelf(id: UUID, name: String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, let vault else {
+            return
+        }
+        do {
+            _ = try vault.renameShelf(id: id, name: trimmedName)
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to rename shelf", code: "rename_shelf")
+        }
+    }
+
+    func deleteShelf(id: UUID) {
+        guard let vault else {
+            return
+        }
+        do {
+            try vault.deleteShelf(id: id)
+            if selectedShelfID == id {
+                selectedShelfID = nil
+            }
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to delete shelf", code: "delete_shelf")
+        }
+    }
+
+    func toggleShelf(_ shelfID: UUID, forBook bookID: UUID) {
+        guard let vault,
+              let book = books.first(where: { $0.id == bookID }) else {
+            return
+        }
+        var updatedShelfIDs = book.shelfIDs
+        if let existingIndex = updatedShelfIDs.firstIndex(of: shelfID) {
+            updatedShelfIDs.remove(at: existingIndex)
+        } else {
+            updatedShelfIDs.append(shelfID)
+        }
+        do {
+            _ = try vault.setShelves(updatedShelfIDs, forBook: bookID)
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to update shelves for book", code: "toggle_shelf")
+        }
+    }
+
+    // MARK: - Thumbnails & Recovery
+
+    func thumbnailData(for bookID: UUID) -> Data? {
+        if let cached = thumbnailCache[bookID] {
+            return cached
+        }
+        guard let vault else {
+            return nil
+        }
+        do {
+            guard let data = try vault.loadThumbnail(for: bookID) else {
+                return nil
+            }
+            thumbnailCache[bookID] = data
+            return data
+        } catch {
+            VaultLogger.error("Failed to load decrypted thumbnail", code: "thumbnail_load")
+            return nil
+        }
+    }
+
+    func resetVault() {
+        thumbnailCache.removeAll()
+        books = []
+        shelves = []
+        selectedShelfID = nil
+        selectedBookToOpen = nil
+        pendingDuplicate = nil
+        vault = nil
+
+        do {
+            try vaultResetter()
+            vault = try vaultFactory()
+            isKeyMismatch = false
+            errorMessage = nil
+            reload()
+            VaultLogger.info("Reset encrypted vault successfully")
+        } catch VaultError.keyMismatch {
+            vault = nil
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.error("Vault key mismatch persisted after reset", code: "reset_key_mismatch")
+        } catch {
+            vault = nil
+            isKeyMismatch = false
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to reset encrypted vault", code: "reset_vault")
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private func initializeVault() {
+        do {
+            vault = try vaultFactory()
+            isKeyMismatch = false
+            errorMessage = nil
+            reload()
+        } catch VaultError.keyMismatch {
+            vault = nil
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.warning("Vault key mismatch detected on initialization")
+        } catch {
+            vault = nil
+            isKeyMismatch = false
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to initialize encrypted vault", code: "vault_init")
+        }
+    }
+
+    private func mutateBook(id: UUID, _ transform: (inout Book) -> Void) {
+        guard let vault,
+              var book = books.first(where: { $0.id == id }) else {
+            return
+        }
+        transform(&book)
+        do {
+            try vault.updateBook(book)
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to persist book update", code: "update_book")
+        }
+    }
+
+    private func cleanupInboxCopyIfNeeded(at url: URL) {
+        guard url.isFileURL, let inboxDirectory = inboxDirectoryProvider() else {
+            return
+        }
+
+        let normalizedInbox = inboxDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        let normalizedFile = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let inboxPrefix = normalizedInbox.hasSuffix("/") ? normalizedInbox : normalizedInbox + "/"
+
+        guard normalizedFile.hasPrefix(inboxPrefix) else {
+            return
+        }
+
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: normalizedFile) else {
+            return
+        }
+
+        do {
+            try fileManager.removeItem(atPath: normalizedFile)
+            VaultLogger.info("Removed plaintext import copy from Inbox")
+        } catch {
+            VaultLogger.error("Failed to remove plaintext import copy from Inbox", code: "inbox_cleanup")
+        }
+    }
+
+    private static func localizedMessage(for error: Error) -> String {
+        if let vaultError = error as? VaultError {
+            return vaultError.localizedDescription
+        }
+        if let localizedError = error as? LocalizedError,
+           let description = localizedError.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+        return VaultError.ioFailure.localizedDescription
+    }
+}
