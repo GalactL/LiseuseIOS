@@ -36,6 +36,7 @@ struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
 final class LibraryStore {
     private(set) var books: [Book] = []
     private(set) var shelves: [Shelf] = []
+    private(set) var readerPreferences: ReaderPreferences = .default
     var selectedFilter: LibraryStatusFilter = .all
     var selectedShelfID: UUID? = nil
     var displayMode: LibraryDisplayMode = .grid
@@ -149,6 +150,7 @@ final class LibraryStore {
                 }
                 return lhs.createdAt < rhs.createdAt
             }
+            readerPreferences = catalog.readerPreferences
             if let selectedShelfID,
                !shelves.contains(where: { $0.id == selectedShelfID }) {
                 self.selectedShelfID = nil
@@ -336,6 +338,59 @@ final class LibraryStore {
         }
     }
 
+    // MARK: - PDF Reader Session & Persistence
+
+    func openPDFSession(for bookID: UUID) throws -> DecryptedPDFSession {
+        guard let vault else {
+            throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
+        }
+        return try vault.openPDF(bookID: bookID)
+    }
+
+    func savePDFReadingState(
+        bookID: UUID,
+        currentPageIndex: Int,
+        preferredTheme: ReadingTheme,
+        autoCropMargins: Bool,
+        openedAt: Date = Date()
+    ) {
+        mutateBook(id: bookID) { book in
+            let clampedPage = min(max(currentPageIndex, 0), max(0, book.pageCount - 1))
+            book.currentPageIndex = clampedPage
+            book.preferredTheme = preferredTheme
+            book.autoCropMargins = autoCropMargins
+            book.lastOpenedAt = openedAt
+            book.status = PDFReadingMetrics.automaticStatus(
+                currentPageIndex: clampedPage,
+                pageCount: book.pageCount,
+                hasBeenOpened: true
+            )
+        }
+    }
+
+    func updateReaderPreferences(_ transform: (inout ReaderPreferences) -> Void) {
+        guard let vault else {
+            errorMessage = isKeyMismatch
+                ? VaultError.keyMismatch.localizedDescription
+                : VaultError.ioFailure.localizedDescription
+            return
+        }
+        do {
+            var catalog = try vault.loadCatalog()
+            transform(&catalog.readerPreferences)
+            try vault.saveCatalog(catalog)
+            readerPreferences = catalog.readerPreferences
+            errorMessage = nil
+        } catch VaultError.keyMismatch {
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.warning("Key mismatch encountered while saving reader preferences")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to persist reader preferences", code: "update_reader_preferences")
+        }
+    }
+
     func deleteBook(id: UUID) {
         guard let vault else {
             return
@@ -459,6 +514,7 @@ final class LibraryStore {
         thumbnailCache.removeAll()
         books = []
         shelves = []
+        readerPreferences = .default
         selectedShelfID = nil
         selectedBookToOpen = nil
         pendingDuplicate = nil

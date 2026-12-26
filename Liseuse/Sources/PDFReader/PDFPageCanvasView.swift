@@ -1,0 +1,820 @@
+import PDFKit
+import SwiftUI
+import UIKit
+
+/// Full-screen PDF rendering canvas wrapping `PDFKit.PDFView` with smooth horizontal
+/// pagination, slide/curl transitions, iPad landscape two-page spread, pinch & double-tap
+/// zoom that never locks page turning, and smart white-margin auto-crop.
+struct PDFPageCanvasView: UIViewRepresentable {
+    let state: PDFReaderState
+    let document: PDFDocument?
+    let currentPageIndex: Int
+    let theme: ReadingTheme
+    let autoCropMargins: Bool
+    let transitionStyle: PageTransitionStyle
+    let spreadMode: PDFSpreadMode
+
+    @MainActor
+    init(state: PDFReaderState, spreadMode: PDFSpreadMode) {
+        self.state = state
+        self.document = state.document
+        self.currentPageIndex = state.currentPageIndex
+        self.theme = state.theme
+        self.autoCropMargins = state.autoCropMargins
+        self.transitionStyle = state.transitionStyle
+        self.spreadMode = spreadMode
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state)
+    }
+
+    func makeUIView(context: Context) -> PDFCanvasContainerView {
+        let container = PDFCanvasContainerView()
+        let pdfView = container.pdfView
+
+        pdfView.displayDirection = .horizontal
+        pdfView.displaysPageBreaks = false
+        pdfView.pageShadowsEnabled = false
+        pdfView.autoScales = true
+
+        context.coordinator.attach(to: container)
+        context.coordinator.apply(
+            document: document,
+            currentPageIndex: currentPageIndex,
+            theme: theme,
+            autoCropMargins: autoCropMargins,
+            transitionStyle: transitionStyle,
+            spreadMode: spreadMode
+        )
+
+        return container
+    }
+
+    func updateUIView(_ uiView: PDFCanvasContainerView, context: Context) {
+        context.coordinator.state = state
+        context.coordinator.apply(
+            document: document,
+            currentPageIndex: currentPageIndex,
+            theme: theme,
+            autoCropMargins: autoCropMargins,
+            transitionStyle: transitionStyle,
+            spreadMode: spreadMode
+        )
+    }
+
+    static func dismantleUIView(_ uiView: PDFCanvasContainerView, coordinator: Coordinator) {
+        coordinator.tearDown()
+    }
+}
+
+// MARK: - Container View
+
+final class PDFCanvasContainerView: UIView {
+    let pdfView: PDFView = PDFView()
+    var onLayoutSizeChange: ((CGSize) -> Void)?
+
+    private var lastReportedSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        configureHierarchy()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureHierarchy()
+    }
+
+    private func configureHierarchy() {
+        backgroundColor = .clear
+        pdfView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pdfView)
+
+        NSLayoutConstraint.activate([
+            pdfView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            pdfView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            pdfView.topAnchor.constraint(equalTo: topAnchor),
+            pdfView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let currentSize = bounds.size
+        guard currentSize.width > 0, currentSize.height > 0 else {
+            return
+        }
+        if abs(currentSize.width - lastReportedSize.width) > 0.5
+            || abs(currentSize.height - lastReportedSize.height) > 0.5 {
+            lastReportedSize = currentSize
+            onLayoutSizeChange?(currentSize)
+        }
+    }
+}
+
+// MARK: - Theme Rendering Effect
+
+/// Applies warm papier/sepia multiply tinting or glare-free inverted night rendering on top
+/// of `PDFPageCanvasView` without blocking touch delivery to `PDFView`.
+struct PDFThemeRenderModifier: ViewModifier {
+    let theme: ReadingTheme
+
+    init(theme: ReadingTheme) {
+        self.theme = theme
+    }
+
+    func body(content: Content) -> some View {
+        switch theme {
+        case .papier:
+            content
+                .overlay {
+                    EditorialPalette.papier
+                        .blendMode(.multiply)
+                        .allowsHitTesting(false)
+                }
+                .compositingGroup()
+        case .sepia:
+            content
+                .overlay {
+                    EditorialPalette.sepia
+                        .blendMode(.multiply)
+                        .allowsHitTesting(false)
+                }
+                .compositingGroup()
+        case .nuit:
+            content
+                .colorInvert()
+                .contrast(0.86)
+                .brightness(-0.04)
+                .overlay {
+                    EditorialPalette.nuit
+                        .blendMode(.lighten)
+                        .allowsHitTesting(false)
+                }
+                .compositingGroup()
+        }
+    }
+}
+
+extension View {
+    func pdfReadingThemeEffect(_ theme: ReadingTheme) -> some View {
+        modifier(PDFThemeRenderModifier(theme: theme))
+    }
+}
+
+// MARK: - Coordinator
+
+extension PDFPageCanvasView {
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private final class NotificationObserverBag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var tokens: [NSObjectProtocol] = []
+
+            func add(_ token: NSObjectProtocol) {
+                lock.lock()
+                tokens.append(token)
+                lock.unlock()
+            }
+
+            func removeAll() {
+                lock.lock()
+                let currentTokens = tokens
+                tokens.removeAll()
+                lock.unlock()
+
+                for token in currentTokens {
+                    NotificationCenter.default.removeObserver(token)
+                }
+            }
+
+            deinit {
+                removeAll()
+            }
+        }
+
+        var state: PDFReaderState
+
+        private weak var containerView: PDFCanvasContainerView?
+        private weak var pdfView: PDFView?
+        private weak var croppedDocument: PDFDocument?
+
+        private var singleTapRecognizer: UITapGestureRecognizer?
+        private var doubleTapRecognizer: UITapGestureRecognizer?
+
+        private var currentSpreadMode: PDFSpreadMode?
+        private var currentTransitionStyle: PageTransitionStyle = .slide
+        private var currentAutoCropEnabled: Bool = false
+
+        private var originalCropBoxes: [Int: CGRect] = [:]
+        private var evaluatedCropPageIndices: Set<Int> = []
+
+        private var isApplyingProgrammaticChange: Bool = false
+        private var navigationGeneration: UInt64 = 0
+        private var wasZoomed: Bool = false
+
+        private let observerBag = NotificationObserverBag()
+
+        init(state: PDFReaderState) {
+            self.state = state
+            super.init()
+        }
+
+        deinit {
+            observerBag.removeAll()
+        }
+
+        func attach(to container: PDFCanvasContainerView) {
+            self.containerView = container
+            self.pdfView = container.pdfView
+
+            container.onLayoutSizeChange = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleLayoutSizeChange()
+                }
+            }
+
+            installGestureRecognizers(on: container.pdfView)
+            installNotifications(for: container.pdfView)
+        }
+
+        func tearDown() {
+            observerBag.removeAll()
+            restoreAllOriginalCropBoxes()
+            containerView?.onLayoutSizeChange = nil
+
+            if let pdfView {
+                if let singleTapRecognizer {
+                    pdfView.removeGestureRecognizer(singleTapRecognizer)
+                }
+                if let doubleTapRecognizer {
+                    pdfView.removeGestureRecognizer(doubleTapRecognizer)
+                }
+            }
+            singleTapRecognizer = nil
+            doubleTapRecognizer = nil
+            currentSpreadMode = nil
+            pdfView = nil
+            containerView = nil
+        }
+
+        func apply(
+            document: PDFDocument?,
+            currentPageIndex: Int,
+            theme: ReadingTheme,
+            autoCropMargins: Bool,
+            transitionStyle: PageTransitionStyle,
+            spreadMode: PDFSpreadMode
+        ) {
+            guard let pdfView, let containerView else {
+                return
+            }
+
+            currentTransitionStyle = transitionStyle
+            applyThemeAppearance(theme, to: pdfView, container: containerView)
+
+            let documentChanged = pdfView.document !== document
+            let spreadChanged = currentSpreadMode != spreadMode
+            let autoCropChanged = currentAutoCropEnabled != autoCropMargins
+
+            if documentChanged {
+                restoreAllOriginalCropBoxes()
+                croppedDocument = document
+                currentAutoCropEnabled = autoCropMargins
+
+                isApplyingProgrammaticChange = true
+                if spreadChanged {
+                    currentSpreadMode = spreadMode
+                    applySpreadMode(spreadMode, to: pdfView)
+                }
+                pdfView.document = document
+
+                if let document {
+                    if autoCropMargins {
+                        _ = applyAutoCrop(for: document, around: currentPageIndex)
+                        pdfView.layoutDocumentView()
+                    }
+                    if let targetPage = safePage(at: currentPageIndex, in: document) {
+                        pdfView.go(to: targetPage)
+                    }
+                }
+                refitScale(in: pdfView, force: true)
+                isApplyingProgrammaticChange = false
+
+                schedulePostLayoutRefit()
+                return
+            }
+
+            if spreadChanged {
+                currentSpreadMode = spreadMode
+                isApplyingProgrammaticChange = true
+                applySpreadMode(spreadMode, to: pdfView)
+                if let document = pdfView.document,
+                   let targetPage = safePage(at: currentPageIndex, in: document) {
+                    pdfView.go(to: targetPage)
+                }
+                isApplyingProgrammaticChange = false
+            }
+
+            guard let document = pdfView.document else {
+                return
+            }
+
+            var needsRefit = spreadChanged
+
+            if autoCropChanged {
+                currentAutoCropEnabled = autoCropMargins
+                if autoCropMargins {
+                    _ = applyAutoCrop(for: document, around: currentPageIndex)
+                } else {
+                    restoreAllOriginalCropBoxes()
+                }
+                refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
+                needsRefit = true
+            } else if autoCropMargins {
+                if applyAutoCrop(for: document, around: currentPageIndex) {
+                    pdfView.layoutDocumentView()
+                    if !state.isZoomed {
+                        needsRefit = true
+                    }
+                }
+            }
+
+            let displayedIndex = displayedPageIndex(in: pdfView, document: document)
+            if displayedIndex != currentPageIndex,
+               let targetPage = safePage(at: currentPageIndex, in: document) {
+                navigate(
+                    in: pdfView,
+                    from: displayedIndex,
+                    to: currentPageIndex,
+                    targetPage: targetPage,
+                    style: transitionStyle
+                )
+            }
+
+            if needsRefit {
+                refitScale(in: pdfView, force: true)
+            }
+        }
+
+        // MARK: - Gestures
+
+        private func installGestureRecognizers(on pdfView: PDFView) {
+            let doubleTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(handleDoubleTap(_:))
+            )
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delegate = self
+
+            let singleTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(handleSingleTap(_:))
+            )
+            singleTap.numberOfTapsRequired = 1
+            singleTap.cancelsTouchesInView = false
+            singleTap.delegate = self
+            singleTap.require(toFail: doubleTap)
+
+            pdfView.addGestureRecognizer(doubleTap)
+            pdfView.addGestureRecognizer(singleTap)
+
+            self.doubleTapRecognizer = doubleTap
+            self.singleTapRecognizer = singleTap
+        }
+
+        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let pdfView else {
+                return
+            }
+
+            let location = recognizer.location(in: pdfView)
+            let containerWidth = pdfView.bounds.width
+            let zone = PDFTouchZone.resolve(tapX: location.x, containerWidth: containerWidth)
+            let step = navigationStep(for: zone)
+
+            state.handleTap(
+                at: location.x,
+                containerWidth: containerWidth,
+                step: step
+            )
+        }
+
+        @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let pdfView,
+                  let currentPage = pdfView.currentPage else {
+                return
+            }
+
+            let fitScale = pdfView.scaleFactorForSizeToFit
+            guard fitScale.isFinite, fitScale > 0 else {
+                return
+            }
+
+            let maxScale = max(fitScale * 4.0, 4.0)
+            pdfView.minScaleFactor = fitScale
+            pdfView.maxScaleFactor = maxScale
+
+            let isCurrentlyZoomed = pdfView.scaleFactor > fitScale * 1.05
+            let tapPointInView = recognizer.location(in: pdfView)
+            let tapPointInPage = pdfView.convert(tapPointInView, to: currentPage)
+
+            if isCurrentlyZoomed {
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.curveEaseInOut, .beginFromCurrentState]
+                ) {
+                    pdfView.scaleFactor = fitScale
+                    pdfView.autoScales = true
+                } completion: { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, let pdfView = self.pdfView else {
+                            return
+                        }
+                        self.wasZoomed = false
+                        self.state.isZoomed = false
+                        self.updateScaleLimits(in: pdfView)
+                    }
+                }
+            } else {
+                let targetScale = min(fitScale * 2.2, maxScale)
+                let visibleWidth = pdfView.bounds.width / targetScale
+                let visibleHeight = pdfView.bounds.height / targetScale
+                let pageBounds = currentPage.bounds(for: pdfView.displayBox)
+
+                var targetRect = CGRect(
+                    x: tapPointInPage.x - visibleWidth * 0.5,
+                    y: tapPointInPage.y - visibleHeight * 0.5,
+                    width: visibleWidth,
+                    height: visibleHeight
+                )
+                targetRect.origin.x = min(
+                    max(targetRect.origin.x, pageBounds.minX),
+                    max(pageBounds.minX, pageBounds.maxX - targetRect.width)
+                )
+                targetRect.origin.y = min(
+                    max(targetRect.origin.y, pageBounds.minY),
+                    max(pageBounds.minY, pageBounds.maxY - targetRect.height)
+                )
+
+                let finalTargetRect = targetRect
+
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.curveEaseInOut, .beginFromCurrentState]
+                ) {
+                    pdfView.autoScales = false
+                    pdfView.scaleFactor = targetScale
+                    pdfView.go(to: finalTargetRect, on: currentPage)
+                } completion: { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, let pdfView = self.pdfView else {
+                            return
+                        }
+                        self.syncZoomState(for: pdfView)
+                    }
+                }
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if (gestureRecognizer === singleTapRecognizer && otherGestureRecognizer === doubleTapRecognizer)
+                || (gestureRecognizer === doubleTapRecognizer && otherGestureRecognizer === singleTapRecognizer) {
+                return false
+            }
+            if otherGestureRecognizer is UIPanGestureRecognizer
+                || otherGestureRecognizer is UIPinchGestureRecognizer
+                || otherGestureRecognizer is UILongPressGestureRecognizer {
+                return false
+            }
+            return otherGestureRecognizer is UITapGestureRecognizer
+        }
+
+        // MARK: - Notifications
+
+        private func installNotifications(for pdfView: PDFView) {
+            let pageToken = NotificationCenter.default.addObserver(
+                forName: .PDFViewPageChanged,
+                object: pdfView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handlePageChanged()
+                }
+            }
+
+            let scaleToken = NotificationCenter.default.addObserver(
+                forName: .PDFViewScaleChanged,
+                object: pdfView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleScaleChanged()
+                }
+            }
+
+            observerBag.add(pageToken)
+            observerBag.add(scaleToken)
+        }
+
+        private func handlePageChanged() {
+            guard !isApplyingProgrammaticChange,
+                  let pdfView,
+                  let document = pdfView.document,
+                  let currentPage = pdfView.currentPage else {
+                return
+            }
+
+            let newIndex = document.index(for: currentPage)
+            guard newIndex != NSNotFound, newIndex >= 0, newIndex < document.pageCount else {
+                return
+            }
+
+            if state.currentPageIndex != newIndex {
+                state.goToPage(newIndex)
+            }
+
+            if currentAutoCropEnabled {
+                if applyAutoCrop(for: document, around: newIndex) {
+                    pdfView.layoutDocumentView()
+                    if !state.isZoomed {
+                        refitScale(in: pdfView, force: false)
+                    }
+                }
+            }
+        }
+
+        private func handleScaleChanged() {
+            guard let pdfView else {
+                return
+            }
+            syncZoomState(for: pdfView)
+        }
+
+        private func handleLayoutSizeChange() {
+            guard let pdfView, pdfView.document != nil else {
+                return
+            }
+            updateScaleLimits(in: pdfView)
+            if !state.isZoomed {
+                refitScale(in: pdfView, force: true)
+            }
+        }
+
+        // MARK: - Navigation & Scale Helpers
+
+        private func navigate(
+            in pdfView: PDFView,
+            from currentIndex: Int?,
+            to targetIndex: Int,
+            targetPage: PDFPage,
+            style: PageTransitionStyle
+        ) {
+            let isForward = currentIndex.map { targetIndex >= $0 } ?? true
+            let pageDelta = currentIndex.map { abs(targetIndex - $0) } ?? Int.max
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+
+            navigationGeneration &+= 1
+            let activeGeneration = navigationGeneration
+            isApplyingProgrammaticChange = true
+
+            if style == .curl && !reduceMotion && currentIndex != nil {
+                let curlOption: UIView.AnimationOptions = isForward
+                    ? .transitionCurlUp
+                    : .transitionCurlDown
+                UIView.transition(
+                    with: pdfView,
+                    duration: 0.34,
+                    options: [curlOption, .curveEaseInOut, .allowUserInteraction],
+                    animations: {
+                        pdfView.go(to: targetPage)
+                    },
+                    completion: { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            guard let self, let pdfView = self.pdfView else {
+                                return
+                            }
+                            if self.navigationGeneration == activeGeneration {
+                                self.isApplyingProgrammaticChange = false
+                            }
+                            if !self.state.isZoomed {
+                                self.refitScale(in: pdfView, force: false)
+                            }
+                        }
+                    }
+                )
+                return
+            }
+
+            if style == .slide && !reduceMotion && currentSpreadMode == .singlePage && pageDelta == 1 {
+                if isForward && pdfView.canGoToNextPage {
+                    pdfView.goToNextPage(nil)
+                } else if !isForward && pdfView.canGoToPreviousPage {
+                    pdfView.goToPreviousPage(nil)
+                } else {
+                    pdfView.go(to: targetPage)
+                }
+            } else {
+                pdfView.go(to: targetPage)
+            }
+
+            isApplyingProgrammaticChange = false
+
+            if !state.isZoomed {
+                refitScale(in: pdfView, force: false)
+            }
+        }
+
+        private func navigationStep(for zone: PDFTouchZone) -> Int {
+            guard currentSpreadMode == .twoUp else {
+                return 1
+            }
+            switch zone {
+            case .nextPage:
+                return state.currentPageIndex == 0 ? 1 : 2
+            case .previousPage:
+                return 2
+            case .toggleHUD:
+                return 1
+            }
+        }
+
+        private func applySpreadMode(_ spreadMode: PDFSpreadMode, to pdfView: PDFView) {
+            switch spreadMode {
+            case .singlePage:
+                pdfView.usePageViewController(
+                    true,
+                    withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 16]
+                )
+                pdfView.displayDirection = .horizontal
+                pdfView.displayMode = .singlePage
+                pdfView.displaysAsBook = false
+            case .twoUp:
+                pdfView.usePageViewController(false, withViewOptions: nil)
+                pdfView.displayDirection = .horizontal
+                pdfView.displayMode = .twoUp
+                pdfView.displaysAsBook = true
+            }
+        }
+
+        private func applyThemeAppearance(
+            _ theme: ReadingTheme,
+            to pdfView: PDFView,
+            container: PDFCanvasContainerView
+        ) {
+            // Across Papier (.multiply), Sépia (.multiply), and Nuit (.colorInvert + .contrast
+            // + .brightness + .lighten), a white canvas ensures surrounding PDFView margins
+            // transform identically to white PDF paper into exact #FAF8F4 (Papier), #F4ECD8
+            // (Sépia), and #141413 (Nuit) without visible border seams.
+            let canvasColor: UIColor
+            switch theme {
+            case .papier, .sepia, .nuit:
+                canvasColor = .white
+            }
+            pdfView.backgroundColor = canvasColor
+            container.backgroundColor = canvasColor
+        }
+
+        private func updateScaleLimits(in pdfView: PDFView) {
+            let fitScale = pdfView.scaleFactorForSizeToFit
+            guard fitScale.isFinite, fitScale > 0 else {
+                return
+            }
+            pdfView.minScaleFactor = fitScale
+            pdfView.maxScaleFactor = max(fitScale * 4.0, 4.0)
+        }
+
+        private func refitScale(in pdfView: PDFView, force: Bool) {
+            let fitScale = pdfView.scaleFactorForSizeToFit
+            guard fitScale.isFinite, fitScale > 0 else {
+                return
+            }
+
+            pdfView.minScaleFactor = fitScale
+            pdfView.maxScaleFactor = max(fitScale * 4.0, 4.0)
+
+            if force || !state.isZoomed || pdfView.scaleFactor < fitScale {
+                pdfView.scaleFactor = fitScale
+                pdfView.autoScales = true
+                wasZoomed = false
+                if state.isZoomed {
+                    state.isZoomed = false
+                }
+            }
+        }
+
+        private func syncZoomState(for pdfView: PDFView) {
+            let fitScale = pdfView.scaleFactorForSizeToFit
+            guard fitScale.isFinite, fitScale > 0 else {
+                return
+            }
+
+            let zoomed = pdfView.scaleFactor > fitScale * 1.03
+            if wasZoomed && !zoomed {
+                // Returning from zoom to fit scale: snap cleanly and re-enable autoScales
+                // so horizontal page-turn swipes and edge taps work immediately.
+                pdfView.scaleFactor = fitScale
+                pdfView.autoScales = true
+            }
+            wasZoomed = zoomed
+
+            if state.isZoomed != zoomed {
+                state.isZoomed = zoomed
+            }
+        }
+
+        private func schedulePostLayoutRefit() {
+            Task { @MainActor [weak self] in
+                await Task.yield()
+                guard let self, let pdfView = self.pdfView, pdfView.document != nil else {
+                    return
+                }
+                self.refitScale(in: pdfView, force: !self.state.isZoomed)
+            }
+        }
+
+        // MARK: - Smart White-Margin Auto-Crop
+
+        @discardableResult
+        private func applyAutoCrop(for document: PDFDocument, around centerIndex: Int) -> Bool {
+            guard document.pageCount > 0 else {
+                return false
+            }
+
+            let lowerBound = max(0, centerIndex - 1)
+            let upperBound = min(document.pageCount - 1, centerIndex + 2)
+            var didModifyAnyPage = false
+
+            for pageIndex in lowerBound...upperBound {
+                if evaluatedCropPageIndices.contains(pageIndex) {
+                    continue
+                }
+                evaluatedCropPageIndices.insert(pageIndex)
+
+                guard let page = document.page(at: pageIndex) else {
+                    continue
+                }
+                guard let cropRect = state.marginCropper.cropRect(for: page, pageIndex: pageIndex) else {
+                    continue
+                }
+
+                if originalCropBoxes[pageIndex] == nil {
+                    originalCropBoxes[pageIndex] = page.bounds(for: .cropBox)
+                }
+                page.setBounds(cropRect, for: .cropBox)
+                didModifyAnyPage = true
+            }
+
+            return didModifyAnyPage
+        }
+
+        private func restoreAllOriginalCropBoxes() {
+            if let document = croppedDocument {
+                for (pageIndex, originalBounds) in originalCropBoxes {
+                    document.page(at: pageIndex)?.setBounds(originalBounds, for: .cropBox)
+                }
+            }
+            originalCropBoxes.removeAll()
+            evaluatedCropPageIndices.removeAll()
+        }
+
+        private func refreshLayoutAfterCropChange(
+            in pdfView: PDFView,
+            document: PDFDocument,
+            pageIndex: Int
+        ) {
+            isApplyingProgrammaticChange = true
+            pdfView.layoutDocumentView()
+            if let currentPage = safePage(at: pageIndex, in: document) {
+                pdfView.go(to: currentPage)
+            }
+            isApplyingProgrammaticChange = false
+        }
+
+        // MARK: - Page Lookup Helpers
+
+        private func safePage(at index: Int, in document: PDFDocument) -> PDFPage? {
+            guard document.pageCount > 0 else {
+                return nil
+            }
+            let clamped = min(max(index, 0), document.pageCount - 1)
+            return document.page(at: clamped)
+        }
+
+        private func displayedPageIndex(in pdfView: PDFView, document: PDFDocument) -> Int? {
+            guard let currentPage = pdfView.currentPage else {
+                return nil
+            }
+            let index = document.index(for: currentPage)
+            return index == NSNotFound ? nil : index
+        }
+    }
+}
