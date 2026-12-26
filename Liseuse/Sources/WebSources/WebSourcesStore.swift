@@ -28,6 +28,9 @@ final class WebSourcesStore {
     var lastImportedBook: Book? = nil
     var statusMessage: String? = nil
     var errorMessage: String? = nil
+    var settingsErrorMessage: String? = nil
+    var browserErrorMessage: String? = nil
+    var isWebSourceEditorPresented: Bool = false
     private(set) var isKeyMismatch: Bool = false
 
     @ObservationIgnored private var vault: EncryptedVault?
@@ -43,12 +46,14 @@ final class WebSourcesStore {
         vaultFactory: @escaping () throws -> EncryptedVault = { try EncryptedVault() },
         downloader: SecureBookDownloader = SecureBookDownloader(),
         connector: any WebSourceConnector = InternetArchiveConnector(),
+        loadImmediately: Bool = false,
         onOpenImportedBook: (@MainActor (Book) -> Void)? = nil
     ) {
         self.init(
             vaultFactory: vaultFactory,
             downloader: downloader,
             connector: connector,
+            loadImmediately: loadImmediately,
             importBookHandler: { data, fileExtension, suggestedTitle in
                 libraryStore.cancelPendingDuplicate()
                 libraryStore.errorMessage = nil
@@ -60,13 +65,17 @@ final class WebSourcesStore {
                 )
             },
             importFailureMessageProvider: {
+                let message: String
                 if let duplicate = libraryStore.pendingDuplicate {
-                    return "« \(duplicate.existingBook.title) » est déjà présent dans votre bibliothèque."
+                    message = "« \(duplicate.existingBook.title) » est déjà présent dans votre bibliothèque."
+                } else if let libraryError = libraryStore.errorMessage, !libraryError.isEmpty {
+                    message = libraryError
+                } else {
+                    message = VaultError.ioFailure.localizedDescription
                 }
-                if let libraryError = libraryStore.errorMessage, !libraryError.isEmpty {
-                    return libraryError
-                }
-                return VaultError.ioFailure.localizedDescription
+                libraryStore.cancelPendingDuplicate()
+                libraryStore.errorMessage = nil
+                return message
             },
             onOpenImportedBook: onOpenImportedBook
         )
@@ -76,6 +85,7 @@ final class WebSourcesStore {
         vaultFactory: @escaping () throws -> EncryptedVault = { try EncryptedVault() },
         downloader: SecureBookDownloader = SecureBookDownloader(),
         connector: any WebSourceConnector = InternetArchiveConnector(),
+        loadImmediately: Bool = false,
         importBookHandler: @escaping @MainActor (_ data: Data, _ fileExtension: String?, _ suggestedTitle: String?) -> Book?,
         importFailureMessageProvider: (@MainActor () -> String?)? = nil,
         onOpenImportedBook: (@MainActor (Book) -> Void)? = nil
@@ -86,7 +96,9 @@ final class WebSourcesStore {
         self.importBookHandler = importBookHandler
         self.importFailureMessageProvider = importFailureMessageProvider
         self.onOpenImportedBook = onOpenImportedBook
-        reload()
+        if loadImmediately {
+            reload()
+        }
     }
 
     // MARK: - Computed Properties
@@ -98,7 +110,11 @@ final class WebSourcesStore {
     // MARK: - Catalog Persistence
 
     func reload() {
-        guard let activeVault = ensureVault() else {
+        reloadCatalog(forSettings: false)
+    }
+
+    private func reloadCatalog(forSettings: Bool) {
+        guard let activeVault = ensureVault(forSettings: forSettings) else {
             return
         }
 
@@ -115,10 +131,10 @@ final class WebSourcesStore {
         } catch VaultError.keyMismatch {
             vault = nil
             isKeyMismatch = true
-            errorMessage = VaultError.keyMismatch.localizedDescription
+            recordError(VaultError.keyMismatch.localizedDescription, forSettings: forSettings)
             VaultLogger.warning("Key mismatch encountered while loading web sources catalog")
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            recordError(Self.localizedMessage(for: error), forSettings: forSettings)
             VaultLogger.error("Failed to reload web sources catalog", code: "web_sources_reload")
         }
     }
@@ -178,11 +194,16 @@ final class WebSourcesStore {
         from url: URL,
         allowedHosts: [String],
         suggestedTitle: String? = nil,
-        trackingID: String? = nil
+        trackingID: String? = nil,
+        isolateBrowserFeedback: Bool = false
     ) async -> Book? {
         let effectiveTrackingID = trackingID ?? url.absoluteString
-        errorMessage = nil
-        statusMessage = nil
+        if isolateBrowserFeedback {
+            browserErrorMessage = nil
+        } else {
+            errorMessage = nil
+            statusMessage = nil
+        }
         activeDownloadID = effectiveTrackingID
         defer {
             if activeDownloadID == effectiveTrackingID {
@@ -196,19 +217,31 @@ final class WebSourcesStore {
                 allowedHosts: allowedHosts,
                 suggestedTitle: suggestedTitle
             )
-            guard let imported = importDownloadedPayload(payload) else {
+            guard let imported = importDownloadedPayload(
+                payload,
+                isolateBrowserFeedback: isolateBrowserFeedback
+            ) else {
                 return nil
             }
             lastImportedBook = imported
-            statusMessage = "Livre ajouté à votre bibliothèque"
-            errorMessage = nil
+            if isolateBrowserFeedback {
+                browserErrorMessage = nil
+            } else {
+                statusMessage = "Livre ajouté à votre bibliothèque"
+                errorMessage = nil
+            }
             VaultLogger.info("Imported book from authorized web source")
             return imported
         } catch is CancellationError {
             return nil
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
-            statusMessage = nil
+            let localized = Self.localizedMessage(for: error)
+            if isolateBrowserFeedback {
+                browserErrorMessage = localized
+            } else {
+                errorMessage = localized
+                statusMessage = nil
+            }
             VaultLogger.error("Authorized web source download failed", code: "web_source_download")
             return nil
         }
@@ -312,7 +345,7 @@ final class WebSourcesStore {
     }
 
     func setInternetArchiveEnabled(_ enabled: Bool) {
-        guard let activeVault = ensureVault() else {
+        guard let activeVault = ensureVault(forSettings: true) else {
             return
         }
 
@@ -323,10 +356,10 @@ final class WebSourcesStore {
                 searchResults = []
                 resolvedOptionsByResultID = [:]
             }
-            errorMessage = nil
+            settingsErrorMessage = nil
             VaultLogger.info("Updated Internet Archive built-in source preference")
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to persist Internet Archive preference", code: "ia_toggle")
         }
     }
@@ -347,11 +380,11 @@ final class WebSourcesStore {
                 allowedHostsInput: allowedHostsInput
             )
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             return false
         }
 
-        guard let activeVault = ensureVault() else {
+        guard let activeVault = ensureVault(forSettings: true) else {
             return false
         }
 
@@ -365,12 +398,12 @@ final class WebSourcesStore {
 
         do {
             _ = try activeVault.addWebSource(source)
-            errorMessage = nil
-            reload()
+            settingsErrorMessage = nil
+            reloadCatalog(forSettings: true)
             VaultLogger.info("Added authorized web source to encrypted catalog")
             return true
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to save new authorized web source", code: "add_web_source")
             return false
         }
@@ -385,7 +418,7 @@ final class WebSourcesStore {
         isEnabled: Bool
     ) -> Bool {
         guard let existing = webSources.first(where: { $0.id == id }) else {
-            errorMessage = VaultError.fileNotFound.localizedDescription
+            settingsErrorMessage = VaultError.fileNotFound.localizedDescription
             return false
         }
 
@@ -397,11 +430,11 @@ final class WebSourcesStore {
                 allowedHostsInput: allowedHostsInput
             )
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             return false
         }
 
-        guard let activeVault = ensureVault() else {
+        guard let activeVault = ensureVault(forSettings: true) else {
             return false
         }
 
@@ -417,29 +450,29 @@ final class WebSourcesStore {
 
         do {
             _ = try activeVault.updateWebSource(updated)
-            errorMessage = nil
-            reload()
+            settingsErrorMessage = nil
+            reloadCatalog(forSettings: true)
             VaultLogger.info("Updated authorized web source in encrypted catalog")
             return true
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to update authorized web source", code: "update_web_source")
             return false
         }
     }
 
     func deleteWebSource(id: UUID) {
-        guard let activeVault = ensureVault() else {
+        guard let activeVault = ensureVault(forSettings: true) else {
             return
         }
 
         do {
             try activeVault.deleteWebSource(id: id)
-            errorMessage = nil
-            reload()
+            settingsErrorMessage = nil
+            reloadCatalog(forSettings: true)
             VaultLogger.info("Deleted authorized web source from encrypted catalog")
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to delete authorized web source", code: "delete_web_source")
         }
     }
@@ -468,18 +501,18 @@ final class WebSourcesStore {
         guard !isPresetAdded(preset) else {
             return
         }
-        guard let activeVault = ensureVault() else {
+        guard let activeVault = ensureVault(forSettings: true) else {
             return
         }
 
         let source = preset.makeWebSource()
         do {
             _ = try activeVault.addWebSource(source)
-            errorMessage = nil
-            reload()
+            settingsErrorMessage = nil
+            reloadCatalog(forSettings: true)
             VaultLogger.info("Added recommended public-domain source preset")
         } catch {
-            errorMessage = Self.localizedMessage(for: error)
+            settingsErrorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to add recommended source preset", code: "add_preset")
         }
     }
@@ -498,7 +531,7 @@ final class WebSourcesStore {
         let allowedHosts: [String]
     }
 
-    private func ensureVault() -> EncryptedVault? {
+    private func ensureVault(forSettings: Bool = false) -> EncryptedVault? {
         if let vault {
             return vault
         }
@@ -511,19 +544,30 @@ final class WebSourcesStore {
         } catch VaultError.keyMismatch {
             vault = nil
             isKeyMismatch = true
-            errorMessage = VaultError.keyMismatch.localizedDescription
+            recordError(VaultError.keyMismatch.localizedDescription, forSettings: forSettings)
             VaultLogger.warning("Vault key mismatch detected in WebSourcesStore")
             return nil
         } catch {
             vault = nil
             isKeyMismatch = false
-            errorMessage = Self.localizedMessage(for: error)
+            recordError(Self.localizedMessage(for: error), forSettings: forSettings)
             VaultLogger.error("Failed to initialize vault in WebSourcesStore", code: "web_sources_vault_init")
             return nil
         }
     }
 
-    private func importDownloadedPayload(_ payload: DownloadedBookPayload) -> Book? {
+    private func recordError(_ message: String, forSettings: Bool) {
+        if forSettings {
+            settingsErrorMessage = message
+        } else {
+            errorMessage = message
+        }
+    }
+
+    private func importDownloadedPayload(
+        _ payload: DownloadedBookPayload,
+        isolateBrowserFeedback: Bool = false
+    ) -> Book? {
         if let book = importBookHandler(
             payload.data,
             payload.fileExtension,
@@ -532,8 +576,13 @@ final class WebSourcesStore {
             return book
         }
 
-        errorMessage = importFailureMessageProvider?() ?? VaultError.ioFailure.localizedDescription
-        statusMessage = nil
+        let failureMessage = importFailureMessageProvider?() ?? VaultError.ioFailure.localizedDescription
+        if isolateBrowserFeedback {
+            browserErrorMessage = failureMessage
+        } else {
+            errorMessage = failureMessage
+            statusMessage = nil
+        }
         return nil
     }
 

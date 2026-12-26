@@ -539,13 +539,15 @@ struct SandboxedWebBrowserView: View {
 
         if let imported = await store.downloadAndImport(
             from: pending.url,
-            allowedHosts: source.allowedHosts
+            allowedHosts: source.allowedHosts,
+            isolateBrowserFeedback: true
         ) {
             controller.pendingImport = nil
             controller.importedBook = imported
         } else {
-            controller.importErrorMessage = store.errorMessage
+            controller.importErrorMessage = store.browserErrorMessage
                 ?? WebSourceError.networkFailure.localizedDescription
+            store.browserErrorMessage = nil
         }
     }
 }

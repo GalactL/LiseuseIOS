@@ -15,7 +15,10 @@ struct RootShellView: View {
         self.providedSelection = nil
         self._ownedStore = State(initialValue: store)
         self._ownedWebSourcesStore = State(
-            initialValue: WebSourcesStore(libraryStore: store)
+            initialValue: WebSourcesStore(
+                libraryStore: store,
+                loadImmediately: false
+            )
         )
     }
 
@@ -29,6 +32,7 @@ struct RootShellView: View {
         self._ownedWebSourcesStore = State(
             initialValue: WebSourcesStore(
                 libraryStore: libraryStore,
+                loadImmediately: false,
                 onOpenImportedBook: { book in
                     selectedSection?.wrappedValue = .bibliotheque
                     libraryStore.openBook(book)
@@ -82,6 +86,7 @@ struct RootShellView: View {
                 activeSelection.wrappedValue = .bibliotheque
                 activeStore.openBook(book)
             }
+            ownedWebSourcesStore.reload()
         }
     }
 }

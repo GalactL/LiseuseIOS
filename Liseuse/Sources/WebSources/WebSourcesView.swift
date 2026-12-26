@@ -531,7 +531,7 @@ struct WebSourcesView: View {
                 Spacer()
 
                 NavigationLink {
-                    AuthorizedSourcesSettingsView(store: store)
+                    AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
                 } label: {
                     Text("Gérer")
                         .font(.subheadline.weight(.medium))
@@ -549,7 +549,7 @@ struct WebSourcesView: View {
 
                     HStack(spacing: 10) {
                         NavigationLink {
-                            AuthorizedSourcesSettingsView(store: store)
+                            AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
                         } label: {
                             Text("Ajouter un site")
                                 .font(.subheadline.weight(.medium))

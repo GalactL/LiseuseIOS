@@ -2,13 +2,35 @@ import SwiftUI
 
 struct AuthorizedSourcesSettingsView: View {
     @Bindable var store: WebSourcesStore
+    private let presentsSettingsErrorAlert: Bool
 
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
     @State private var sourceToDelete: WebSource? = nil
 
-    init(store: WebSourcesStore) {
+    init(
+        store: WebSourcesStore,
+        presentsSettingsErrorAlert: Bool = false
+    ) {
         self._store = Bindable(wrappedValue: store)
+        self.presentsSettingsErrorAlert = presentsSettingsErrorAlert
+    }
+
+    private var isSettingsErrorAlertPresented: Binding<Bool> {
+        Binding(
+            get: {
+                presentsSettingsErrorAlert
+                    && store.settingsErrorMessage != nil
+                    && !store.isKeyMismatch
+                    && !isAddSheetPresented
+                    && sourceToEdit == nil
+            },
+            set: { isPresented in
+                if !isPresented {
+                    store.settingsErrorMessage = nil
+                }
+            }
+        )
     }
 
     private var isDeleteDialogPresented: Binding<Bool> {
@@ -81,6 +103,25 @@ struct AuthorizedSourcesSettingsView: View {
         }
         .sheet(item: $sourceToEdit) { source in
             WebSourceEditorSheet(mode: .edit(source), store: store)
+        }
+        .onChange(of: isAddSheetPresented) { _, _ in
+            store.isWebSourceEditorPresented = isAddSheetPresented || sourceToEdit != nil
+        }
+        .onChange(of: sourceToEdit) { _, _ in
+            store.isWebSourceEditorPresented = isAddSheetPresented || sourceToEdit != nil
+        }
+        .onDisappear {
+            store.isWebSourceEditorPresented = false
+            if presentsSettingsErrorAlert {
+                store.settingsErrorMessage = nil
+            }
+        }
+        .alert("Action impossible", isPresented: isSettingsErrorAlertPresented) {
+            Button("OK", role: .cancel) {
+                store.settingsErrorMessage = nil
+            }
+        } message: {
+            Text(store.settingsErrorMessage ?? VaultError.ioFailure.localizedDescription)
         }
         .confirmationDialog(
             "Supprimer ce site autorisé ?",
@@ -444,7 +485,8 @@ private struct WebSourceEditorSheet: View {
         if didSave {
             dismiss()
         } else {
-            validationError = store.errorMessage ?? WebSourceError.invalidURL.localizedDescription
+            validationError = store.settingsErrorMessage ?? WebSourceError.invalidURL.localizedDescription
+            store.settingsErrorMessage = nil
         }
     }
 }

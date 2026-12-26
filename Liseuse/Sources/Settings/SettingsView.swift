@@ -18,10 +18,14 @@ struct SettingsView: View {
 
     private var isErrorAlertPresented: Binding<Bool> {
         Binding(
-            get: { webSourcesStore.errorMessage != nil && !webSourcesStore.isKeyMismatch },
+            get: {
+                webSourcesStore.settingsErrorMessage != nil
+                    && !webSourcesStore.isKeyMismatch
+                    && !webSourcesStore.isWebSourceEditorPresented
+            },
             set: { isPresented in
                 if !isPresented {
-                    webSourcesStore.errorMessage = nil
+                    webSourcesStore.settingsErrorMessage = nil
                 }
             }
         )
@@ -116,10 +120,10 @@ struct SettingsView: View {
         }
         .alert("Action impossible", isPresented: isErrorAlertPresented) {
             Button("OK", role: .cancel) {
-                webSourcesStore.errorMessage = nil
+                webSourcesStore.settingsErrorMessage = nil
             }
         } message: {
-            Text(webSourcesStore.errorMessage ?? VaultError.ioFailure.localizedDescription)
+            Text(webSourcesStore.settingsErrorMessage ?? VaultError.ioFailure.localizedDescription)
         }
     }
 

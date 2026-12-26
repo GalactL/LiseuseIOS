@@ -168,6 +168,7 @@ final class WebSourcesStoreTests: XCTestCase {
         keyStore: InMemoryVaultKeyStore,
         downloader: SecureBookDownloader,
         connector: any WebSourceConnector = MockWebSourceConnector(),
+        loadImmediately: Bool = true,
         onOpenImportedBook: (@MainActor (Book) -> Void)? = nil
     ) -> WebSourcesStore {
         let vaultDir = vaultDirectory!
@@ -178,11 +179,62 @@ final class WebSourcesStoreTests: XCTestCase {
             },
             downloader: downloader,
             connector: connector,
+            loadImmediately: loadImmediately,
             onOpenImportedBook: onOpenImportedBook
         )
     }
 
-    // MARK: - 1. Zero Automatic Background Network Calls
+    // MARK: - 1. Zero Automatic Background Network Calls & Deferred Vault Init
+
+    @MainActor
+    func testInitWithLoadImmediatelyFalsePerformsZeroVaultOrNetworkIO() {
+        let keyStore = InMemoryVaultKeyStore()
+        let libraryStore = makeLibraryStore(keyStore: keyStore)
+        let vaultDir = vaultDirectory!
+        var vaultFactoryCallCount = 0
+
+        let fetcher = SpySecureHTTPFetcher { _, _, _ in
+            XCTFail("Network fetch must never run automatically on init or reload")
+            throw WebSourceError.networkFailure
+        }
+        let connector = MockWebSourceConnector(
+            searchHandler: { _, _ in
+                XCTFail("Search must never run automatically on init or reload")
+                return []
+            },
+            resolveHandler: { _ in
+                XCTFail("Resolve must never run automatically on init or reload")
+                return []
+            }
+        )
+
+        let store = WebSourcesStore(
+            libraryStore: libraryStore,
+            vaultFactory: {
+                vaultFactoryCallCount += 1
+                return try EncryptedVault(rootDirectory: vaultDir, keyStore: keyStore)
+            },
+            downloader: SecureBookDownloader(fetcher: fetcher),
+            connector: connector
+        )
+
+        XCTAssertEqual(vaultFactoryCallCount, 0)
+        XCTAssertEqual(fetcher.callCount, 0)
+        XCTAssertTrue(connector.searchCalls.isEmpty)
+        XCTAssertTrue(connector.resolveCallIDs.isEmpty)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertNil(store.settingsErrorMessage)
+        XCTAssertNil(store.browserErrorMessage)
+
+        store.reload()
+
+        XCTAssertEqual(vaultFactoryCallCount, 1)
+        XCTAssertEqual(fetcher.callCount, 0)
+        XCTAssertTrue(connector.searchCalls.isEmpty)
+        XCTAssertTrue(connector.resolveCallIDs.isEmpty)
+        XCTAssertFalse(store.isKeyMismatch)
+        XCTAssertNil(store.errorMessage)
+    }
 
     @MainActor
     func testInitAndReloadPerformZeroAutomaticNetworkCalls() {
@@ -333,7 +385,7 @@ final class WebSourcesStoreTests: XCTestCase {
         let store = makeWebSourcesStore(
             libraryStore: libraryStore,
             keyStore: keyStore,
-            downloader: SecureBookDownloader(fetcher: fetcher, maxBytes: 2_048)
+            downloader: SecureBookDownloader(fetcher: fetcher)
         )
 
         // 1. Unsafe URLs rejected pre-flight with 0 network calls
@@ -349,6 +401,7 @@ final class WebSourcesStoreTests: XCTestCase {
             store.directURLInput = rawURL
             await store.importDirectURL()
             XCTAssertEqual(store.errorMessage, expectedError.localizedDescription, "Unexpected error for \(rawURL)")
+            XCTAssertNil(store.settingsErrorMessage)
             XCTAssertNil(store.lastImportedBook)
             XCTAssertTrue(libraryStore.books.isEmpty)
         }
@@ -362,9 +415,10 @@ final class WebSourcesStoreTests: XCTestCase {
         store.directURLInput = validURL.absoluteString
         await store.importDirectURL()
         XCTAssertEqual(store.errorMessage, WebSourceError.unsupportedDownloadFormat.localizedDescription)
+        XCTAssertNil(store.settingsErrorMessage)
         XCTAssertTrue(libraryStore.books.isEmpty)
 
-        // 3. DRM-protected EPUB
+        // 3. DRM-protected EPUB (uses default maxBytes so size cap never masks DRM rejection)
         let drmEPUB = EPUBTestFixture.makeEPUB(
             title: "Protégé",
             extraEntries: [
@@ -374,6 +428,7 @@ final class WebSourcesStoreTests: XCTestCase {
                 )
             ]
         )
+        XCTAssertLessThan(Int64(drmEPUB.count), SecureBookDownloader.maxDownloadBytes)
         let epubURL = URL(string: "https://example.org/downloads/drm.epub")!
         fetcher.setHandler { _, _, _ in
             (drmEPUB, Self.makeHTTPResponse(url: epubURL))
@@ -381,16 +436,23 @@ final class WebSourcesStoreTests: XCTestCase {
         store.directURLInput = epubURL.absoluteString
         await store.importDirectURL()
         XCTAssertEqual(store.errorMessage, VaultError.drmProtectedEPUB.localizedDescription)
+        XCTAssertNil(store.settingsErrorMessage)
         XCTAssertTrue(libraryStore.books.isEmpty)
 
-        // 4. Oversized payload (> maxBytes cap)
+        // 4. Oversized payload (> dedicated small maxBytes cap)
         let oversizedData = Data(repeating: 0x25, count: 4_096)
-        fetcher.setHandler { _, _, _ in
+        let oversizedFetcher = SpySecureHTTPFetcher { _, _, _ in
             (oversizedData, Self.makeHTTPResponse(url: validURL))
         }
-        store.directURLInput = validURL.absoluteString
-        await store.importDirectURL()
-        XCTAssertEqual(store.errorMessage, WebSourceError.fileTooLarge(maxBytes: 2_048).localizedDescription)
+        let oversizedStore = makeWebSourcesStore(
+            libraryStore: libraryStore,
+            keyStore: keyStore,
+            downloader: SecureBookDownloader(fetcher: oversizedFetcher, maxBytes: 2_048)
+        )
+        oversizedStore.directURLInput = validURL.absoluteString
+        await oversizedStore.importDirectURL()
+        XCTAssertEqual(oversizedStore.errorMessage, WebSourceError.fileTooLarge(maxBytes: 2_048).localizedDescription)
+        XCTAssertNil(oversizedStore.settingsErrorMessage)
         XCTAssertTrue(libraryStore.books.isEmpty)
     }
 
@@ -522,16 +584,16 @@ final class WebSourcesStoreTests: XCTestCase {
         XCTAssertEqual(store.searchResults, [sampleResult])
 
         // 1-tap download resolves options once and prefers EPUB over PDF
-        let importedEPUB = try XCTUnwrap(await store.downloadInternetArchiveBook(sampleResult))
+        let epubBook = await store.downloadInternetArchiveBook(sampleResult)
+        let importedEPUB = try XCTUnwrap(epubBook)
         XCTAssertEqual(importedEPUB.format, .epub)
         XCTAssertEqual(importedEPUB.title, "Les Misérables")
         XCTAssertEqual(connector.resolveCallIDs, [sampleResult.id])
         XCTAssertEqual(store.resolvedOptionsByResultID[sampleResult.id]?.count, 2)
 
         // Explicit PDF download reuses cached options without calling resolve again
-        let importedPDF = try XCTUnwrap(
-            await store.downloadInternetArchiveBook(sampleResult, preferredFormat: .pdf)
-        )
+        let pdfBook = await store.downloadInternetArchiveBook(sampleResult, preferredFormat: .pdf)
+        let importedPDF = try XCTUnwrap(pdfBook)
         XCTAssertEqual(importedPDF.format, .pdf)
         XCTAssertEqual(connector.resolveCallIDs, [sampleResult.id])
         XCTAssertEqual(libraryStore.books.count, 2)
@@ -578,21 +640,24 @@ final class WebSourcesStoreTests: XCTestCase {
             downloader: SecureBookDownloader(fetcher: fetcher)
         )
 
-        // Reject invalid inputs
+        // Reject invalid inputs (reported via settingsErrorMessage, never polluting Sources errorMessage)
         XCTAssertFalse(
             store.addWebSource(name: "   ", baseURLString: "https://example.org", allowedHostsInput: "")
         )
-        XCTAssertNotNil(store.errorMessage)
+        XCTAssertNotNil(store.settingsErrorMessage)
+        XCTAssertNil(store.errorMessage)
 
         XCTAssertFalse(
             store.addWebSource(name: "HTTP Site", baseURLString: "http://example.org", allowedHostsInput: "")
         )
-        XCTAssertEqual(store.errorMessage, WebSourceError.nonHTTPSURL.localizedDescription)
+        XCTAssertEqual(store.settingsErrorMessage, WebSourceError.nonHTTPSURL.localizedDescription)
+        XCTAssertNil(store.errorMessage)
 
         XCTAssertFalse(
             store.addWebSource(name: "Local Site", baseURLString: "https://127.0.0.1", allowedHostsInput: "")
         )
-        XCTAssertEqual(store.errorMessage, WebSourceError.localOrPrivateHost.localizedDescription)
+        XCTAssertEqual(store.settingsErrorMessage, WebSourceError.localOrPrivateHost.localizedDescription)
+        XCTAssertNil(store.errorMessage)
 
         XCTAssertFalse(
             store.addWebSource(
@@ -601,7 +666,8 @@ final class WebSourcesStoreTests: XCTestCase {
                 allowedHostsInput: "example.org, 192.168.1.1"
             )
         )
-        XCTAssertEqual(store.errorMessage, WebSourceError.localOrPrivateHost.localizedDescription)
+        XCTAssertEqual(store.settingsErrorMessage, WebSourceError.localOrPrivateHost.localizedDescription)
+        XCTAssertNil(store.errorMessage)
         XCTAssertTrue(store.webSources.isEmpty)
 
         // Add with blank allowedHosts defaults to base URL's normalized host
@@ -612,6 +678,7 @@ final class WebSourcesStoreTests: XCTestCase {
                 allowedHostsInput: ""
             )
         )
+        XCTAssertNil(store.settingsErrorMessage)
         XCTAssertNil(store.errorMessage)
         XCTAssertEqual(store.webSources.count, 1)
         let added = try XCTUnwrap(store.webSources.first)
@@ -724,5 +791,83 @@ final class WebSourcesStoreTests: XCTestCase {
         XCTAssertTrue(mismatchedWebStore.isKeyMismatch)
         XCTAssertEqual(mismatchedWebStore.errorMessage, VaultError.keyMismatch.localizedDescription)
         XCTAssertTrue(mismatchedWebStore.webSources.isEmpty)
+    }
+
+    // MARK: - 9. Transient LibraryStore Cleanup & Error Surface Isolation
+
+    @MainActor
+    func testDuplicateFailedAndBrowserImportsClearLibraryStateAndIsolateErrors() async {
+        let keyStore = InMemoryVaultKeyStore()
+        let libraryStore = makeLibraryStore(keyStore: keyStore)
+
+        let pdfData = PDFTestFixture.makeValidPDF(
+            pageCount: 2,
+            title: "Le Petit Prince",
+            author: "Antoine de Saint-Exupéry"
+        )
+        let pdfURL = URL(string: "https://bibliotheque.example.org/books/petit-prince.pdf")!
+
+        let fetcher = SpySecureHTTPFetcher { _, _, _ in
+            (pdfData, Self.makeHTTPResponse(url: pdfURL))
+        }
+
+        let store = makeWebSourcesStore(
+            libraryStore: libraryStore,
+            keyStore: keyStore,
+            downloader: SecureBookDownloader(fetcher: fetcher)
+        )
+
+        // 1. Initial import succeeds
+        store.directURLInput = pdfURL.absoluteString
+        await store.importDirectURL()
+        XCTAssertNil(store.errorMessage)
+        XCTAssertNil(store.settingsErrorMessage)
+        XCTAssertNil(store.browserErrorMessage)
+        XCTAssertEqual(libraryStore.books.count, 1)
+
+        // 2. Duplicate direct import surfaces error on Sources ONLY, clearing LibraryStore transient state
+        store.directURLInput = pdfURL.absoluteString
+        await store.importDirectURL()
+        XCTAssertNotNil(store.errorMessage)
+        XCTAssertTrue(store.errorMessage?.contains("déjà présent") == true)
+        XCTAssertNil(store.settingsErrorMessage)
+        XCTAssertNil(store.browserErrorMessage)
+        XCTAssertNil(libraryStore.pendingDuplicate)
+        XCTAssertNil(libraryStore.errorMessage)
+
+        // 3. Browser-isolated duplicate import writes ONLY to browserErrorMessage and clears LibraryStore state
+        store.errorMessage = nil
+        let browserDuplicateResult = await store.downloadAndImport(
+            from: pdfURL,
+            allowedHosts: ["bibliotheque.example.org"],
+            isolateBrowserFeedback: true
+        )
+        XCTAssertNil(browserDuplicateResult)
+        XCTAssertNotNil(store.browserErrorMessage)
+        XCTAssertTrue(store.browserErrorMessage?.contains("déjà présent") == true)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertNil(store.settingsErrorMessage)
+        XCTAssertNil(libraryStore.pendingDuplicate)
+        XCTAssertNil(libraryStore.errorMessage)
+
+        // 4. Failed LibraryStore import (key mismatch vault) clears LibraryStore errorMessage & leaves settingsErrorMessage nil
+        let wrongKeyStore = InMemoryVaultKeyStore(initialKey: KeychainMasterKeyStore.generateMasterKey())
+        let mismatchedLibrary = makeLibraryStore(keyStore: wrongKeyStore)
+        XCTAssertTrue(mismatchedLibrary.isKeyMismatch)
+
+        let failingStore = makeWebSourcesStore(
+            libraryStore: mismatchedLibrary,
+            keyStore: keyStore,
+            downloader: SecureBookDownloader(fetcher: fetcher),
+            loadImmediately: false
+        )
+        failingStore.directURLInput = pdfURL.absoluteString
+        await failingStore.importDirectURL()
+
+        XCTAssertEqual(failingStore.errorMessage, VaultError.keyMismatch.localizedDescription)
+        XCTAssertNil(failingStore.settingsErrorMessage)
+        XCTAssertNil(failingStore.browserErrorMessage)
+        XCTAssertNil(mismatchedLibrary.pendingDuplicate)
+        XCTAssertNil(mismatchedLibrary.errorMessage)
     }
 }
