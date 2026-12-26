@@ -60,33 +60,11 @@ struct LibraryView: View {
         )
     }
 
-    private var pdfBookToOpenBinding: Binding<Book?> {
+    private var bookToOpenBinding: Binding<Book?> {
         Binding(
-            get: {
-                guard let book = store.selectedBookToOpen, book.format == .pdf else {
-                    return nil
-                }
-                return book
-            },
+            get: { store.selectedBookToOpen },
             set: { newValue in
-                if newValue == nil, store.selectedBookToOpen?.format == .pdf {
-                    store.selectedBookToOpen = nil
-                    activeZoomSourceID = nil
-                }
-            }
-        )
-    }
-
-    private var epubBookToOpenBinding: Binding<Book?> {
-        Binding(
-            get: {
-                guard let book = store.selectedBookToOpen, book.format == .epub else {
-                    return nil
-                }
-                return book
-            },
-            set: { newValue in
-                if newValue == nil, store.selectedBookToOpen?.format == .epub {
+                if newValue == nil {
                     store.selectedBookToOpen = nil
                     activeZoomSourceID = nil
                 }
@@ -169,17 +147,8 @@ struct LibraryView: View {
         .sheet(item: $bookToEdit) { book in
             BookEditSheet(book: liveBook(for: book), store: store)
         }
-        .fullScreenCover(item: pdfBookToOpenBinding) { pdfBook in
-            PDFReaderView(book: pdfBook, store: store)
-                .navigationTransition(
-                    .zoom(
-                        sourceID: activeZoomSourceID ?? defaultTransitionID(for: pdfBook),
-                        in: readerZoomNamespace
-                    )
-                )
-        }
-        .sheet(item: epubBookToOpenBinding) { epubBook in
-            BookDetailPlaceholderSheet(book: epubBook, store: store)
+        .fullScreenCover(item: bookToOpenBinding) { book in
+            readerDestination(for: book)
         }
         .alert(
             "Livre déjà présent",
@@ -772,6 +741,19 @@ struct LibraryView: View {
 
     // MARK: - Helpers
 
+    @ViewBuilder
+    private func readerDestination(for book: Book) -> some View {
+        let sourceID = activeZoomSourceID ?? defaultTransitionID(for: book)
+        switch book.format {
+        case .pdf:
+            PDFReaderView(book: book, store: store)
+                .navigationTransition(.zoom(sourceID: sourceID, in: readerZoomNamespace))
+        case .epub:
+            EPUBReaderView(book: book, store: store)
+                .navigationTransition(.zoom(sourceID: sourceID, in: readerZoomNamespace))
+        }
+    }
+
     private func toggleDisplayMode() {
         store.displayMode = store.displayMode == .grid ? .list : .grid
     }
@@ -834,163 +816,5 @@ struct LibraryView: View {
 
     private func continueReadingAccessibilityLabel(for book: Book) -> String {
         "Reprendre la lecture, \(bookAccessibilityLabel(for: book))"
-    }
-}
-
-private struct BookDetailPlaceholderSheet: View {
-    let book: Book
-    let store: LibraryStore
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var isEditing: Bool = false
-
-    init(book: Book, store: LibraryStore) {
-        self.book = book
-        self.store = store
-    }
-
-    private var currentBook: Book {
-        store.books.first(where: { $0.id == book.id }) ?? book
-    }
-
-    private var shelfNames: [String] {
-        let ids = Set(currentBook.shelfIDs)
-        return store.shelves
-            .filter { ids.contains($0.id) }
-            .map(\.name)
-    }
-
-    private var progressValue: Double {
-        let fraction = currentBook.progressFraction
-        guard fraction.isFinite else {
-            return 0.0
-        }
-        return min(max(fraction, 0.0), 1.0)
-    }
-
-    private var progressText: String {
-        "\(Int((progressValue * 100).rounded())) %"
-    }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                EditorialPalette.papier
-                    .ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 20) {
-                        BookCoverView(
-                            book: currentBook,
-                            thumbnailData: store.thumbnailData(for: currentBook.id)
-                        )
-                        .frame(width: 156)
-
-                        VStack(spacing: 6) {
-                            Text(currentBook.title)
-                                .font(.system(.title3, design: .serif).weight(.medium))
-                                .foregroundStyle(EditorialPalette.encre)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            if let author = currentBook.author, !author.isEmpty {
-                                Text(author)
-                                    .font(.subheadline)
-                                    .foregroundStyle(EditorialPalette.pierre)
-                                    .multilineTextAlignment(.center)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            metadataRow(label: "Format", value: currentBook.format.displayName)
-                            Divider().overlay(EditorialPalette.bordure)
-                            metadataRow(label: "Statut", value: currentBook.status.displayName)
-                            Divider().overlay(EditorialPalette.bordure)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                metadataRow(label: "Progression", value: progressText)
-                                ProgressView(value: progressValue)
-                                    .tint(EditorialPalette.encre)
-                                    .accessibilityHidden(true)
-                            }
-
-                            Divider().overlay(EditorialPalette.bordure)
-                            metadataRow(
-                                label: "Étagères",
-                                value: shelfNames.isEmpty
-                                    ? "Aucune étagère"
-                                    : shelfNames.joined(separator: ", ")
-                            )
-                        }
-                        .padding(18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(EditorialPalette.surfaceElevee)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(EditorialPalette.bordure, lineWidth: 1)
-                        )
-
-                        Text("Le lecteur EPUB complet s'ouvrira directement ici dès la prochaine étape.")
-                            .font(.subheadline)
-                            .foregroundStyle(EditorialPalette.pierre)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 8)
-
-                        Button {
-                            isEditing = true
-                        } label: {
-                            Text("Modifier")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(EditorialPalette.papier)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(EditorialPalette.encre)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Renommer le livre, changer son statut ou ses étagères")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 24)
-                    .frame(maxWidth: 540)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .navigationTitle("Fiche du livre")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fermer") {
-                        dismiss()
-                    }
-                }
-            }
-            .sheet(isPresented: $isEditing) {
-                BookEditSheet(book: currentBook, store: store)
-            }
-        }
-        .tint(EditorialPalette.encre)
-        .preferredColorScheme(.light)
-    }
-
-    private func metadataRow(label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(EditorialPalette.pierre)
-            Spacer()
-            Text(value)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(EditorialPalette.encre)
-                .multilineTextAlignment(.trailing)
-        }
-        .accessibilityElement(children: .combine)
     }
 }

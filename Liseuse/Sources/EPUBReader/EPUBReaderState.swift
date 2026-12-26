@@ -1,0 +1,442 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class EPUBReaderState {
+    let bookID: UUID
+    let bookTitle: String
+    let bookAuthor: String?
+
+    private(set) var session: DecryptedEPUBSession?
+    private(set) var chapterCount: Int
+    private(set) var currentChapterIndex: Int
+    private(set) var chapterProgressFraction: Double
+    private(set) var currentPageInChapter: Int = 0
+    private(set) var totalPagesInChapter: Int = 1
+    private(set) var pendingChapterLoadStartsAtEnd: Bool = false
+
+    var theme: ReadingTheme
+    var fontFamily: ReaderFontFamily
+    var fontSizePoints: Double
+    var lineSpacing: ReaderLineSpacing
+    var prefersTwoColumnsInLandscape: Bool
+
+    var isHUDVisible: Bool = false
+    var brightness: Double = 0.5
+    var isAdjustingBrightness: Bool = false
+    var errorMessage: String? = nil
+
+    private let openSessionClosure: @MainActor (UUID) throws -> DecryptedEPUBSession
+    private let persistBookStateClosure: @MainActor (
+        _ bookID: UUID,
+        _ chapterIndex: Int,
+        _ chapterProgressFraction: Double,
+        _ theme: ReadingTheme,
+        _ openedAt: Date
+    ) -> Void
+    private let persistPreferencesClosure: @MainActor (
+        _ theme: ReadingTheme,
+        _ fontFamily: ReaderFontFamily,
+        _ fontSizePoints: Double,
+        _ lineSpacing: ReaderLineSpacing,
+        _ twoColumnsInLandscape: Bool
+    ) -> Void
+    private let nowProvider: @MainActor () -> Date
+
+    @ObservationIgnored private var hasOpenedSession: Bool = false
+    @ObservationIgnored private var isClosedByUser: Bool = false
+
+    var package: EPUBPackage? {
+        session?.package
+    }
+
+    var currentChapter: EPUBSpineChapter? {
+        guard let chapters = package?.chapters,
+              chapters.indices.contains(currentChapterIndex) else {
+            return nil
+        }
+        return chapters[currentChapterIndex]
+    }
+
+    var metrics: EPUBReadingMetrics {
+        EPUBReadingMetrics(
+            chapterIndex: currentChapterIndex,
+            chapterCount: chapterCount,
+            chapterTitle: currentChapter?.title,
+            chapterProgressFraction: chapterProgressFraction,
+            currentPageInChapter: currentPageInChapter,
+            totalPagesInChapter: totalPagesInChapter
+        )
+    }
+
+    var canGoToPreviousChapter: Bool {
+        currentChapterIndex > 0
+    }
+
+    var canGoToNextChapter: Bool {
+        chapterCount > 0 && currentChapterIndex < chapterCount - 1
+    }
+
+    convenience init(
+        book: Book,
+        store: LibraryStore,
+        nowProvider: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        let initialTheme = book.preferredTheme ?? store.readerPreferences.theme
+        self.init(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            chapterCount: book.pageCount,
+            initialChapterIndex: book.currentChapterIndex,
+            initialChapterProgressFraction: book.chapterProgressFraction,
+            theme: initialTheme,
+            fontFamily: store.readerPreferences.fontFamily,
+            fontSizePoints: EPUBTypographyLimits.clampFontSize(store.readerPreferences.fontSizePoints),
+            lineSpacing: store.readerPreferences.lineSpacing,
+            prefersTwoColumnsInLandscape: store.readerPreferences.twoPageSpreadOnPadLandscape,
+            openSession: { [weak store] bookID in
+                guard let store else {
+                    throw VaultError.ioFailure
+                }
+                return try store.openEPUBSession(for: bookID)
+            },
+            persistBookState: { [weak store] bookID, chapterIndex, chapterProgressFraction, theme, openedAt in
+                store?.saveEPUBReadingState(
+                    bookID: bookID,
+                    currentChapterIndex: chapterIndex,
+                    chapterProgressFraction: chapterProgressFraction,
+                    preferredTheme: theme,
+                    openedAt: openedAt
+                )
+            },
+            persistPreferences: { [weak store] theme, fontFamily, fontSizePoints, lineSpacing, twoColumnsInLandscape in
+                store?.updateReaderPreferences { preferences in
+                    preferences.theme = theme
+                    preferences.fontFamily = fontFamily
+                    preferences.fontSizePoints = EPUBTypographyLimits.clampFontSize(fontSizePoints)
+                    preferences.lineSpacing = lineSpacing
+                    preferences.twoPageSpreadOnPadLandscape = twoColumnsInLandscape
+                }
+            },
+            nowProvider: nowProvider
+        )
+    }
+
+    init(
+        bookID: UUID,
+        bookTitle: String,
+        bookAuthor: String? = nil,
+        chapterCount: Int,
+        initialChapterIndex: Int = 0,
+        initialChapterProgressFraction: Double = 0.0,
+        theme: ReadingTheme = .papier,
+        fontFamily: ReaderFontFamily = .serif,
+        fontSizePoints: Double = ReaderPreferences.default.fontSizePoints,
+        lineSpacing: ReaderLineSpacing = .normal,
+        prefersTwoColumnsInLandscape: Bool = true,
+        brightness: Double = 0.5,
+        openSession: @escaping @MainActor (UUID) throws -> DecryptedEPUBSession,
+        persistBookState: @escaping @MainActor (
+            _ bookID: UUID,
+            _ chapterIndex: Int,
+            _ chapterProgressFraction: Double,
+            _ theme: ReadingTheme,
+            _ openedAt: Date
+        ) -> Void,
+        persistPreferences: @escaping @MainActor (
+            _ theme: ReadingTheme,
+            _ fontFamily: ReaderFontFamily,
+            _ fontSizePoints: Double,
+            _ lineSpacing: ReaderLineSpacing,
+            _ twoColumnsInLandscape: Bool
+        ) -> Void,
+        nowProvider: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        let safeChapterCount = max(0, chapterCount)
+        self.bookID = bookID
+        self.bookTitle = bookTitle
+        self.bookAuthor = bookAuthor
+        self.chapterCount = safeChapterCount
+        self.currentChapterIndex = Self.clampedChapterIndex(initialChapterIndex, chapterCount: safeChapterCount)
+        self.chapterProgressFraction = Self.clampedFraction(initialChapterProgressFraction)
+        self.theme = theme
+        self.fontFamily = fontFamily
+        self.fontSizePoints = EPUBTypographyLimits.clampFontSize(fontSizePoints)
+        self.lineSpacing = lineSpacing
+        self.prefersTwoColumnsInLandscape = prefersTwoColumnsInLandscape
+        self.brightness = brightness.isFinite ? min(max(brightness, 0.0), 1.0) : 0.5
+        self.openSessionClosure = openSession
+        self.persistBookStateClosure = persistBookState
+        self.persistPreferencesClosure = persistPreferences
+        self.nowProvider = nowProvider
+    }
+
+    func typographySettings(twoColumns: Bool) -> EPUBTypographySettings {
+        EPUBTypographySettings(
+            theme: theme,
+            fontFamily: fontFamily,
+            fontSizePoints: fontSizePoints,
+            lineSpacing: lineSpacing,
+            twoColumns: twoColumns
+        )
+    }
+
+    // MARK: - Session Lifecycle
+
+    func open() {
+        isClosedByUser = false
+        if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
+            return
+        }
+
+        do {
+            let openedSession = try openSessionClosure(bookID)
+            guard !openedSession.isClosed, let epubPackage = openedSession.package else {
+                openedSession.close()
+                throw VaultError.corruptedEPUB
+            }
+            guard !epubPackage.chapters.isEmpty else {
+                openedSession.close()
+                throw VaultError.emptyEPUBSpine
+            }
+
+            session = openedSession
+            chapterCount = epubPackage.chapters.count
+            currentChapterIndex = Self.clampedChapterIndex(currentChapterIndex, chapterCount: chapterCount)
+            chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
+            hasOpenedSession = true
+            errorMessage = nil
+            persistCurrentBookState()
+        } catch {
+            session = nil
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to open decrypted EPUB session", code: "epub_open")
+        }
+    }
+
+    func closeSession() {
+        isClosedByUser = true
+        if hasOpenedSession || session != nil {
+            persistCurrentBookState()
+        }
+        session?.close()
+        session = nil
+        hasOpenedSession = false
+    }
+
+    func handleScenePhaseBackground() {
+        if hasOpenedSession || session != nil {
+            persistCurrentBookState()
+        }
+        session?.close()
+        session = nil
+    }
+
+    func handleScenePhaseActive() {
+        guard !isClosedByUser, session == nil || session?.isClosed == true else {
+            return
+        }
+
+        do {
+            let reopenedSession = try openSessionClosure(bookID)
+            guard !reopenedSession.isClosed, let epubPackage = reopenedSession.package else {
+                reopenedSession.close()
+                throw VaultError.corruptedEPUB
+            }
+            guard !epubPackage.chapters.isEmpty else {
+                reopenedSession.close()
+                throw VaultError.emptyEPUBSpine
+            }
+
+            session = reopenedSession
+            chapterCount = epubPackage.chapters.count
+            currentChapterIndex = Self.clampedChapterIndex(currentChapterIndex, chapterCount: chapterCount)
+            chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
+            hasOpenedSession = true
+            errorMessage = nil
+        } catch {
+            session = nil
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to reopen decrypted EPUB session on foreground", code: "epub_reopen")
+        }
+    }
+
+    // MARK: - Navigation & Pagination
+
+    func goToChapter(
+        _ index: Int,
+        progressFraction: Double = 0.0,
+        startAtEnd: Bool = false,
+        persist: Bool = true
+    ) {
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedIndex = Self.clampedChapterIndex(index, chapterCount: chapterCount)
+        let clampedProgress = startAtEnd ? 1.0 : Self.clampedFraction(progressFraction)
+
+        currentChapterIndex = clampedIndex
+        chapterProgressFraction = clampedProgress
+        currentPageInChapter = 0
+        totalPagesInChapter = 1
+        pendingChapterLoadStartsAtEnd = startAtEnd
+
+        if persist {
+            persistCurrentBookState()
+        }
+    }
+
+    func updateChapterPagination(
+        pageIndex: Int,
+        pageCount: Int,
+        progressFraction: Double,
+        persist: Bool = true
+    ) {
+        let safePageCount = max(1, pageCount)
+        let clampedPageIndex = min(max(pageIndex, 0), safePageCount - 1)
+        let clampedProgress = Self.clampedFraction(progressFraction)
+
+        let didChange = currentPageInChapter != clampedPageIndex
+            || totalPagesInChapter != safePageCount
+            || abs(chapterProgressFraction - clampedProgress) > 0.0001
+            || pendingChapterLoadStartsAtEnd
+
+        currentPageInChapter = clampedPageIndex
+        totalPagesInChapter = safePageCount
+        chapterProgressFraction = clampedProgress
+        pendingChapterLoadStartsAtEnd = false
+
+        if persist && didChange {
+            persistCurrentBookState()
+        }
+    }
+
+    func seekToGlobalProgress(_ fraction: Double) {
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedGlobal = Self.clampedFraction(fraction)
+        if clampedGlobal >= 1.0 {
+            goToChapter(chapterCount - 1, progressFraction: 1.0, startAtEnd: true, persist: true)
+            return
+        }
+
+        let scaled = clampedGlobal * Double(chapterCount)
+        let targetChapter = Self.clampedChapterIndex(Int(floor(scaled)), chapterCount: chapterCount)
+        let targetProgress = Self.clampedFraction(scaled - Double(targetChapter))
+        goToChapter(targetChapter, progressFraction: targetProgress, startAtEnd: false, persist: true)
+    }
+
+    func goToNextChapter() {
+        guard canGoToNextChapter else {
+            return
+        }
+        goToChapter(currentChapterIndex + 1, progressFraction: 0.0, startAtEnd: false, persist: true)
+    }
+
+    func goToPreviousChapter(startAtEnd: Bool = true) {
+        guard canGoToPreviousChapter else {
+            return
+        }
+        goToChapter(
+            currentChapterIndex - 1,
+            progressFraction: startAtEnd ? 1.0 : 0.0,
+            startAtEnd: startAtEnd,
+            persist: true
+        )
+    }
+
+    // MARK: - HUD & Typography Preferences
+
+    func toggleHUD() {
+        isHUDVisible.toggle()
+    }
+
+    func setTheme(_ newTheme: ReadingTheme) {
+        theme = newTheme
+        persistCurrentBookState()
+        persistCurrentPreferences()
+    }
+
+    func setFontFamily(_ newFontFamily: ReaderFontFamily) {
+        fontFamily = newFontFamily
+        persistCurrentPreferences()
+    }
+
+    func setFontSizePoints(_ newSize: Double) {
+        fontSizePoints = EPUBTypographyLimits.clampFontSize(newSize)
+        persistCurrentPreferences()
+    }
+
+    func increaseFontSize() {
+        setFontSizePoints(fontSizePoints + EPUBTypographyLimits.fontSizeStepPoints)
+    }
+
+    func decreaseFontSize() {
+        setFontSizePoints(fontSizePoints - EPUBTypographyLimits.fontSizeStepPoints)
+    }
+
+    func setLineSpacing(_ newLineSpacing: ReaderLineSpacing) {
+        lineSpacing = newLineSpacing
+        persistCurrentPreferences()
+    }
+
+    func setPrefersTwoColumnsInLandscape(_ enabled: Bool) {
+        prefersTwoColumnsInLandscape = enabled
+        persistCurrentPreferences()
+    }
+
+    func persistReadingState() {
+        persistCurrentBookState()
+    }
+
+    // MARK: - Private Helpers
+
+    private func persistCurrentBookState() {
+        persistBookStateClosure(
+            bookID,
+            currentChapterIndex,
+            chapterProgressFraction,
+            theme,
+            nowProvider()
+        )
+    }
+
+    private func persistCurrentPreferences() {
+        persistPreferencesClosure(
+            theme,
+            fontFamily,
+            fontSizePoints,
+            lineSpacing,
+            prefersTwoColumnsInLandscape
+        )
+    }
+
+    private static func clampedChapterIndex(_ index: Int, chapterCount: Int) -> Int {
+        guard chapterCount > 0 else {
+            return 0
+        }
+        return min(max(index, 0), chapterCount - 1)
+    }
+
+    private static func clampedFraction(_ fraction: Double) -> Double {
+        guard fraction.isFinite else {
+            return 0.0
+        }
+        return min(max(fraction, 0.0), 1.0)
+    }
+
+    private static func localizedMessage(for error: Error) -> String {
+        if let vaultError = error as? VaultError {
+            return vaultError.localizedDescription
+        }
+        if let localizedError = error as? LocalizedError,
+           let description = localizedError.errorDescription,
+           !description.isEmpty {
+            return description
+        }
+        return VaultError.ioFailure.localizedDescription
+    }
+}

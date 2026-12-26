@@ -1,0 +1,1066 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// 100%-offline sandboxed `WKWebView` surface for paginated EPUB reading with
+/// CSS multi-column horizontal pagination, live reflow preserving reading position,
+/// and Kindle-style 25/50/25 taps and horizontal swipes.
+struct EPUBPageWebView: UIViewRepresentable {
+    let state: EPUBReaderState
+    let session: DecryptedEPUBSession?
+    let chapterIndex: Int
+    let chapterProgressFraction: Double
+    let currentPageInChapter: Int
+    let totalPagesInChapter: Int
+    let pendingChapterLoadStartsAtEnd: Bool
+    let typography: EPUBTypographySettings
+    let previousPageTrigger: Int
+
+    @MainActor
+    init(state: EPUBReaderState, twoColumns: Bool) {
+        self.init(state: state, twoColumns: twoColumns, previousPageTrigger: 0)
+    }
+
+    @MainActor
+    init(state: EPUBReaderState, twoColumns: Bool, previousPageTrigger: Int) {
+        self.state = state
+        self.session = state.session
+        self.chapterIndex = state.currentChapterIndex
+        self.chapterProgressFraction = state.chapterProgressFraction
+        self.currentPageInChapter = state.currentPageInChapter
+        self.totalPagesInChapter = state.totalPagesInChapter
+        self.pendingChapterLoadStartsAtEnd = state.pendingChapterLoadStartsAtEnd
+        self.typography = state.typographySettings(twoColumns: twoColumns)
+        self.previousPageTrigger = previousPageTrigger
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state, typography: typography)
+    }
+
+    func makeUIView(context: Context) -> EPUBPageContainerView {
+        let coordinator = context.coordinator
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.allowsInlineMediaPlayback = false
+        configuration.dataDetectorTypes = []
+        configuration.setURLSchemeHandler(
+            coordinator.schemeHandler,
+            forURLScheme: EPUBResourceRequestPolicy.scheme
+        )
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.isOpaque = false
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+
+        let scrollView = webView.scrollView
+        scrollView.isScrollEnabled = false
+        scrollView.bounces = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+
+        let container = EPUBPageContainerView(webView: webView)
+        coordinator.attach(to: container)
+        coordinator.apply(
+            session: session,
+            chapterIndex: chapterIndex,
+            chapterProgressFraction: chapterProgressFraction,
+            pendingChapterLoadStartsAtEnd: pendingChapterLoadStartsAtEnd,
+            typography: typography,
+            previousPageTrigger: previousPageTrigger
+        )
+
+        return container
+    }
+
+    func updateUIView(_ uiView: EPUBPageContainerView, context: Context) {
+        context.coordinator.state = state
+        context.coordinator.apply(
+            session: session,
+            chapterIndex: chapterIndex,
+            chapterProgressFraction: chapterProgressFraction,
+            pendingChapterLoadStartsAtEnd: pendingChapterLoadStartsAtEnd,
+            typography: typography,
+            previousPageTrigger: previousPageTrigger
+        )
+    }
+
+    static func dismantleUIView(_ uiView: EPUBPageContainerView, coordinator: Coordinator) {
+        coordinator.tearDown()
+    }
+}
+
+// MARK: - Container View
+
+final class EPUBPageContainerView: UIView {
+    let webView: WKWebView
+    var onLayoutSizeChange: ((CGSize) -> Void)?
+
+    private var lastReportedSize: CGSize = .zero
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+        configureHierarchy()
+    }
+
+    required init?(coder: NSCoder) {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        self.webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init(coder: coder)
+        configureHierarchy()
+    }
+
+    private func configureHierarchy() {
+        backgroundColor = .clear
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            webView.topAnchor.constraint(equalTo: topAnchor),
+            webView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    var stableContentInsets: UIEdgeInsets {
+        let windowInsets = window?.safeAreaInsets ?? safeAreaInsets
+        let topPad = max(windowInsets.top, 28)
+        let bottomPad = max(windowInsets.bottom, 24)
+        let horizontalSafe = max(windowInsets.left, windowInsets.right)
+        return UIEdgeInsets(
+            top: topPad,
+            left: horizontalSafe,
+            bottom: bottomPad,
+            right: horizontalSafe
+        )
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let currentSize = bounds.size
+        guard currentSize.width > 1, currentSize.height > 1 else {
+            return
+        }
+        if abs(currentSize.width - lastReportedSize.width) > 0.5
+            || abs(currentSize.height - lastReportedSize.height) > 0.5 {
+            lastReportedSize = currentSize
+            onLayoutSizeChange?(currentSize)
+        }
+    }
+}
+
+// MARK: - Coordinator
+
+extension EPUBPageWebView {
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+        private static let offlineRuleListIdentifier = "com.galactl.liseuse.epub.offline-blocklist"
+        private static let offlineRuleListJSON = """
+        [
+          {"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^wss?://.*"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^ftp://.*"},"action":{"type":"block"}}
+        ]
+        """
+        private static var cachedOfflineRuleList: WKContentRuleList?
+
+        var state: EPUBReaderState
+        let schemeHandler: EPUBURLSchemeHandler
+
+        private weak var containerView: EPUBPageContainerView?
+        private weak var webView: WKWebView?
+
+        private var singleTapRecognizer: UITapGestureRecognizer?
+        private var swipeLeftRecognizer: UISwipeGestureRecognizer?
+        private var swipeRightRecognizer: UISwipeGestureRecognizer?
+
+        private weak var loadedSession: DecryptedEPUBSession?
+        private var loadedChapterIndex: Int?
+        private var currentlyLoadingChapterPath: String?
+        private var currentTypography: EPUBTypographySettings
+
+        private var isContentRuleListReady: Bool = false
+        private var pendingChapterReloadAfterRuleList: Bool = false
+        private var isChapterLoaded: Bool = false
+        private var needsInitialPaginationAfterLayout: Bool = false
+
+        private var currentPageIndex: Int = 0
+        private var totalPages: Int = 1
+        private var currentPageStride: Double = 320.0
+        private var reflowAnchorFraction: Double = 0.0
+        private var lastReportedFraction: Double? = nil
+
+        private var pendingTargetFraction: Double = 0.0
+        private var pendingStartAtEnd: Bool = false
+        private var pendingFragment: String? = nil
+
+        private var lastPreviousPageTrigger: Int = 0
+        private var loadGeneration: UInt64 = 0
+
+        init(state: EPUBReaderState, typography: EPUBTypographySettings) {
+            self.state = state
+            self.currentTypography = typography
+            self.schemeHandler = EPUBURLSchemeHandler(session: state.session, typography: typography)
+            super.init()
+        }
+
+        func attach(to container: EPUBPageContainerView) {
+            self.containerView = container
+            self.webView = container.webView
+
+            container.webView.navigationDelegate = self
+            container.webView.uiDelegate = self
+
+            container.onLayoutSizeChange = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleLayoutSizeChange()
+                }
+            }
+
+            installGestureRecognizers(on: container.webView)
+            installOfflineContentRuleList(on: container.webView)
+        }
+
+        func tearDown() {
+            loadGeneration &+= 1
+            containerView?.onLayoutSizeChange = nil
+
+            if let webView {
+                webView.stopLoading()
+                webView.navigationDelegate = nil
+                webView.uiDelegate = nil
+
+                if let singleTapRecognizer {
+                    webView.removeGestureRecognizer(singleTapRecognizer)
+                }
+                if let swipeLeftRecognizer {
+                    webView.removeGestureRecognizer(swipeLeftRecognizer)
+                }
+                if let swipeRightRecognizer {
+                    webView.removeGestureRecognizer(swipeRightRecognizer)
+                }
+            }
+
+            singleTapRecognizer = nil
+            swipeLeftRecognizer = nil
+            swipeRightRecognizer = nil
+            schemeHandler.detachSession()
+
+            loadedSession = nil
+            loadedChapterIndex = nil
+            currentlyLoadingChapterPath = nil
+            isChapterLoaded = false
+            webView = nil
+            containerView = nil
+        }
+
+        func apply(
+            session: DecryptedEPUBSession?,
+            chapterIndex: Int,
+            chapterProgressFraction: Double,
+            pendingChapterLoadStartsAtEnd: Bool,
+            typography: EPUBTypographySettings,
+            previousPageTrigger: Int
+        ) {
+            guard let webView, let containerView else {
+                return
+            }
+
+            applyThemeBackground(typography.theme, to: webView, container: containerView)
+
+            let typographyChanged = currentTypography != typography
+            currentTypography = typography
+            schemeHandler.update(session: session, typography: typography)
+
+            guard let session, !session.isClosed, let package = session.package else {
+                loadGeneration &+= 1
+                webView.stopLoading()
+                loadedSession = nil
+                loadedChapterIndex = nil
+                currentlyLoadingChapterPath = nil
+                isChapterLoaded = false
+                return
+            }
+
+            let sessionChanged = loadedSession !== session
+            let chapterChanged = loadedChapterIndex != chapterIndex
+
+            if sessionChanged || chapterChanged {
+                loadedSession = session
+                loadedChapterIndex = chapterIndex
+                pendingTargetFraction = chapterProgressFraction
+                pendingStartAtEnd = pendingChapterLoadStartsAtEnd
+                reflowAnchorFraction = pendingChapterLoadStartsAtEnd ? 1.0 : chapterProgressFraction
+                lastReportedFraction = nil
+                lastPreviousPageTrigger = previousPageTrigger
+
+                loadChapter(at: chapterIndex, in: package, session: session, webView: webView)
+                return
+            }
+
+            if typographyChanged && isChapterLoaded {
+                reapplyTypographyAndLayout(animated: false)
+            } else if isChapterLoaded && !needsInitialPaginationAfterLayout {
+                // Handle external seeks (e.g. progress slider) within the same chapter
+                let statePaginationWasReset = state.totalPagesInChapter != totalPages
+                    || state.currentPageInChapter != currentPageIndex
+                if pendingChapterLoadStartsAtEnd {
+                    jumpToPage(max(0, totalPages - 1), animated: false, persist: true)
+                } else if statePaginationWasReset
+                    || (lastReportedFraction.map { abs(chapterProgressFraction - $0) > 0.005 } ?? false) {
+                    reflowAnchorFraction = chapterProgressFraction
+                    let targetPage = totalPages <= 1
+                        ? 0
+                        : min(max(Int((chapterProgressFraction * Double(totalPages - 1)).rounded()), 0), totalPages - 1)
+                    jumpToPage(targetPage, animated: false, persist: true)
+                }
+            }
+
+            if previousPageTrigger != lastPreviousPageTrigger {
+                lastPreviousPageTrigger = previousPageTrigger
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        return
+                    }
+                    if self.state.isHUDVisible {
+                        self.state.isHUDVisible = false
+                    }
+                    self.turnToPreviousPage()
+                }
+            }
+        }
+
+        // MARK: - Offline Content Rule List
+
+        private func installOfflineContentRuleList(on webView: WKWebView) {
+            if let cached = Self.cachedOfflineRuleList {
+                webView.configuration.userContentController.add(cached)
+                isContentRuleListReady = true
+                return
+            }
+
+            let ruleListStore: WKContentRuleListStore? = WKContentRuleListStore.default()
+            guard let ruleListStore else {
+                isContentRuleListReady = true
+                VaultLogger.warning("WKContentRuleListStore unavailable; relying on CSP and navigation policy")
+                return
+            }
+
+            ruleListStore.compileContentRuleList(
+                forIdentifier: Self.offlineRuleListIdentifier,
+                encodedContentRuleList: Self.offlineRuleListJSON
+            ) { [weak self] ruleList, error in
+                Task { @MainActor [weak self] in
+                    guard let self, let webView = self.webView else {
+                        return
+                    }
+                    if let ruleList {
+                        Self.cachedOfflineRuleList = ruleList
+                        webView.configuration.userContentController.add(ruleList)
+                    } else if error != nil {
+                        VaultLogger.warning("Failed to compile offline EPUB content rule list")
+                    }
+
+                    self.isContentRuleListReady = true
+                    if self.pendingChapterReloadAfterRuleList {
+                        self.pendingChapterReloadAfterRuleList = false
+                        if let session = self.loadedSession,
+                           !session.isClosed,
+                           let package = session.package,
+                           let chapterIndex = self.loadedChapterIndex {
+                            self.loadChapter(
+                                at: chapterIndex,
+                                in: package,
+                                session: session,
+                                webView: webView
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // MARK: - Chapter Loading
+
+        private func loadChapter(
+            at chapterIndex: Int,
+            in package: EPUBPackage,
+            session: DecryptedEPUBSession,
+            webView: WKWebView
+        ) {
+            guard isContentRuleListReady else {
+                pendingChapterReloadAfterRuleList = true
+                return
+            }
+
+            guard package.chapters.indices.contains(chapterIndex) else {
+                return
+            }
+
+            let chapter = package.chapters[chapterIndex]
+            guard let chapterURL = EPUBResourceRequestPolicy.makeResourceURL(
+                sessionToken: session.sessionToken,
+                archivePath: chapter.archivePath
+            ) else {
+                VaultLogger.error("Failed to construct local EPUB chapter URL", code: "epub_chapter_url")
+                return
+            }
+
+            loadGeneration &+= 1
+            isChapterLoaded = false
+            needsInitialPaginationAfterLayout = false
+            currentlyLoadingChapterPath = chapter.archivePath
+            webView.alpha = 0.0
+            webView.load(URLRequest(url: chapterURL))
+        }
+
+        // MARK: - WKNavigationDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let session = state.session,
+                  !session.isClosed,
+                  let package = session.package else {
+                decisionHandler(.cancel)
+                return
+            }
+
+            let knownChapterPaths = Set(package.chapters.map(\.archivePath))
+            let decision = EPUBResourceRequestPolicy.evaluateRequestURL(
+                navigationAction.request.url,
+                expectedSessionToken: session.sessionToken,
+                knownChapterPaths: knownChapterPaths
+            )
+
+            switch decision {
+            case .blockExternal:
+                decisionHandler(.cancel)
+
+            case .navigateToChapter(let path, let fragment):
+                if navigationAction.navigationType == .linkActivated {
+                    if let targetIndex = package.chapterIndex(forArchivePath: path) {
+                        if targetIndex == state.currentChapterIndex {
+                            if let fragment {
+                                scrollToFragmentInCurrentChapter(fragment)
+                            }
+                        } else {
+                            pendingFragment = fragment
+                            state.goToChapter(
+                                targetIndex,
+                                progressFraction: 0.0,
+                                startAtEnd: false,
+                                persist: true
+                            )
+                        }
+                    }
+                    decisionHandler(.cancel)
+                } else if path == currentlyLoadingChapterPath,
+                          navigationAction.targetFrame?.isMainFrame != false {
+                    decisionHandler(.allow)
+                } else {
+                    decisionHandler(.cancel)
+                }
+
+            case .allowLocalResource:
+                if navigationAction.targetFrame?.isMainFrame == false {
+                    decisionHandler(.allow)
+                } else {
+                    decisionHandler(.cancel)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isChapterLoaded = true
+            performInitialChapterPaginationIfReady()
+        }
+
+        private func performInitialChapterPaginationIfReady() {
+            guard let containerView,
+                  containerView.bounds.width > 1,
+                  containerView.bounds.height > 1 else {
+                needsInitialPaginationAfterLayout = true
+                return
+            }
+
+            needsInitialPaginationAfterLayout = false
+            let capturedGeneration = loadGeneration
+            let fragment = pendingFragment
+            pendingFragment = nil
+            let startAtEnd = pendingStartAtEnd
+            let targetFraction = pendingTargetFraction
+
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                await self.applyPaginationLayout(
+                    updatedReaderCSS: nil,
+                    targetFraction: targetFraction,
+                    startAtEnd: startAtEnd,
+                    fragment: fragment,
+                    persistResult: true,
+                    generation: capturedGeneration
+                )
+                guard self.loadGeneration == capturedGeneration, let webView = self.webView else {
+                    return
+                }
+                if UIAccessibility.isReduceMotionEnabled {
+                    webView.alpha = 1.0
+                } else {
+                    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut]) {
+                        webView.alpha = 1.0
+                    }
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            handleNavigationFailure(error)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFailProvisionalNavigation navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            handleNavigationFailure(error)
+        }
+
+        private func handleNavigationFailure(_ error: Error) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                return
+            }
+            VaultLogger.error("WebView failed to render EPUB chapter", code: "epub_web_load")
+            webView?.alpha = 1.0
+        }
+
+        // MARK: - WKUIDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            nil
+        }
+
+        // MARK: - Pagination & Live Reflow (.defaultClient)
+
+        private func handleLayoutSizeChange() {
+            guard isChapterLoaded else {
+                return
+            }
+            if needsInitialPaginationAfterLayout {
+                performInitialChapterPaginationIfReady()
+            } else {
+                reapplyTypographyAndLayout(animated: false)
+            }
+        }
+
+        private func reapplyTypographyAndLayout(animated: Bool) {
+            _ = animated
+            let capturedGeneration = loadGeneration
+            let css = EPUBContentSanitizer.buildReaderCSS(currentTypography)
+            let anchor = reflowAnchorFraction
+
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                await self.applyPaginationLayout(
+                    updatedReaderCSS: css,
+                    targetFraction: anchor,
+                    startAtEnd: false,
+                    fragment: nil,
+                    persistResult: false,
+                    generation: capturedGeneration
+                )
+            }
+        }
+
+        private func applyPaginationLayout(
+            updatedReaderCSS: String?,
+            targetFraction: Double,
+            startAtEnd: Bool,
+            fragment: String?,
+            persistResult: Bool,
+            generation: UInt64
+        ) async {
+            guard let webView, let containerView else {
+                return
+            }
+
+            let boundsSize = containerView.bounds.size
+            guard boundsSize.width > 1, boundsSize.height > 1 else {
+                return
+            }
+
+            let insets = containerView.stableContentInsets
+            let baseSideMargin: CGFloat
+            if currentTypography.twoColumns {
+                baseSideMargin = 26.0
+            } else if boundsSize.width > 760 {
+                baseSideMargin = min(80.0, floor((boundsSize.width - 680.0) / 2.0))
+            } else {
+                baseSideMargin = 22.0
+            }
+            let sideMargin = max(insets.left, baseSideMargin)
+
+            var payload: [String: Any] = [
+                "viewportWidth": Double(boundsSize.width),
+                "viewportHeight": Double(boundsSize.height),
+                "topPad": Double(insets.top),
+                "bottomPad": Double(insets.bottom),
+                "sideMargin": Double(sideMargin),
+                "twoColumns": currentTypography.twoColumns,
+                "targetFraction": min(max(targetFraction.isFinite ? targetFraction : 0.0, 0.0), 1.0),
+                "startAtEnd": startAtEnd
+            ]
+            if let updatedReaderCSS {
+                payload["css"] = updatedReaderCSS
+            }
+            if let fragment {
+                payload["fragment"] = fragment
+            }
+
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                return
+            }
+
+            let script = """
+            (function(params) {
+              if (typeof params.css === 'string') {
+                var readerStyle = document.getElementById('liseuse-reader-style');
+                if (!readerStyle) {
+                  readerStyle = document.createElement('style');
+                  readerStyle.id = 'liseuse-reader-style';
+                  (document.head || document.documentElement).appendChild(readerStyle);
+                }
+                readerStyle.textContent = params.css;
+              }
+
+              var W = Math.max(1, Math.floor(params.viewportWidth));
+              var H = Math.max(1, Math.floor(params.viewportHeight));
+              var topPad = Math.max(0, Math.floor(params.topPad));
+              var bottomPad = Math.max(0, Math.floor(params.bottomPad));
+              var sideMargin = Math.max(12, Math.floor(params.sideMargin));
+              var gap = sideMargin * 2;
+              var colW;
+              var pageStride;
+
+              if (params.twoColumns) {
+                colW = Math.max(120, Math.floor((W - sideMargin * 4) / 2));
+                pageStride = 2 * (colW + gap);
+              } else {
+                colW = Math.max(120, W - sideMargin * 2);
+                pageStride = colW + gap;
+              }
+
+              var maxMediaHeight = Math.max(80, H - topPad - bottomPad - 16);
+              var paginationCSS =
+                'html {' +
+                '  width: ' + W + 'px !important;' +
+                '  height: ' + H + 'px !important;' +
+                '  margin: 0 !important;' +
+                '  padding: 0 !important;' +
+                '  overflow: hidden !important;' +
+                '}' +
+                'body {' +
+                '  position: relative !important;' +
+                '  box-sizing: border-box !important;' +
+                '  width: ' + pageStride + 'px !important;' +
+                '  height: ' + H + 'px !important;' +
+                '  margin: 0 !important;' +
+                '  padding: ' + topPad + 'px ' + sideMargin + 'px ' + bottomPad + 'px ' + sideMargin + 'px !important;' +
+                '  -webkit-column-width: ' + colW + 'px !important;' +
+                '  column-width: ' + colW + 'px !important;' +
+                '  -webkit-column-gap: ' + gap + 'px !important;' +
+                '  column-gap: ' + gap + 'px !important;' +
+                '  -webkit-column-fill: auto !important;' +
+                '  column-fill: auto !important;' +
+                '  overflow: visible !important;' +
+                '  will-change: transform;' +
+                '}' +
+                'img, svg, figure, table, pre, video {' +
+                '  max-width: 100% !important;' +
+                '  box-sizing: border-box !important;' +
+                '}' +
+                'img, svg, figure {' +
+                '  max-height: ' + maxMediaHeight + 'px !important;' +
+                '  height: auto !important;' +
+                '}';
+
+              var layoutStyle = document.getElementById('liseuse-pagination-style');
+              if (!layoutStyle) {
+                layoutStyle = document.createElement('style');
+                layoutStyle.id = 'liseuse-pagination-style';
+                (document.head || document.documentElement).appendChild(layoutStyle);
+              }
+              layoutStyle.textContent = paginationCSS;
+
+              window.scrollTo(0, 0);
+              var body = document.body;
+              if (!body) {
+                return { page: 0, totalPages: 1, stride: pageStride };
+              }
+
+              body.style.transition = 'none';
+              body.style.transform = 'translate3d(0px, 0px, 0px)';
+
+              var measuredScrollWidth = Math.max(body.scrollWidth || 0, pageStride);
+              var totalPages = Math.max(1, Math.ceil((measuredScrollWidth - 4) / pageStride));
+              var targetPage = 0;
+
+              if (typeof params.fragment === 'string' && params.fragment.length > 0) {
+                var targetElement = document.getElementById(params.fragment);
+                if (targetElement) {
+                  var rect = targetElement.getBoundingClientRect();
+                  var fragmentPage = Math.floor(Math.max(0, rect.left) / pageStride);
+                  targetPage = Math.min(Math.max(fragmentPage, 0), totalPages - 1);
+                }
+              } else if (params.startAtEnd) {
+                targetPage = totalPages - 1;
+              } else if (totalPages > 1) {
+                var frac = Math.min(Math.max(params.targetFraction || 0, 0), 1);
+                targetPage = Math.min(Math.max(Math.round(frac * (totalPages - 1)), 0), totalPages - 1);
+              }
+
+              body.style.transform = 'translate3d(' + (-targetPage * pageStride) + 'px, 0px, 0px)';
+              return { page: targetPage, totalPages: totalPages, stride: pageStride };
+            })(\(jsonPayload));
+            """
+
+            do {
+                let rawResult = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+                guard loadGeneration == generation else {
+                    return
+                }
+                guard let dict = rawResult as? [String: Any] else {
+                    return
+                }
+
+                let resolvedTotal = max(1, (dict["totalPages"] as? NSNumber)?.intValue ?? 1)
+                let resolvedPage = min(max((dict["page"] as? NSNumber)?.intValue ?? 0, 0), resolvedTotal - 1)
+                let resolvedStride = max(1.0, (dict["stride"] as? NSNumber)?.doubleValue ?? Double(boundsSize.width))
+
+                currentPageIndex = resolvedPage
+                totalPages = resolvedTotal
+                currentPageStride = resolvedStride
+
+                let reportedFraction = Self.chapterFraction(
+                    pageIndex: resolvedPage,
+                    totalPages: resolvedTotal
+                )
+
+                if resolvedTotal == 1 {
+                    if updatedReaderCSS == nil {
+                        reflowAnchorFraction = startAtEnd ? 1.0 : 0.0
+                    }
+                } else {
+                    reflowAnchorFraction = reportedFraction
+                }
+
+                lastReportedFraction = reportedFraction
+                state.updateChapterPagination(
+                    pageIndex: resolvedPage,
+                    pageCount: resolvedTotal,
+                    progressFraction: reportedFraction,
+                    persist: persistResult
+                )
+            } catch {
+                VaultLogger.error("Failed to run EPUB pagination layout script", code: "epub_layout_js")
+            }
+        }
+
+        private func scrollToFragmentInCurrentChapter(_ fragment: String) {
+            let capturedGeneration = loadGeneration
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                await self.applyPaginationLayout(
+                    updatedReaderCSS: nil,
+                    targetFraction: self.reflowAnchorFraction,
+                    startAtEnd: false,
+                    fragment: fragment,
+                    persistResult: true,
+                    generation: capturedGeneration
+                )
+            }
+        }
+
+        private func jumpToPage(_ targetPage: Int, animated: Bool, persist: Bool) {
+            guard isChapterLoaded, let webView else {
+                return
+            }
+
+            let clampedPage = min(max(targetPage, 0), max(0, totalPages - 1))
+            let useAnimation = animated && !UIAccessibility.isReduceMotionEnabled
+            let stride = currentPageStride
+
+            currentPageIndex = clampedPage
+            let reportedFraction = Self.chapterFraction(
+                pageIndex: clampedPage,
+                totalPages: totalPages
+            )
+            if totalPages > 1 {
+                reflowAnchorFraction = reportedFraction
+            }
+            lastReportedFraction = reportedFraction
+
+            state.updateChapterPagination(
+                pageIndex: clampedPage,
+                pageCount: totalPages,
+                progressFraction: reportedFraction,
+                persist: persist
+            )
+
+            let payload: [String: Any] = [
+                "page": clampedPage,
+                "stride": stride,
+                "animated": useAnimation
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                return
+            }
+
+            let script = """
+            (function(params) {
+              var body = document.body;
+              if (!body) { return false; }
+              body.style.transition = params.animated
+                ? 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)'
+                : 'none';
+              body.style.transform = 'translate3d(' + (-params.page * params.stride) + 'px, 0px, 0px)';
+              return true;
+            })(\(jsonPayload));
+            """
+
+            Task { @MainActor in
+                _ = try? await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+            }
+        }
+
+        func turnToNextPage() {
+            guard isChapterLoaded else {
+                return
+            }
+            if currentPageIndex < totalPages - 1 {
+                jumpToPage(currentPageIndex + 1, animated: true, persist: true)
+            } else if state.canGoToNextChapter {
+                state.goToNextChapter()
+            }
+        }
+
+        func turnToPreviousPage() {
+            guard isChapterLoaded else {
+                return
+            }
+            if currentPageIndex > 0 {
+                jumpToPage(currentPageIndex - 1, animated: true, persist: true)
+            } else if state.canGoToPreviousChapter {
+                state.goToPreviousChapter(startAtEnd: true)
+            }
+        }
+
+        // MARK: - Gestures
+
+        private func installGestureRecognizers(on webView: WKWebView) {
+            let swipeLeft = UISwipeGestureRecognizer(
+                target: self,
+                action: #selector(handleSwipeLeft(_:))
+            )
+            swipeLeft.direction = .left
+            swipeLeft.cancelsTouchesInView = false
+            swipeLeft.delegate = self
+
+            let swipeRight = UISwipeGestureRecognizer(
+                target: self,
+                action: #selector(handleSwipeRight(_:))
+            )
+            swipeRight.direction = .right
+            swipeRight.cancelsTouchesInView = false
+            swipeRight.delegate = self
+
+            let singleTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(handleSingleTap(_:))
+            )
+            singleTap.numberOfTapsRequired = 1
+            singleTap.cancelsTouchesInView = false
+            singleTap.delegate = self
+            singleTap.require(toFail: swipeLeft)
+            singleTap.require(toFail: swipeRight)
+
+            webView.addGestureRecognizer(swipeLeft)
+            webView.addGestureRecognizer(swipeRight)
+            webView.addGestureRecognizer(singleTap)
+
+            self.swipeLeftRecognizer = swipeLeft
+            self.swipeRightRecognizer = swipeRight
+            self.singleTapRecognizer = singleTap
+        }
+
+        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let webView else {
+                return
+            }
+
+            let location = recognizer.location(in: webView)
+            let containerWidth = webView.bounds.width
+            let capturedGeneration = loadGeneration
+
+            let payload: [String: Any] = [
+                "x": Double(location.x),
+                "y": Double(location.y)
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                executeTapZone(at: location.x, containerWidth: containerWidth)
+                return
+            }
+
+            let hitTestScript = """
+            (function(pt) {
+              var el = document.elementFromPoint(pt.x, pt.y);
+              return !!(el && el.closest && el.closest('a[href]'));
+            })(\(jsonPayload));
+            """
+
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                let isLinkTap = (try? await webView.evaluateJavaScript(
+                    hitTestScript,
+                    in: nil,
+                    contentWorld: .defaultClient
+                )) as? Bool ?? false
+
+                guard self.loadGeneration == capturedGeneration, !isLinkTap else {
+                    return
+                }
+                self.executeTapZone(at: location.x, containerWidth: containerWidth)
+            }
+        }
+
+        private func executeTapZone(at tapX: CGFloat, containerWidth: CGFloat) {
+            let zone = PDFTouchZone.resolve(tapX: tapX, containerWidth: containerWidth)
+            switch zone {
+            case .previousPage:
+                if state.isHUDVisible {
+                    state.isHUDVisible = false
+                }
+                turnToPreviousPage()
+            case .nextPage:
+                if state.isHUDVisible {
+                    state.isHUDVisible = false
+                }
+                turnToNextPage()
+            case .toggleHUD:
+                state.toggleHUD()
+            }
+        }
+
+        @objc private func handleSwipeLeft(_ recognizer: UISwipeGestureRecognizer) {
+            guard recognizer.state == .ended else {
+                return
+            }
+            if state.isHUDVisible {
+                state.isHUDVisible = false
+            }
+            turnToNextPage()
+        }
+
+        @objc private func handleSwipeRight(_ recognizer: UISwipeGestureRecognizer) {
+            guard recognizer.state == .ended else {
+                return
+            }
+            if state.isHUDVisible {
+                state.isHUDVisible = false
+            }
+            turnToPreviousPage()
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            if gestureRecognizer === singleTapRecognizer {
+                if otherGestureRecognizer === swipeLeftRecognizer
+                    || otherGestureRecognizer === swipeRightRecognizer
+                    || otherGestureRecognizer is UILongPressGestureRecognizer
+                    || otherGestureRecognizer is UIPanGestureRecognizer {
+                    return false
+                }
+                return true
+            }
+
+            if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
+                if otherGestureRecognizer === singleTapRecognizer {
+                    return false
+                }
+                return true
+            }
+
+            return false
+        }
+
+        // MARK: - Appearance & Helpers
+
+        private func applyThemeBackground(
+            _ theme: ReadingTheme,
+            to webView: WKWebView,
+            container: EPUBPageContainerView
+        ) {
+            let rgb = theme.backgroundRGB
+            let uiColor = UIColor(
+                red: CGFloat(rgb.red) / 255.0,
+                green: CGFloat(rgb.green) / 255.0,
+                blue: CGFloat(rgb.blue) / 255.0,
+                alpha: 1.0
+            )
+            container.backgroundColor = uiColor
+            webView.backgroundColor = uiColor
+            webView.scrollView.backgroundColor = uiColor
+        }
+
+        private static func chapterFraction(pageIndex: Int, totalPages: Int) -> Double {
+            let safeTotal = max(1, totalPages)
+            if safeTotal <= 1 {
+                return 1.0
+            }
+            let clampedIndex = min(max(pageIndex, 0), safeTotal - 1)
+            return min(max(Double(clampedIndex) / Double(safeTotal - 1), 0.0), 1.0)
+        }
+
+        private static func encodeJSONLiteral(_ object: [String: Any]) -> String? {
+            guard JSONSerialization.isValidJSONObject(object),
+                  let data = try? JSONSerialization.data(withJSONObject: object, options: []),
+                  var json = String(data: data, encoding: .utf8) else {
+                return nil
+            }
+            json = json
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+            return json
+        }
+    }
+}
