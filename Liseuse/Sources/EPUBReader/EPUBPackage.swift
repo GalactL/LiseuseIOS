@@ -126,7 +126,7 @@ enum EPUBPackageParser {
             throw VaultError.emptyEPUBSpine
         }
 
-        let outline = buildOutline(from: parsedTOC, chapters: chapters)
+        let outline = buildOutline(from: parsedTOC, chapters: chapters, archive: archive)
 
         let package = EPUBPackage(
             title: parsedOPF.title ?? validated.title,
@@ -396,7 +396,8 @@ enum EPUBPackageParser {
 
     private static func buildOutline(
         from tocData: ParsedTOCData,
-        chapters: [EPUBSpineChapter]
+        chapters: [EPUBSpineChapter],
+        archive: ZIPArchiveReader
     ) -> [ReaderOutlineItem] {
         var chapterIndexByPath: [String: Int] = [:]
         chapterIndexByPath.reserveCapacity(chapters.count)
@@ -421,7 +422,7 @@ enum EPUBPackageParser {
 
         if let epub2NCX = tocData.epub2NCX {
             var count = 0
-            return buildOutlineItems(
+            let items = buildOutlineItems(
                 from: epub2NCX.nodes,
                 relativeTo: epub2NCX.baseArchivePath,
                 chapterIndexByPath: chapterIndexByPath,
@@ -429,9 +430,101 @@ enum EPUBPackageParser {
                 pathPrefix: "ncx",
                 nodeCount: &count
             )
+            if !items.isEmpty {
+                return items
+            }
         }
 
-        return []
+        return buildSpineFallbackOutline(from: chapters, archive: archive)
+    }
+
+    private static let chapterHTMLTitleRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "<title\\b[^>]*>(.*?)</title>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static func buildSpineFallbackOutline(
+        from chapters: [EPUBSpineChapter],
+        archive: ZIPArchiveReader
+    ) -> [ReaderOutlineItem] {
+        chapters.enumerated().map { index, chapter in
+            let resolvedTitle: String
+            if let chapterTitle = chapter.title.flatMap(normalizedTitle) {
+                resolvedTitle = chapterTitle
+            } else if let htmlTitle = extractChapterHTMLTitle(
+                at: chapter.archivePath,
+                in: archive
+            ) {
+                resolvedTitle = htmlTitle
+            } else {
+                resolvedTitle = "Chapitre \(index + 1)"
+            }
+
+            return ReaderOutlineItem(
+                id: "epub-spine.\(index)",
+                title: resolvedTitle,
+                level: 0,
+                destination: .epubChapter(chapterIndex: chapter.index, fragment: nil),
+                pageNumberDisplay: nil,
+                children: []
+            )
+        }
+    }
+
+    private static func extractChapterHTMLTitle(
+        at archivePath: String,
+        in archive: ZIPArchiveReader
+    ) -> String? {
+        guard archive.containsEntry(named: archivePath),
+              let data = try? archive.extractEntry(named: archivePath, maxBytes: maxXMLBytes),
+              let html = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .isoLatin1),
+              let regex = chapterHTMLTitleRegex else {
+            return nil
+        }
+
+        let headWindow = String(html.prefix(16_384))
+        let nsWindow = headWindow as NSString
+        let searchRange = NSRange(location: 0, length: nsWindow.length)
+        guard let match = regex.firstMatch(in: headWindow, options: [], range: searchRange),
+              match.numberOfRanges > 1 else {
+            return nil
+        }
+
+        let captureRange = match.range(at: 1)
+        guard captureRange.location != NSNotFound, captureRange.length > 0 else {
+            return nil
+        }
+
+        let rawTitle = nsWindow.substring(with: captureRange)
+        let decoded = BookSearchEngine.extractPlainText(fromHTML: rawTitle)
+        guard let candidate = normalizedTitle(decoded),
+              !isGenericFilenameTitle(candidate, archivePath: archivePath) else {
+            return nil
+        }
+        return candidate
+    }
+
+    private static func isGenericFilenameTitle(_ title: String, archivePath: String) -> Bool {
+        let lower = title.lowercased()
+        let filenameExtensions = [".xhtml", ".html", ".htm", ".xml"]
+        if filenameExtensions.contains(where: { lower.hasSuffix($0) }) {
+            return true
+        }
+
+        if !title.contains(" ") {
+            let lastComponent = (archivePath as NSString).lastPathComponent.lowercased()
+            let stem = (lastComponent as NSString).deletingPathExtension
+            if lower == lastComponent
+                || (!stem.isEmpty && lower == stem)
+                || lower == "index"
+                || lower == "untitled"
+                || lower == "unknown" {
+                return true
+            }
+        }
+
+        return false
     }
 
     private static func buildOutlineItems(

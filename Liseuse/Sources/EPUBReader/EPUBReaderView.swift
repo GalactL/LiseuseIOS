@@ -1,21 +1,26 @@
 import SwiftUI
 import UIKit
 
-/// Full-screen immersive Kindle-style EPUB reader managing in-memory decrypted session
+/// Full-screen immersive EPUB reader managing in-memory decrypted session
 /// lifecycle (purge on background, transparent reopen on foreground), reading themes,
-/// typography customization, left-edge brightness gesture, and floating HUD.
+/// typography customization, two-finger pinch font resize, left-edge brightness gesture,
+/// Eye Protection overlay, Book Actions host, and floating iOS Liquid Glass HUD.
 struct EPUBReaderView: View {
     private let store: LibraryStore
+    private let initialBook: Book
 
     @State private var readerState: EPUBReaderState
     @State private var sessionTracker: ReadingSessionTracker
     @State private var isTypographySettingsPresented: Bool = false
     @State private var activeNavigationTab: ReaderNavigationTab? = nil
     @State private var isSearchPresented: Bool = false
+    @State private var actionMenuBook: Book? = nil
     @State private var epubSearchTextCache: [Int: String] = [:]
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
+    @State private var pinchPillSizePoints: Double? = nil
+    @State private var pinchPillDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
@@ -23,9 +28,11 @@ struct EPUBReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(book: Book, store: LibraryStore) {
         self.store = store
+        self.initialBook = book
         _readerState = State(initialValue: EPUBReaderState(book: book, store: store))
         _sessionTracker = State(initialValue: ReadingSessionTracker(bookID: book.id, store: store))
     }
@@ -42,188 +49,213 @@ struct EPUBReaderView: View {
         readerState.theme
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
-    }
-
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
-        }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let isLandscape = geometry.size.width > geometry.size.height
-            let isPad = UIDevice.current.userInterfaceIdiom == .pad
-            let twoColumns = readerState.prefersTwoColumnsInLandscape && isPad && isLandscape
+        applyingEyeProtection {
+            GeometryReader { geometry in
+                let isLandscape = geometry.size.width > geometry.size.height
+                let isPad = UIDevice.current.userInterfaceIdiom == .pad
+                let twoColumns = readerState.prefersTwoColumnsInLandscape && isPad && isLandscape
 
-            ZStack {
-                theme.backgroundColor
-                    .ignoresSafeArea()
+                ZStack {
+                    theme.backgroundColor
+                        .ignoresSafeArea()
 
-                if readerState.session != nil {
-                    EPUBPageWebView(
+                    if readerState.session != nil {
+                        EPUBPageWebView(
+                            state: readerState,
+                            twoColumns: twoColumns,
+                            previousPageTrigger: previousPageTrigger
+                        )
+                        .ignoresSafeArea()
+
+                        leftEdgeBrightnessStrip(containerSize: geometry.size)
+                    } else if let errorMessage = readerState.errorMessage {
+                        errorFallbackView(message: errorMessage)
+                    } else if !isDismissing {
+                        loadingView
+                    }
+
+                    if readerState.isAdjustingBrightness {
+                        brightnessIndicatorPill
+                            .transition(.opacity)
+                    } else if let previewSize = pinchPillSizePoints {
+                        pinchFontSizeIndicatorPill(fontSizePoints: previewSize)
+                            .transition(.opacity)
+                    }
+
+                    EPUBReaderHUDView(
                         state: readerState,
-                        twoColumns: twoColumns,
-                        previousPageTrigger: previousPageTrigger
+                        onClose: closeReader,
+                        onOpenTypographySettings: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isTypographySettingsPresented = true
+                        },
+                        isCurrentPositionBookmarked: isCurrentPositionBookmarked,
+                        onToggleBookmark: handleToggleBookmark,
+                        onOpenBookmarks: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .bookmarks
+                        },
+                        onOpenOutline: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .outline
+                        },
+                        onOpenSearch: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isSearchPresented = true
+                        },
+                        onOpenBookActions: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            actionMenuBook = store.books.first(where: { $0.id == readerState.bookID })
+                                ?? initialBook
+                        }
                     )
-                    .ignoresSafeArea()
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
-                    leftEdgeBrightnessStrip(containerSize: geometry.size)
-                } else if let errorMessage = readerState.errorMessage {
-                    errorFallbackView(message: errorMessage)
-                } else if !isDismissing {
-                    loadingView
-                }
-
-                if readerState.isAdjustingBrightness {
-                    brightnessIndicatorPill
-                        .transition(.opacity)
-                }
-
-                EPUBReaderHUDView(
-                    state: readerState,
-                    onClose: closeReader,
-                    onOpenTypographySettings: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isTypographySettingsPresented = true
-                    },
-                    isCurrentPositionBookmarked: isCurrentPositionBookmarked,
-                    onToggleBookmark: handleToggleBookmark,
-                    onOpenBookmarks: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .bookmarks
-                    },
-                    onOpenOutline: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .outline
-                    },
-                    onOpenSearch: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isSearchPresented = true
+                    if let feedbackMessage = bookmarkFeedbackMessage {
+                        VStack {
+                            Spacer(minLength: 0)
+                            bookmarkFeedbackToast(message: feedbackMessage)
+                                .padding(.bottom, readerState.isHUDVisible ? 116 : 32)
+                        }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                )
-                .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
-
-                if let feedbackMessage = bookmarkFeedbackMessage {
-                    VStack {
-                        Spacer(minLength: 0)
-                        bookmarkFeedbackToast(message: feedbackMessage)
-                            .padding(.bottom, readerState.isHUDVisible ? 116 : 32)
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                .animation(.easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
+                .animation(.easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
+                .animation(.easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
-            .animation(.easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
-            .animation(.easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
         }
         .statusBarHidden(!readerState.isHUDVisible)
         .persistentSystemOverlays(readerState.isHUDVisible ? .automatic : .hidden)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .preferredColorScheme(glass.colorScheme)
+        .bookActionsHost(
+            presentedBook: $actionMenuBook,
+            store: store,
+            mode: .reader,
+            readerTheme: readerState.theme,
+            onDidRename: { updatedBook in
+                readerState.syncMetadata(from: updatedBook)
+            },
+            onDidDelete: {
+                readerState.didDeleteCurrentBook = true
+                isDismissing = true
+                dismissBookmarkToast()
+                dismissPinchPill()
+                epubSearchTextCache.removeAll()
+                readerState.onUserActivity = nil
+                readerState.closeSession()
+                dismiss()
+            }
+        )
         .sheet(isPresented: $isTypographySettingsPresented) {
-            EPUBTypographySettingsSheet(state: readerState)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            applyingEyeProtection {
+                EPUBTypographySettingsSheet(state: readerState)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $activeNavigationTab) { tab in
-            ReaderNavigationSheet(
-                theme: readerState.theme,
-                bookFormat: .epub,
-                initialTab: tab,
-                outlineItems: readerState.outlineItems,
-                bookmarks: store.bookmarks(for: readerState.bookID),
-                currentPDFPageIndex: nil,
-                currentEPUBChapterIndex: readerState.currentChapterIndex,
-                onSelectOutline: { destination in
-                    if case .epubChapter(let chapterIndex, let fragment) = destination {
+            applyingEyeProtection {
+                ReaderNavigationSheet(
+                    theme: readerState.theme,
+                    bookFormat: .epub,
+                    initialTab: tab,
+                    outlineItems: readerState.outlineItems,
+                    bookmarks: store.bookmarks(for: readerState.bookID),
+                    currentPDFPageIndex: nil,
+                    currentEPUBChapterIndex: readerState.currentChapterIndex,
+                    onSelectOutline: { destination in
+                        if case .epubChapter(let chapterIndex, let fragment) = destination {
+                            sessionTracker.registerActivity()
+                            readerState.isHUDVisible = false
+                            readerState.goToOutlineDestination(
+                                chapterIndex: chapterIndex,
+                                fragment: fragment
+                            )
+                        }
+                    },
+                    onSelectBookmark: { bookmark in
                         sessionTracker.registerActivity()
                         readerState.isHUDVisible = false
-                        readerState.goToOutlineDestination(
-                            chapterIndex: chapterIndex,
-                            fragment: fragment
+                        readerState.goToChapter(
+                            bookmark.pageIndex,
+                            progressFraction: bookmark.chapterProgressFraction ?? 0.0,
+                            startAtEnd: false,
+                            persist: true
                         )
-                    }
-                },
-                onSelectBookmark: { bookmark in
-                    sessionTracker.registerActivity()
-                    readerState.isHUDVisible = false
-                    readerState.goToChapter(
-                        bookmark.pageIndex,
-                        progressFraction: bookmark.chapterProgressFraction ?? 0.0,
-                        startAtEnd: false,
-                        persist: true
-                    )
-                },
-                onDeleteBookmark: { bookmarkID in
-                    sessionTracker.registerActivity()
-                    store.deleteBookmark(id: bookmarkID)
-                }
-            )
+                    },
+                    onDeleteBookmark: { bookmarkID in
+                        sessionTracker.registerActivity()
+                        store.deleteBookmark(id: bookmarkID)
+                    },
+                    appliesEyeProtectionOverlay: false
+                )
+            }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isSearchPresented) {
-            BookSearchSheet(
-                theme: readerState.theme,
-                performSearch: { query in
-                    sessionTracker.registerActivity()
-                    guard let session = readerState.session, !session.isClosed else {
-                        return []
-                    }
-                    let cachedTexts = epubSearchTextCache
-                    let outcome = try await BookSearchEngine.searchEPUB(
-                        session: session,
-                        query: query,
-                        cachedChapterTexts: cachedTexts
-                    )
-                    if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
-                        epubSearchTextCache = outcome.chapterTexts
-                    }
-                    return outcome.results
-                },
-                onSelectResult: { result in
-                    if case .epub(let chapterIndex, let occurrenceIndex, let matchedQuery) = result.target {
+            applyingEyeProtection {
+                BookSearchSheet(
+                    theme: readerState.theme,
+                    performSearch: { query in
                         sessionTracker.registerActivity()
-                        readerState.jumpToSearchResult(
-                            chapterIndex: chapterIndex,
-                            occurrenceIndexInChapter: occurrenceIndex,
-                            query: matchedQuery
+                        guard let session = readerState.session, !session.isClosed else {
+                            return []
+                        }
+                        let cachedTexts = epubSearchTextCache
+                        let outcome = try await BookSearchEngine.searchEPUB(
+                            session: session,
+                            query: query,
+                            cachedChapterTexts: cachedTexts
                         )
-                    }
-                }
-            )
+                        if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
+                            epubSearchTextCache = outcome.chapterTexts
+                        }
+                        return outcome.results
+                    },
+                    onSelectResult: { result in
+                        if case .epub(let chapterIndex, let occurrenceIndex, let matchedQuery) = result.target {
+                            sessionTracker.registerActivity()
+                            readerState.jumpToSearchResult(
+                                chapterIndex: chapterIndex,
+                                occurrenceIndexInChapter: occurrenceIndex,
+                                query: matchedQuery
+                            )
+                        }
+                    },
+                    appliesEyeProtectionOverlay: false
+                )
+            }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+        .onChange(of: readerState.isPinchingFontSize) { _, isPinching in
+            if isPinching {
+                pinchPillDismissTask?.cancel()
+                pinchPillDismissTask = nil
+                pinchPillSizePoints = readerState.pinchPreviewFontSizePoints ?? readerState.fontSizePoints
+            } else if pinchPillSizePoints != nil {
+                pinchPillSizePoints = readerState.fontSizePoints
+                schedulePinchPillDismiss()
+            }
+        }
+        .onChange(of: readerState.pinchPreviewFontSizePoints) { _, newSize in
+            if let newSize, readerState.isPinchingFontSize {
+                pinchPillDismissTask?.cancel()
+                pinchPillDismissTask = nil
+                pinchPillSizePoints = newSize
+            }
         }
         .onAppear {
             isDismissing = false
@@ -240,28 +272,45 @@ struct EPUBReaderView: View {
         .onDisappear {
             isDismissing = true
             dismissBookmarkToast()
+            dismissPinchPill()
             epubSearchTextCache.removeAll()
-            sessionTracker.stopAndFlush()
             readerState.onUserActivity = nil
-            readerState.closeSession()
+            if !readerState.didDeleteCurrentBook {
+                sessionTracker.stopAndFlush()
+                readerState.closeSession()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                sessionTracker.handleScenePhaseInactiveOrBackground()
-                readerState.persistReadingState()
+                if !readerState.didDeleteCurrentBook {
+                    sessionTracker.handleScenePhaseInactiveOrBackground()
+                    readerState.persistReadingState()
+                }
             case .background:
-                sessionTracker.handleScenePhaseInactiveOrBackground()
+                if !readerState.didDeleteCurrentBook {
+                    sessionTracker.handleScenePhaseInactiveOrBackground()
+                }
                 epubSearchTextCache.removeAll()
                 readerState.handleScenePhaseBackground()
             case .active:
-                if !isDismissing {
+                if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActive()
                     sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
                 break
             }
+        }
+    }
+
+    @ViewBuilder
+    private func applyingEyeProtection<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if let eyeProtection {
+            content()
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+        } else {
+            content()
         }
     }
 
@@ -272,7 +321,10 @@ struct EPUBReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture {
+                .onTapGesture(count: 2) {
+                    readerState.handleDoubleTap()
+                }
+                .onTapGesture(count: 1) {
                     previousPageTrigger &+= 1
                 }
                 .gesture(
@@ -347,31 +399,71 @@ struct EPUBReaderView: View {
         return HStack(spacing: 10) {
             Image(systemName: "sun.max.fill")
                 .font(.subheadline)
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.accentText)
 
             ProgressView(value: min(max(readerState.brightness, 0.0), 1.0))
-                .tint(primaryColor)
+                .tint(glass.accentFill)
                 .frame(width: 96)
 
             Text("\(percentage) %")
-                .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(primaryColor)
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
                 .frame(minWidth: 36, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(cardBackgroundColor.opacity(0.96))
-        )
-        .overlay(
-            Capsule()
-                .stroke(borderColor, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .nuit ? 0.35 : 0.1), radius: 10, x: 0, y: 4)
+        .readerGlassCapsule(.hud, palette: glass)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Luminosité \(percentage) pour cent")
+    }
+
+    // MARK: - Pinch Font-Size Indicator Pill
+
+    private func pinchFontSizeIndicatorPill(fontSizePoints: Double) -> some View {
+        let formatted = Self.formattedFontSize(fontSizePoints)
+
+        return HStack(spacing: 8) {
+            Image(systemName: "textformat.size")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(glass.accentText)
+
+            Text(formatted)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Taille du texte \(formatted)")
+    }
+
+    private func schedulePinchPillDismiss() {
+        pinchPillDismissTask?.cancel()
+        pinchPillDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            guard !Task.isCancelled else {
+                return
+            }
+            pinchPillSizePoints = nil
+            pinchPillDismissTask = nil
+        }
+    }
+
+    private func dismissPinchPill() {
+        pinchPillDismissTask?.cancel()
+        pinchPillDismissTask = nil
+        pinchPillSizePoints = nil
+    }
+
+    private static func formattedFontSize(_ sizePoints: Double) -> String {
+        let rounded = (sizePoints * 2.0).rounded() / 2.0
+        if abs(rounded.rounded() - rounded) < 0.01 {
+            return "\(Int(rounded.rounded())) pt"
+        }
+        return String(format: "%.1f pt", rounded)
     }
 
     // MARK: - Loading & Error Fallbacks
@@ -379,10 +471,10 @@ struct EPUBReaderView: View {
     private var loadingView: some View {
         VStack(spacing: 12) {
             ProgressView()
-                .tint(primaryColor)
+                .tint(glass.accentFill)
             Text("Ouverture du livre…")
                 .font(.subheadline)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.textSecondary)
         }
         .padding(24)
     }
@@ -391,16 +483,16 @@ struct EPUBReaderView: View {
         VStack(alignment: .leading, spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.title2)
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.accentText)
                 .accessibilityHidden(true)
 
             Text("Impossible d'ouvrir cet EPUB")
                 .font(.system(.title3, design: .serif).weight(.medium))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
 
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
@@ -408,13 +500,13 @@ struct EPUBReaderView: View {
                     readerState.open()
                 } label: {
                     Text("Réessayer")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(theme.backgroundColor)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(glass.accentButtonText)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 12)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(primaryColor)
+                            Capsule(style: .continuous)
+                                .fill(glass.accentButtonBg)
                         )
                 }
                 .buttonStyle(.plain)
@@ -422,26 +514,23 @@ struct EPUBReaderView: View {
                 Button(action: closeReader) {
                     Text("Fermer")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 12)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(borderColor, lineWidth: 1)
+                            Capsule(style: .continuous)
+                                .fill(glass.cardTint)
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(glass.hairline, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(22)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(cardBackgroundColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
-        )
+        .readerGlassSurface(.sheet, cornerRadius: LiquidGlassRadii.card, palette: glass)
         .padding(.horizontal, 24)
         .frame(maxWidth: 460)
     }
@@ -499,12 +588,12 @@ struct EPUBReaderView: View {
         HStack(spacing: 12) {
             Image(systemName: bookmarkFeedbackShowsViewAction ? "bookmark.fill" : "bookmark.slash")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(bookmarkFeedbackShowsViewAction ? glass.bookmarkAccent : glass.textSecondary)
                 .accessibilityHidden(true)
 
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
 
             if bookmarkFeedbackShowsViewAction {
                 Button {
@@ -514,12 +603,12 @@ struct EPUBReaderView: View {
                 } label: {
                     Text("Voir")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.backgroundColor)
-                        .padding(.horizontal, 10)
+                        .foregroundStyle(glass.accentButtonText)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(
-                            Capsule()
-                                .fill(primaryColor)
+                            Capsule(style: .continuous)
+                                .fill(glass.accentButtonBg)
                         )
                 }
                 .buttonStyle(.plain)
@@ -528,23 +617,18 @@ struct EPUBReaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(cardBackgroundColor.opacity(0.96))
-        )
-        .overlay(
-            Capsule()
-                .stroke(borderColor, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .nuit ? 0.35 : 0.1), radius: 10, x: 0, y: 4)
+        .readerGlassCapsule(.hud, palette: glass)
         .padding(.horizontal, 20)
     }
 
     private func closeReader() {
         isDismissing = true
         dismissBookmarkToast()
+        dismissPinchPill()
         epubSearchTextCache.removeAll()
-        sessionTracker.stopAndFlush()
+        if !readerState.didDeleteCurrentBook {
+            sessionTracker.stopAndFlush()
+        }
         readerState.onUserActivity = nil
         readerState.closeSession()
         dismiss()

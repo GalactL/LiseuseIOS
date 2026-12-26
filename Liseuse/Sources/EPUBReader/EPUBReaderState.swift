@@ -18,8 +18,8 @@ struct EPUBFragmentJumpRequest: Equatable, Sendable {
 @Observable
 final class EPUBReaderState {
     let bookID: UUID
-    let bookTitle: String
-    let bookAuthor: String?
+    var bookTitle: String
+    var bookAuthor: String?
 
     private(set) var session: DecryptedEPUBSession?
     private(set) var chapterCount: Int
@@ -35,22 +35,29 @@ final class EPUBReaderState {
     var lineSpacing: ReaderLineSpacing
     var prefersTwoColumnsInLandscape: Bool
 
+    var isPinchFontResizeEnabled: Bool
+    var isPinchingFontSize: Bool = false
+    var pinchPreviewFontSizePoints: Double? = nil
+
     var isHUDVisible: Bool = false
     var brightness: Double = 0.5
     var isAdjustingBrightness: Bool = false
+    var didDeleteCurrentBook: Bool = false
     var pendingFragmentJump: EPUBFragmentJumpRequest? = nil
     var pendingSearchHighlight: EPUBSearchHighlightRequest? = nil
     var errorMessage: String? = nil
 
     @ObservationIgnored var onUserActivity: (@MainActor () -> Void)? = nil
 
+    @ObservationIgnored private let userDefaults: UserDefaults
     private let openSessionClosure: @MainActor (UUID) throws -> DecryptedEPUBSession
     private let persistBookStateClosure: @MainActor (
         _ bookID: UUID,
         _ chapterIndex: Int,
         _ chapterProgressFraction: Double,
         _ theme: ReadingTheme,
-        _ openedAt: Date
+        _ openedAt: Date,
+        _ didAdvancePosition: Bool
     ) -> Void
     private let persistPreferencesClosure: @MainActor (
         _ theme: ReadingTheme,
@@ -102,6 +109,7 @@ final class EPUBReaderState {
     convenience init(
         book: Book,
         store: LibraryStore,
+        userDefaults: UserDefaults = .standard,
         nowProvider: @escaping @MainActor () -> Date = { Date() }
     ) {
         let initialTheme = book.preferredTheme ?? store.readerPreferences.theme
@@ -117,19 +125,21 @@ final class EPUBReaderState {
             fontSizePoints: EPUBTypographyLimits.clampFontSize(store.readerPreferences.fontSizePoints),
             lineSpacing: store.readerPreferences.lineSpacing,
             prefersTwoColumnsInLandscape: store.readerPreferences.twoPageSpreadOnPadLandscape,
+            userDefaults: userDefaults,
             openSession: { [weak store] bookID in
                 guard let store else {
                     throw VaultError.ioFailure
                 }
                 return try store.openEPUBSession(for: bookID)
             },
-            persistBookState: { [weak store] bookID, chapterIndex, chapterProgressFraction, theme, openedAt in
+            persistBookState: { [weak store] bookID, chapterIndex, chapterProgressFraction, theme, openedAt, didAdvancePosition in
                 store?.saveEPUBReadingState(
                     bookID: bookID,
                     currentChapterIndex: chapterIndex,
                     chapterProgressFraction: chapterProgressFraction,
                     preferredTheme: theme,
-                    openedAt: openedAt
+                    openedAt: openedAt,
+                    didAdvancePosition: didAdvancePosition
                 )
             },
             persistPreferences: { [weak store] theme, fontFamily, fontSizePoints, lineSpacing, twoColumnsInLandscape in
@@ -158,13 +168,15 @@ final class EPUBReaderState {
         lineSpacing: ReaderLineSpacing = .normal,
         prefersTwoColumnsInLandscape: Bool = true,
         brightness: Double = 0.5,
+        userDefaults: UserDefaults = .standard,
         openSession: @escaping @MainActor (UUID) throws -> DecryptedEPUBSession,
         persistBookState: @escaping @MainActor (
             _ bookID: UUID,
             _ chapterIndex: Int,
             _ chapterProgressFraction: Double,
             _ theme: ReadingTheme,
-            _ openedAt: Date
+            _ openedAt: Date,
+            _ didAdvancePosition: Bool
         ) -> Void,
         persistPreferences: @escaping @MainActor (
             _ theme: ReadingTheme,
@@ -188,10 +200,20 @@ final class EPUBReaderState {
         self.lineSpacing = lineSpacing
         self.prefersTwoColumnsInLandscape = prefersTwoColumnsInLandscape
         self.brightness = brightness.isFinite ? min(max(brightness, 0.0), 1.0) : 0.5
+        self.userDefaults = userDefaults
+        self.isPinchFontResizeEnabled = EPUBPinchFontResizePolicy.isEnabled(in: userDefaults)
         self.openSessionClosure = openSession
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
         self.nowProvider = nowProvider
+    }
+
+    func syncMetadata(from book: Book) {
+        guard book.id == bookID else {
+            return
+        }
+        bookTitle = book.title
+        bookAuthor = book.author
     }
 
     func typographySettings(twoColumns: Bool) -> EPUBTypographySettings {
@@ -229,7 +251,7 @@ final class EPUBReaderState {
             chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
             hasOpenedSession = true
             errorMessage = nil
-            persistCurrentBookState()
+            persistCurrentBookState(didAdvancePosition: false)
         } catch {
             session = nil
             errorMessage = Self.localizedMessage(for: error)
@@ -239,8 +261,8 @@ final class EPUBReaderState {
 
     func closeSession() {
         isClosedByUser = true
-        if hasOpenedSession || session != nil {
-            persistCurrentBookState()
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+            persistCurrentBookState(didAdvancePosition: false)
         }
         session?.close()
         session = nil
@@ -250,8 +272,8 @@ final class EPUBReaderState {
     }
 
     func handleScenePhaseBackground() {
-        if hasOpenedSession || session != nil {
-            persistCurrentBookState()
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+            persistCurrentBookState(didAdvancePosition: false)
         }
         session?.close()
         session = nil
@@ -308,7 +330,7 @@ final class EPUBReaderState {
         pendingChapterLoadStartsAtEnd = startAtEnd
 
         if persist {
-            persistCurrentBookState()
+            persistCurrentBookState(didAdvancePosition: true)
         }
     }
 
@@ -386,7 +408,8 @@ final class EPUBReaderState {
         pageIndex: Int,
         pageCount: Int,
         progressFraction: Double,
-        persist: Bool = true
+        persist: Bool = true,
+        didAdvancePosition: Bool = true
     ) {
         let safePageCount = max(1, pageCount)
         let clampedPageIndex = min(max(pageIndex, 0), safePageCount - 1)
@@ -403,7 +426,7 @@ final class EPUBReaderState {
         pendingChapterLoadStartsAtEnd = false
 
         if persist && didChange {
-            persistCurrentBookState()
+            persistCurrentBookState(didAdvancePosition: didAdvancePosition)
         }
     }
 
@@ -450,10 +473,48 @@ final class EPUBReaderState {
         isHUDVisible.toggle()
     }
 
+    func handleDoubleTap() {
+        toggleHUD()
+    }
+
+    @discardableResult
+    func handleEdgeTap(
+        zone: PDFTouchZone,
+        onPreviousPage: (() -> Void)? = nil,
+        onNextPage: (() -> Void)? = nil
+    ) -> Bool {
+        switch zone {
+        case .previousPage:
+            onUserActivity?()
+            if isHUDVisible {
+                isHUDVisible = false
+            }
+            if let onPreviousPage {
+                onPreviousPage()
+            } else {
+                goToPreviousChapter(startAtEnd: true)
+            }
+            return true
+        case .nextPage:
+            onUserActivity?()
+            if isHUDVisible {
+                isHUDVisible = false
+            }
+            if let onNextPage {
+                onNextPage()
+            } else {
+                goToNextChapter()
+            }
+            return true
+        case .toggleHUD:
+            return false
+        }
+    }
+
     func setTheme(_ newTheme: ReadingTheme) {
         onUserActivity?()
         theme = newTheme
-        persistCurrentBookState()
+        persistCurrentBookState(didAdvancePosition: false)
         persistCurrentPreferences()
     }
 
@@ -489,19 +550,50 @@ final class EPUBReaderState {
         persistCurrentPreferences()
     }
 
+    func setPinchFontResizeEnabled(_ enabled: Bool) {
+        onUserActivity?()
+        isPinchFontResizeEnabled = enabled
+        EPUBPinchFontResizePolicy.setEnabled(enabled, in: userDefaults)
+    }
+
+    func beginPinchFontResize() {
+        onUserActivity?()
+        isPinchingFontSize = true
+        pinchPreviewFontSizePoints = fontSizePoints
+    }
+
+    func updatePinchFontResize(to size: Double) {
+        onUserActivity?()
+        let clamped = EPUBTypographyLimits.clampFontSize(size)
+        isPinchingFontSize = true
+        fontSizePoints = clamped
+        pinchPreviewFontSizePoints = clamped
+    }
+
+    func endPinchFontResize() {
+        let finalSize = pinchPreviewFontSizePoints ?? fontSizePoints
+        isPinchingFontSize = false
+        pinchPreviewFontSizePoints = nil
+        setFontSizePoints(finalSize)
+    }
+
     func persistReadingState() {
-        persistCurrentBookState()
+        persistCurrentBookState(didAdvancePosition: false)
     }
 
     // MARK: - Private Helpers
 
-    private func persistCurrentBookState() {
+    private func persistCurrentBookState(didAdvancePosition: Bool = false) {
+        guard !didDeleteCurrentBook else {
+            return
+        }
         persistBookStateClosure(
             bookID,
             currentChapterIndex,
             chapterProgressFraction,
             theme,
-            nowProvider()
+            nowProvider(),
+            didAdvancePosition
         )
     }
 

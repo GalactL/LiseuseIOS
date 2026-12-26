@@ -191,8 +191,16 @@ extension EPUBPageWebView {
         private weak var webView: WKWebView?
 
         private var singleTapRecognizer: UITapGestureRecognizer?
+        private var doubleTapRecognizer: UITapGestureRecognizer?
         private var swipeLeftRecognizer: UISwipeGestureRecognizer?
         private var swipeRightRecognizer: UISwipeGestureRecognizer?
+        private var pinchRecognizer: UIPinchGestureRecognizer?
+
+        private var pinchBaseFontSize: Double = ReaderPreferences.default.fontSizePoints
+        private var pinchExitedDeadZone: Bool = false
+        private var lastPinchSnappedSize: Double = ReaderPreferences.default.fontSizePoints
+        private var lastHapticFontSize: Double = ReaderPreferences.default.fontSizePoints
+        private var pendingLoadIsUserNavigation: Bool = false
 
         private weak var loadedSession: DecryptedEPUBSession?
         private var loadedChapterIndex: Int?
@@ -263,17 +271,27 @@ extension EPUBPageWebView {
                 if let singleTapRecognizer {
                     webView.removeGestureRecognizer(singleTapRecognizer)
                 }
+                if let doubleTapRecognizer {
+                    webView.removeGestureRecognizer(doubleTapRecognizer)
+                }
                 if let swipeLeftRecognizer {
                     webView.removeGestureRecognizer(swipeLeftRecognizer)
                 }
                 if let swipeRightRecognizer {
                     webView.removeGestureRecognizer(swipeRightRecognizer)
                 }
+                if let pinchRecognizer {
+                    webView.removeGestureRecognizer(pinchRecognizer)
+                }
             }
 
             singleTapRecognizer = nil
+            doubleTapRecognizer = nil
             swipeLeftRecognizer = nil
             swipeRightRecognizer = nil
+            pinchRecognizer = nil
+            pinchExitedDeadZone = false
+            pendingLoadIsUserNavigation = false
             schemeHandler.detachSession()
 
             loadedSession = nil
@@ -352,6 +370,7 @@ extension EPUBPageWebView {
                 if pendingHighlight?.chapterIndex != chapterIndex {
                     pendingHighlight = nil
                 }
+                pendingLoadIsUserNavigation = !sessionChanged && chapterChanged
                 loadedSession = session
                 loadedChapterIndex = chapterIndex
                 pendingTargetFraction = chapterProgressFraction
@@ -376,14 +395,14 @@ extension EPUBPageWebView {
                 let statePaginationWasReset = state.totalPagesInChapter != totalPages
                     || state.currentPageInChapter != currentPageIndex
                 if pendingChapterLoadStartsAtEnd {
-                    jumpToPage(max(0, totalPages - 1), animated: false, persist: true)
+                    jumpToPage(max(0, totalPages - 1), animated: false, persist: true, didAdvancePosition: true)
                 } else if statePaginationWasReset
                     || (lastReportedFraction.map { abs(chapterProgressFraction - $0) > 0.005 } ?? false) {
                     reflowAnchorFraction = chapterProgressFraction
                     let targetPage = totalPages <= 1
                         ? 0
                         : min(max(Int((chapterProgressFraction * Double(totalPages - 1)).rounded()), 0), totalPages - 1)
-                    jumpToPage(targetPage, animated: false, persist: true)
+                    jumpToPage(targetPage, animated: false, persist: true, didAdvancePosition: true)
                 }
             }
 
@@ -586,6 +605,8 @@ extension EPUBPageWebView {
             }
             let startAtEnd = pendingStartAtEnd
             let targetFraction = pendingTargetFraction
+            let isUserNavigation = pendingLoadIsUserNavigation
+            pendingLoadIsUserNavigation = false
 
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == capturedGeneration else {
@@ -596,7 +617,8 @@ extension EPUBPageWebView {
                     targetFraction: targetFraction,
                     startAtEnd: startAtEnd,
                     fragment: fragment,
-                    persistResult: true,
+                    persistResult: isUserNavigation,
+                    didAdvancePosition: isUserNavigation,
                     generation: capturedGeneration
                 )
                 guard self.loadGeneration == capturedGeneration else {
@@ -684,6 +706,7 @@ extension EPUBPageWebView {
                     startAtEnd: false,
                     fragment: nil,
                     persistResult: false,
+                    didAdvancePosition: false,
                     generation: capturedGeneration
                 )
             }
@@ -695,6 +718,7 @@ extension EPUBPageWebView {
             startAtEnd: Bool,
             fragment: String?,
             persistResult: Bool,
+            didAdvancePosition: Bool,
             generation: UInt64
         ) async {
             guard let webView, let containerView else {
@@ -876,7 +900,8 @@ extension EPUBPageWebView {
                     pageIndex: resolvedPage,
                     pageCount: resolvedTotal,
                     progressFraction: reportedFraction,
-                    persist: persistResult
+                    persist: persistResult,
+                    didAdvancePosition: didAdvancePosition
                 )
             } catch {
                 VaultLogger.error("Failed to run EPUB pagination layout script", code: "epub_layout_js")
@@ -895,6 +920,7 @@ extension EPUBPageWebView {
                     startAtEnd: false,
                     fragment: fragment,
                     persistResult: true,
+                    didAdvancePosition: true,
                     generation: capturedGeneration
                 )
                 if let jumpID, self.loadGeneration == capturedGeneration {
@@ -1170,7 +1196,7 @@ extension EPUBPageWebView {
                 }
 
                 let targetPage = (dict["page"] as? NSNumber)?.intValue ?? currentPageIndex
-                jumpToPage(targetPage, animated: false, persist: true)
+                jumpToPage(targetPage, animated: false, persist: true, didAdvancePosition: true)
 
                 let highlightID = highlight.id
                 highlightCleanupTask?.cancel()
@@ -1218,7 +1244,12 @@ extension EPUBPageWebView {
             )
         }
 
-        private func jumpToPage(_ targetPage: Int, animated: Bool, persist: Bool) {
+        private func jumpToPage(
+            _ targetPage: Int,
+            animated: Bool,
+            persist: Bool,
+            didAdvancePosition: Bool = true
+        ) {
             guard isChapterLoaded, let webView else {
                 return
             }
@@ -1241,7 +1272,8 @@ extension EPUBPageWebView {
                 pageIndex: clampedPage,
                 pageCount: totalPages,
                 progressFraction: reportedFraction,
-                persist: persist
+                persist: persist,
+                didAdvancePosition: didAdvancePosition
             )
 
             let payload: [String: Any] = [
@@ -1276,7 +1308,7 @@ extension EPUBPageWebView {
             }
             state.onUserActivity?()
             if currentPageIndex < totalPages - 1 {
-                jumpToPage(currentPageIndex + 1, animated: true, persist: true)
+                jumpToPage(currentPageIndex + 1, animated: true, persist: true, didAdvancePosition: true)
             } else if state.canGoToNextChapter {
                 state.goToNextChapter()
             }
@@ -1288,7 +1320,7 @@ extension EPUBPageWebView {
             }
             state.onUserActivity?()
             if currentPageIndex > 0 {
-                jumpToPage(currentPageIndex - 1, animated: true, persist: true)
+                jumpToPage(currentPageIndex - 1, animated: true, persist: true, didAdvancePosition: true)
             } else if state.canGoToPreviousChapter {
                 state.goToPreviousChapter(startAtEnd: true)
             }
@@ -1313,6 +1345,14 @@ extension EPUBPageWebView {
             swipeRight.cancelsTouchesInView = false
             swipeRight.delegate = self
 
+            let doubleTap = UITapGestureRecognizer(
+                target: self,
+                action: #selector(handleDoubleTap(_:))
+            )
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delegate = self
+
             let singleTap = UITapGestureRecognizer(
                 target: self,
                 action: #selector(handleSingleTap(_:))
@@ -1322,22 +1362,73 @@ extension EPUBPageWebView {
             singleTap.delegate = self
             singleTap.require(toFail: swipeLeft)
             singleTap.require(toFail: swipeRight)
+            singleTap.require(toFail: doubleTap)
+
+            let pinch = UIPinchGestureRecognizer(
+                target: self,
+                action: #selector(handlePinch(_:))
+            )
+            pinch.cancelsTouchesInView = false
+            pinch.delegate = self
 
             webView.addGestureRecognizer(swipeLeft)
             webView.addGestureRecognizer(swipeRight)
+            webView.addGestureRecognizer(doubleTap)
             webView.addGestureRecognizer(singleTap)
+            webView.addGestureRecognizer(pinch)
 
             self.swipeLeftRecognizer = swipeLeft
             self.swipeRightRecognizer = swipeRight
+            self.doubleTapRecognizer = doubleTap
             self.singleTapRecognizer = singleTap
+            self.pinchRecognizer = pinch
         }
 
-        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
-            guard recognizer.state == .ended, let webView else {
+        @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, !state.isPinchingFontSize, let webView else {
                 return
             }
 
-            state.onUserActivity?()
+            let location = recognizer.location(in: webView)
+            let capturedGeneration = loadGeneration
+
+            let payload: [String: Any] = [
+                "x": Double(location.x),
+                "y": Double(location.y)
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                state.handleDoubleTap()
+                return
+            }
+
+            let hitTestScript = """
+            (function(pt) {
+              var el = document.elementFromPoint(pt.x, pt.y);
+              return !!(el && el.closest && el.closest('a[href]'));
+            })(\(jsonPayload));
+            """
+
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                let isLinkTap = (try? await webView.evaluateJavaScript(
+                    hitTestScript,
+                    in: nil,
+                    contentWorld: .defaultClient
+                )) as? Bool ?? false
+
+                guard self.loadGeneration == capturedGeneration, !isLinkTap else {
+                    return
+                }
+                self.state.handleDoubleTap()
+            }
+        }
+
+        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, !state.isPinchingFontSize, let webView else {
+                return
+            }
 
             let location = recognizer.location(in: webView)
             let containerWidth = webView.bounds.width
@@ -1378,24 +1469,75 @@ extension EPUBPageWebView {
 
         private func executeTapZone(at tapX: CGFloat, containerWidth: CGFloat) {
             let zone = PDFTouchZone.resolve(tapX: tapX, containerWidth: containerWidth)
-            switch zone {
-            case .previousPage:
-                if state.isHUDVisible {
-                    state.isHUDVisible = false
+            state.handleEdgeTap(
+                zone: zone,
+                onPreviousPage: { [weak self] in
+                    self?.turnToPreviousPage()
+                },
+                onNextPage: { [weak self] in
+                    self?.turnToNextPage()
                 }
-                turnToPreviousPage()
-            case .nextPage:
-                if state.isHUDVisible {
-                    state.isHUDVisible = false
+            )
+        }
+
+        @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                guard state.isPinchFontResizeEnabled, isChapterLoaded else {
+                    return
                 }
-                turnToNextPage()
-            case .toggleHUD:
-                state.toggleHUD()
+                pinchBaseFontSize = state.fontSizePoints
+                pinchExitedDeadZone = false
+                lastPinchSnappedSize = state.fontSizePoints
+                lastHapticFontSize = state.fontSizePoints
+
+            case .changed:
+                guard state.isPinchFontResizeEnabled, isChapterLoaded else {
+                    return
+                }
+                guard let resolved = EPUBPinchFontResizePolicy.resolvedFontSize(
+                    startingAt: pinchBaseFontSize,
+                    pinchScale: Double(recognizer.scale),
+                    hasExitedDeadZone: pinchExitedDeadZone
+                ) else {
+                    return
+                }
+
+                pinchExitedDeadZone = resolved.exitedDeadZone
+                if !state.isPinchingFontSize {
+                    state.beginPinchFontResize()
+                }
+
+                if abs(resolved.fontSize - lastPinchSnappedSize) >= 0.01 {
+                    let hitLowerBound = resolved.fontSize <= EPUBTypographyLimits.minFontSizePoints + 0.01
+                        && lastPinchSnappedSize > EPUBTypographyLimits.minFontSizePoints + 0.01
+                    let hitUpperBound = resolved.fontSize >= EPUBTypographyLimits.maxFontSizePoints - 0.01
+                        && lastPinchSnappedSize < EPUBTypographyLimits.maxFontSizePoints - 0.01
+                    let crossedTwoPointStep = abs(resolved.fontSize - lastHapticFontSize) >= 2.0 - 0.01
+
+                    if hitLowerBound || hitUpperBound || crossedTwoPointStep {
+                        let generator = UIImpactFeedbackGenerator(style: .light)
+                        generator.impactOccurred()
+                        lastHapticFontSize = resolved.fontSize
+                    }
+
+                    lastPinchSnappedSize = resolved.fontSize
+                    state.updatePinchFontResize(to: resolved.fontSize)
+                }
+
+            case .ended, .cancelled, .failed:
+                pinchExitedDeadZone = false
+                if state.isPinchingFontSize {
+                    state.endPinchFontResize()
+                }
+
+            default:
+                break
             }
         }
 
         @objc private func handleSwipeLeft(_ recognizer: UISwipeGestureRecognizer) {
-            guard recognizer.state == .ended else {
+            guard recognizer.state == .ended, !state.isPinchingFontSize else {
                 return
             }
             state.onUserActivity?()
@@ -1406,7 +1548,7 @@ extension EPUBPageWebView {
         }
 
         @objc private func handleSwipeRight(_ recognizer: UISwipeGestureRecognizer) {
-            guard recognizer.state == .ended else {
+            guard recognizer.state == .ended, !state.isPinchingFontSize else {
                 return
             }
             state.onUserActivity?()
@@ -1420,8 +1562,24 @@ extension EPUBPageWebView {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
+            if gestureRecognizer === pinchRecognizer || otherGestureRecognizer === pinchRecognizer {
+                return false
+            }
+
+            if gestureRecognizer === doubleTapRecognizer {
+                if otherGestureRecognizer === singleTapRecognizer
+                    || otherGestureRecognizer === swipeLeftRecognizer
+                    || otherGestureRecognizer === swipeRightRecognizer
+                    || otherGestureRecognizer is UILongPressGestureRecognizer
+                    || otherGestureRecognizer is UIPanGestureRecognizer {
+                    return false
+                }
+                return true
+            }
+
             if gestureRecognizer === singleTapRecognizer {
-                if otherGestureRecognizer === swipeLeftRecognizer
+                if otherGestureRecognizer === doubleTapRecognizer
+                    || otherGestureRecognizer === swipeLeftRecognizer
                     || otherGestureRecognizer === swipeRightRecognizer
                     || otherGestureRecognizer is UILongPressGestureRecognizer
                     || otherGestureRecognizer is UIPanGestureRecognizer {
@@ -1431,7 +1589,8 @@ extension EPUBPageWebView {
             }
 
             if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
-                if otherGestureRecognizer === singleTapRecognizer {
+                if otherGestureRecognizer === singleTapRecognizer
+                    || otherGestureRecognizer === doubleTapRecognizer {
                     return false
                 }
                 return true

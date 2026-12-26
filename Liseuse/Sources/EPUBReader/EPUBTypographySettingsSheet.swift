@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Compact French editorial typography and theme settings sheet for the EPUB reader.
+/// Liquid Glass typography, pinch gesture, Eye Protection, and reading theme settings sheet for the EPUB reader.
 struct EPUBTypographySettingsSheet: View {
     let state: EPUBReaderState
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(state: EPUBReaderState) {
         self.state = state
@@ -16,39 +17,8 @@ struct EPUBTypographySettingsSheet: View {
         state.theme
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
-    }
-
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
-        }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
     private var showsTwoColumnsToggle: Bool {
@@ -89,6 +59,15 @@ struct EPUBTypographySettingsSheet: View {
         )
     }
 
+    private var pinchFontResizeBinding: Binding<Bool> {
+        Binding(
+            get: { state.isPinchFontResizeEnabled },
+            set: { enabled in
+                state.setPinchFontResizeEnabled(enabled)
+            }
+        )
+    }
+
     private var twoColumnsBinding: Binding<Bool> {
         Binding(
             get: { state.prefersTwoColumnsInLandscape },
@@ -105,34 +84,39 @@ struct EPUBTypographySettingsSheet: View {
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
                         themeSection
                         fontFamilySection
                         fontSizeSection
                         lineSpacingSection
+                        pinchFontResizeSection
+                        if let eyeProtection {
+                            eyeProtectionSection(controller: eyeProtection)
+                        }
                         if showsTwoColumnsToggle {
                             twoColumnsSection
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 16)
                 }
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(theme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(theme == .nuit ? .dark : .light, for: .navigationBar)
+            .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
                         dismiss()
                     }
-                    .foregroundStyle(primaryColor)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(glass.accentText)
                 }
             }
         }
-        .tint(primaryColor)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .tint(glass.accentFill)
+        .preferredColorScheme(glass.colorScheme)
     }
 
     // MARK: - Sections
@@ -147,6 +131,8 @@ struct EPUBTypographySettingsSheet: View {
                 }
             }
         }
+        .padding(14)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private func themeSwatch(for candidateTheme: ReadingTheme) -> some View {
@@ -161,7 +147,7 @@ struct EPUBTypographySettingsSheet: View {
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(candidateTheme.foregroundColor)
+                            .foregroundStyle(glass.accentFill)
                     } else {
                         Color.clear
                             .frame(width: 14, height: 14)
@@ -181,13 +167,13 @@ struct EPUBTypographySettingsSheet: View {
             }
             .frame(maxWidth: .infinity, minHeight: 78)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(candidateTheme.backgroundColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(
-                        isSelected ? primaryColor : borderColor,
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? glass.accentFill : glass.hairline,
                         lineWidth: isSelected ? 2 : 1
                     )
             )
@@ -208,7 +194,7 @@ struct EPUBTypographySettingsSheet: View {
             }
         }
         .padding(14)
-        .background(cardContainer)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private func fontFamilyChip(for family: ReaderFontFamily) -> some View {
@@ -221,23 +207,23 @@ struct EPUBTypographySettingsSheet: View {
                 Text("Aa")
                     .font(previewFont(for: family))
                     .tracking(family == .dyslexic ? 0.6 : 0)
-                    .foregroundStyle(isSelected ? theme.backgroundColor : primaryColor)
+                    .foregroundStyle(isSelected ? glass.accentButtonText : glass.textPrimary)
 
                 Text(family.displayName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? theme.backgroundColor : primaryColor)
+                    .foregroundStyle(isSelected ? glass.accentButtonText : glass.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity, minHeight: 54)
             .padding(.horizontal, 6)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? primaryColor : Color.clear)
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                    .fill(isSelected ? glass.accentButtonBg : glass.segmentedTrackBg)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(isSelected ? primaryColor : borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                    .strokeBorder(isSelected ? glass.accentButtonBg : glass.hairline, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -263,7 +249,7 @@ struct EPUBTypographySettingsSheet: View {
                 Spacer(minLength: 8)
                 Text(formattedFontSize)
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(primaryColor)
+                    .foregroundStyle(glass.accentText)
             }
 
             HStack(spacing: 12) {
@@ -272,11 +258,15 @@ struct EPUBTypographySettingsSheet: View {
                 } label: {
                     Text("A-")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .frame(width: 44, height: 44)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(borderColor, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .fill(glass.segmentedTrackBg)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .strokeBorder(glass.hairline, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                 }
@@ -290,7 +280,7 @@ struct EPUBTypographySettingsSheet: View {
                     in: EPUBTypographyLimits.minFontSizePoints...EPUBTypographyLimits.maxFontSizePoints,
                     step: 0.5
                 )
-                .tint(primaryColor)
+                .tint(glass.accentFill)
                 .accessibilityLabel("Taille du texte")
                 .accessibilityValue(formattedFontSize)
 
@@ -299,11 +289,15 @@ struct EPUBTypographySettingsSheet: View {
                 } label: {
                     Text("A+")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .frame(width: 44, height: 44)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(borderColor, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .fill(glass.segmentedTrackBg)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .strokeBorder(glass.hairline, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                 }
@@ -314,7 +308,7 @@ struct EPUBTypographySettingsSheet: View {
             }
         }
         .padding(14)
-        .background(cardContainer)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private var lineSpacingSection: some View {
@@ -330,7 +324,42 @@ struct EPUBTypographySettingsSheet: View {
             .pickerStyle(.segmented)
         }
         .padding(14)
-        .background(cardContainer)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var pinchFontResizeSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: pinchFontResizeBinding) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Taille du texte par pincement")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(glass.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("Pincez à deux doigts sur la page pour ajuster la taille du texte")
+                        .font(.caption)
+                        .foregroundStyle(glass.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(glass.accentFill)
+        }
+        .padding(14)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private func eyeProtectionSection(controller: EyeProtectionController) -> some View {
+        EyeProtectionControlSection(
+            controller: controller,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
+            accentTextColor: glass.accentText,
+            hairlineColor: glass.hairline,
+            showsHeader: true
+        )
+        .padding(14)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private var twoColumnsSection: some View {
@@ -339,34 +368,26 @@ struct EPUBTypographySettingsSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Double colonne (iPad paysage)")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text("Affiche le texte sur deux colonnes en orientation paysage")
                         .font(.caption)
-                        .foregroundStyle(secondaryColor)
+                        .foregroundStyle(glass.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(primaryColor)
+            .tint(glass.accentFill)
         }
         .padding(14)
-        .background(cardContainer)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(secondaryColor)
+            .tracking(0.6)
+            .foregroundStyle(glass.textSecondary)
             .textCase(.uppercase)
-    }
-
-    private var cardContainer: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(cardBackgroundColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
-            )
     }
 }

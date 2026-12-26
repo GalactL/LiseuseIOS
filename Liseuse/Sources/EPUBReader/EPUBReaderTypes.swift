@@ -79,6 +79,56 @@ enum EPUBTypographyLimits {
     }
 }
 
+enum EPUBPinchFontResizePolicy {
+    static let userDefaultsKey = "liseuse.epub.pinchFontResizeEnabled"
+    static let deadZoneScaleThreshold: Double = 0.08
+    static let stepPoints: Double = 0.5
+    static let pointsPerUnitScale: Double = 14.0
+
+    static func isEnabled(in userDefaults: UserDefaults = .standard) -> Bool {
+        if userDefaults.object(forKey: userDefaultsKey) == nil {
+            return true
+        }
+        return userDefaults.bool(forKey: userDefaultsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, in userDefaults: UserDefaults = .standard) {
+        userDefaults.set(enabled, forKey: userDefaultsKey)
+    }
+
+    /// Computes snapped target font size during a pinch gesture.
+    /// Returns `nil` while scale stays inside the anti-false-gesture dead zone (`|scale - 1.0| < deadZoneScaleThreshold`)
+    /// unless `hasExitedDeadZone` is already true.
+    static func resolvedFontSize(
+        startingAt baseFontSize: Double,
+        pinchScale: Double,
+        hasExitedDeadZone: Bool
+    ) -> (fontSize: Double, exitedDeadZone: Bool)? {
+        guard baseFontSize.isFinite, pinchScale.isFinite, pinchScale > 0 else {
+            return nil
+        }
+
+        let scaleDelta = pinchScale - 1.0
+        if !hasExitedDeadZone && abs(scaleDelta) < deadZoneScaleThreshold {
+            return nil
+        }
+
+        let effectiveDelta: Double
+        if scaleDelta > 0 {
+            effectiveDelta = max(0.0, scaleDelta - deadZoneScaleThreshold)
+        } else if scaleDelta < 0 {
+            effectiveDelta = min(0.0, scaleDelta + deadZoneScaleThreshold)
+        } else {
+            effectiveDelta = 0.0
+        }
+
+        let rawSize = baseFontSize + (effectiveDelta * pointsPerUnitScale)
+        let snapped = (rawSize / stepPoints).rounded() * stepPoints
+        let clamped = EPUBTypographyLimits.clampFontSize(snapped)
+        return (fontSize: clamped, exitedDeadZone: true)
+    }
+}
+
 struct EPUBTypographySettings: Equatable, Hashable, Sendable {
     var theme: ReadingTheme
     var fontFamily: ReaderFontFamily
