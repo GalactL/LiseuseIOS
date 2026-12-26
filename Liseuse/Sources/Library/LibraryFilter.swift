@@ -3,6 +3,7 @@ import Foundation
 enum LibraryStatusFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     case all
     case reading
+    case paused
     case toRead
     case finished
     case favorites
@@ -15,6 +16,8 @@ enum LibraryStatusFilter: String, CaseIterable, Identifiable, Hashable, Sendable
             return "Tous"
         case .reading:
             return "En cours"
+        case .paused:
+            return "En pause"
         case .toRead:
             return "À lire"
         case .finished:
@@ -30,6 +33,8 @@ enum LibraryStatusFilter: String, CaseIterable, Identifiable, Hashable, Sendable
             return true
         case .reading:
             return book.status == .reading
+        case .paused:
+            return book.status == .paused
         case .toRead:
             return book.status == .toRead
         case .finished:

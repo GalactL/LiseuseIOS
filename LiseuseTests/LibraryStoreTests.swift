@@ -403,8 +403,13 @@ final class LibraryStoreTests: XCTestCase {
         let keyStore = InMemoryVaultKeyStore()
         let store = makeStore(keyStore: keyStore)
 
+        XCTAssertEqual(
+            LibraryStatusFilter.allCases,
+            [.all, .reading, .paused, .toRead, .finished, .favorites]
+        )
         XCTAssertEqual(LibraryStatusFilter.all.title, "Tous")
         XCTAssertEqual(LibraryStatusFilter.reading.title, "En cours")
+        XCTAssertEqual(LibraryStatusFilter.paused.title, "En pause")
         XCTAssertEqual(LibraryStatusFilter.toRead.title, "À lire")
         XCTAssertEqual(LibraryStatusFilter.finished.title, "Terminé")
         XCTAssertEqual(LibraryStatusFilter.favorites.title, "Favoris")
@@ -415,21 +420,25 @@ final class LibraryStoreTests: XCTestCase {
         let bookReading = try XCTUnwrap(
             store.importData(EPUBTestFixture.makeEPUB(title: "Livre En Cours", chapterCount: 4), fileExtension: "epub")
         )
+        let bookPaused = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 5, title: "Livre En Pause"), fileExtension: "pdf")
+        )
         let bookFinished = try XCTUnwrap(
             store.importData(PDFTestFixture.makeValidPDF(pageCount: 2, title: "Livre Terminé"), fileExtension: "pdf")
         )
 
         store.setStatus(.reading, for: bookReading.id)
+        store.setStatus(.paused, for: bookPaused.id)
         store.setStatus(.finished, for: bookFinished.id)
         store.toggleFavorite(id: bookReading.id)
         store.toggleFavorite(id: bookFinished.id)
 
-        // Continue reading falls back to most recently added .reading book when none has lastOpenedAt
+        // Continue reading prioritizes .reading books over non-.reading opened books
         XCTAssertEqual(store.continueReadingBook?.id, bookReading.id)
 
-        // Opening a book promotes it as continueReadingBook
+        // Opening a .toRead book records lastOpenedAt, while .reading book still takes priority
         store.openBook(bookToRead)
-        XCTAssertEqual(store.continueReadingBook?.id, bookToRead.id)
+        XCTAssertEqual(store.continueReadingBook?.id, bookReading.id)
 
         let shelfFiction = try XCTUnwrap(store.createShelf(name: "Fiction"))
         let shelfEssais = try XCTUnwrap(store.createShelf(name: "Essais"))
@@ -439,13 +448,16 @@ final class LibraryStoreTests: XCTestCase {
 
         // Status & favorites filters
         store.selectedFilter = .all
-        XCTAssertEqual(store.filteredBooks.count, 3)
+        XCTAssertEqual(store.filteredBooks.count, 4)
 
         store.selectedFilter = .toRead
         XCTAssertEqual(store.filteredBooks.map(\.id), [bookToRead.id])
 
         store.selectedFilter = .reading
         XCTAssertEqual(store.filteredBooks.map(\.id), [bookReading.id])
+
+        store.selectedFilter = .paused
+        XCTAssertEqual(store.filteredBooks.map(\.id), [bookPaused.id])
 
         store.selectedFilter = .finished
         XCTAssertEqual(store.filteredBooks.map(\.id), [bookFinished.id])
@@ -463,13 +475,16 @@ final class LibraryStoreTests: XCTestCase {
 
         // Fresh LibraryStore backed by same vault & keyStore persists everything
         let reloadedStore = makeStore(keyStore: keyStore)
-        XCTAssertEqual(reloadedStore.books.count, 3)
+        XCTAssertEqual(reloadedStore.books.count, 4)
         XCTAssertEqual(reloadedStore.shelves.map(\.name), ["Fiction", "Essais"])
 
         let reloadedReading = try XCTUnwrap(reloadedStore.books.first { $0.id == bookReading.id })
         XCTAssertEqual(reloadedReading.status, .reading)
         XCTAssertTrue(reloadedReading.isFavorite)
         XCTAssertEqual(reloadedReading.shelfIDs, [shelfFiction.id])
+
+        let reloadedPaused = try XCTUnwrap(reloadedStore.books.first { $0.id == bookPaused.id })
+        XCTAssertEqual(reloadedPaused.status, .paused)
 
         let reloadedFinished = try XCTUnwrap(reloadedStore.books.first { $0.id == bookFinished.id })
         XCTAssertEqual(reloadedFinished.status, .finished)
@@ -676,5 +691,233 @@ final class LibraryStoreTests: XCTestCase {
         )
         XCTAssertEqual(recoveredBook.title, "Après réinitialisation")
         XCTAssertEqual(mismatchedStore.books.count, 1)
+    }
+
+    // MARK: - 9. Continue reading priority (excluding .paused & .finished)
+
+    @MainActor
+    func testContinueReadingBookExcludesPausedAndFinished() throws {
+        let store = makeStore()
+
+        let pausedBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 4, title: "En pause"), fileExtension: "pdf")
+        )
+        let finishedBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 3, title: "Terminé"), fileExtension: "pdf")
+        )
+        let toReadBook = try XCTUnwrap(
+            store.importData(EPUBTestFixture.makeEPUB(title: "À lire ouvert", chapterCount: 3), fileExtension: "epub")
+        )
+
+        store.setStatus(.paused, for: pausedBook.id)
+        store.setStatus(.finished, for: finishedBook.id)
+        store.openBook(pausedBook)
+        store.openBook(finishedBook)
+
+        // Neither .paused nor .finished qualifies for continueReadingBook
+        XCTAssertNil(store.continueReadingBook)
+
+        // Opening a .toRead book makes it the fallback when no .reading book exists
+        store.openBook(toReadBook)
+        XCTAssertEqual(store.continueReadingBook?.id, toReadBook.id)
+
+        // Once a book is .reading, it takes precedence over .toRead
+        let readingBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 6, title: "En cours"), fileExtension: "pdf")
+        )
+        store.setStatus(.reading, for: readingBook.id)
+        XCTAssertEqual(store.continueReadingBook?.id, readingBook.id)
+
+        // Pausing the reading book falls back to the opened .toRead book
+        store.setStatus(.paused, for: readingBook.id)
+        XCTAssertEqual(store.continueReadingBook?.id, toReadBook.id)
+    }
+
+    // MARK: - 10. Reading state status preservation & theme sync
+
+    @MainActor
+    func testSaveReadingStatePreservesStatusUnlessPositionAdvanced() throws {
+        let store = makeStore()
+
+        let pdfBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 5, title: "PDF Statut"), fileExtension: "pdf")
+        )
+        let epubBook = try XCTUnwrap(
+            store.importData(EPUBTestFixture.makeEPUB(title: "EPUB Statut", chapterCount: 4), fileExtension: "epub")
+        )
+
+        store.setStatus(.paused, for: pdfBook.id)
+        store.setStatus(.paused, for: epubBook.id)
+
+        // Saving with default didAdvancePosition: false preserves .paused
+        store.savePDFReadingState(
+            bookID: pdfBook.id,
+            currentPageIndex: 2,
+            preferredTheme: .nuit,
+            autoCropMargins: true
+        )
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.status, .paused)
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.currentPageIndex, 2)
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.preferredTheme, .nuit)
+
+        store.saveEPUBReadingState(
+            bookID: epubBook.id,
+            currentChapterIndex: 1,
+            chapterProgressFraction: 0.5,
+            preferredTheme: .sepia
+        )
+        XCTAssertEqual(store.books.first { $0.id == epubBook.id }?.status, .paused)
+        XCTAssertEqual(store.books.first { $0.id == epubBook.id }?.currentChapterIndex, 1)
+        XCTAssertEqual(store.books.first { $0.id == epubBook.id }?.preferredTheme, .sepia)
+
+        // Saving with didAdvancePosition: true updates status automatically
+        store.savePDFReadingState(
+            bookID: pdfBook.id,
+            currentPageIndex: 3,
+            preferredTheme: .nuit,
+            autoCropMargins: true,
+            didAdvancePosition: true
+        )
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.status, .reading)
+
+        store.saveEPUBReadingState(
+            bookID: epubBook.id,
+            currentChapterIndex: 3,
+            chapterProgressFraction: 1.0,
+            preferredTheme: .sepia,
+            didAdvancePosition: true
+        )
+        XCTAssertEqual(store.books.first { $0.id == epubBook.id }?.status, .finished)
+    }
+
+    @MainActor
+    func testSyncReadingThemesAcrossAppearanceModes() throws {
+        let store = makeStore()
+
+        let nilThemeBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 2, title: "Défaut"), fileExtension: "pdf")
+        )
+        let papierBook = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 3, title: "Papier"), fileExtension: "pdf")
+        )
+        let sepiaBook = try XCTUnwrap(
+            store.importData(EPUBTestFixture.makeEPUB(title: "Sépia", chapterCount: 2), fileExtension: "epub")
+        )
+
+        store.savePDFReadingState(
+            bookID: papierBook.id,
+            currentPageIndex: 0,
+            preferredTheme: .papier,
+            autoCropMargins: false
+        )
+        store.saveEPUBReadingState(
+            bookID: sepiaBook.id,
+            currentChapterIndex: 0,
+            chapterProgressFraction: 0.0,
+            preferredTheme: .sepia
+        )
+
+        store.syncReadingThemes(for: .dark)
+        XCTAssertEqual(store.readerPreferences.theme, .nuit)
+        XCTAssertEqual(store.books.first { $0.id == nilThemeBook.id }?.preferredTheme, .nuit)
+        XCTAssertEqual(store.books.first { $0.id == papierBook.id }?.preferredTheme, .nuit)
+        XCTAssertEqual(store.books.first { $0.id == sepiaBook.id }?.preferredTheme, .sepia)
+
+        store.syncReadingThemes(for: .light)
+        XCTAssertEqual(store.readerPreferences.theme, .papier)
+        XCTAssertEqual(store.books.first { $0.id == nilThemeBook.id }?.preferredTheme, .papier)
+        XCTAssertEqual(store.books.first { $0.id == papierBook.id }?.preferredTheme, .papier)
+        XCTAssertEqual(store.books.first { $0.id == sepiaBook.id }?.preferredTheme, .sepia)
+    }
+
+    // MARK: - 11. Batch shelf state, non-destructive move, and batch deletion
+
+    @MainActor
+    func testBatchShelfSelectionStateAndNonDestructiveApplyBatchShelfChanges() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+
+        let shelfA = try XCTUnwrap(store.createShelf(name: "Romans"))
+        let shelfB = try XCTUnwrap(store.createShelf(name: "Essais"))
+        let shelfC = try XCTUnwrap(store.createShelf(name: "Histoire"))
+        let unknownShelfID = UUID()
+
+        let book1 = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 2, title: "Livre 1"), fileExtension: "pdf")
+        )
+        let book2 = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 3, title: "Livre 2"), fileExtension: "pdf")
+        )
+        let book3 = try XCTUnwrap(
+            store.importData(EPUBTestFixture.makeEPUB(title: "Livre 3", chapterCount: 2), fileExtension: "epub")
+        )
+
+        // book1: [A, B], book2: [A], book3: [C] (untouched by batch)
+        store.setShelves([shelfA.id, shelfB.id], forBook: book1.id)
+        store.setShelves([shelfA.id], forBook: book2.id)
+        store.setShelves([shelfC.id], forBook: book3.id)
+
+        let selectedPair = store.books.filter { $0.id == book1.id || $0.id == book2.id }
+        XCTAssertEqual(LibraryStore.batchShelfState(shelfID: shelfA.id, books: []), .none)
+        XCTAssertEqual(LibraryStore.batchShelfState(shelfID: shelfA.id, books: selectedPair), .all)
+        XCTAssertEqual(LibraryStore.batchShelfState(shelfID: shelfB.id, books: selectedPair), .partial)
+        XCTAssertEqual(LibraryStore.batchShelfState(shelfID: shelfC.id, books: selectedPair), .none)
+
+        // Add C (and an invalid shelf ID) + remove A; leave partial shelf B untouched!
+        store.applyBatchShelfChanges(
+            bookIDs: Set([book1.id, book2.id]),
+            addShelfIDs: Set([shelfC.id, unknownShelfID]),
+            removeShelfIDs: Set([shelfA.id])
+        )
+
+        let updated1 = try XCTUnwrap(store.books.first { $0.id == book1.id })
+        let updated2 = try XCTUnwrap(store.books.first { $0.id == book2.id })
+        let updated3 = try XCTUnwrap(store.books.first { $0.id == book3.id })
+
+        // book1 keeps B (partial shelf preserved), loses A, gains C (no unknownShelfID)
+        XCTAssertEqual(updated1.shelfIDs, [shelfB.id, shelfC.id])
+        // book2 had no B, loses A, gains C
+        XCTAssertEqual(updated2.shelfIDs, [shelfC.id])
+        // book3 was not in selection and remains untouched
+        XCTAssertEqual(updated3.shelfIDs, [shelfC.id])
+
+        // Verify persistence across reload
+        let reloaded = makeStore(keyStore: keyStore)
+        XCTAssertEqual(reloaded.books.first { $0.id == book1.id }?.shelfIDs, [shelfB.id, shelfC.id])
+        XCTAssertEqual(reloaded.books.first { $0.id == book2.id }?.shelfIDs, [shelfC.id])
+    }
+
+    @MainActor
+    func testBatchDeleteBooksRemovesVaultFilesAndClearsSelection() throws {
+        let store = makeStore()
+
+        let book1 = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 2, title: "Lot 1"), fileExtension: "pdf")
+        )
+        let book2 = try XCTUnwrap(
+            store.importData(EPUBTestFixture.makeEPUB(title: "Lot 2", chapterCount: 2), fileExtension: "epub")
+        )
+        let book3 = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 3, title: "Lot 3"), fileExtension: "pdf")
+        )
+
+        XCTAssertNotNil(store.thumbnailData(for: book1.id))
+        XCTAssertNotNil(store.thumbnailData(for: book2.id))
+
+        store.openBook(book1)
+        XCTAssertEqual(store.selectedBookToOpen?.id, book1.id)
+
+        store.deleteBooks(ids: Set([book1.id, book2.id]))
+
+        XCTAssertNil(store.errorMessage)
+        XCTAssertNil(store.selectedBookToOpen)
+        XCTAssertEqual(store.books.map(\.id), [book3.id])
+        XCTAssertNil(store.thumbnailData(for: book1.id))
+        XCTAssertNil(store.thumbnailData(for: book2.id))
+
+        let fileManager = FileManager.default
+        XCTAssertFalse(fileManager.fileExists(atPath: vaultDirectory.appendingPathComponent("pdfs/\(book1.id.uuidString).enc").path))
+        XCTAssertFalse(fileManager.fileExists(atPath: vaultDirectory.appendingPathComponent("epubs/\(book2.id.uuidString).enc").path))
+        XCTAssertTrue(fileManager.fileExists(atPath: vaultDirectory.appendingPathComponent("pdfs/\(book3.id.uuidString).enc").path))
     }
 }

@@ -3,6 +3,7 @@ import Foundation
 enum ReadingStatus: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case toRead
     case reading
+    case paused
     case finished
 
     var id: String { rawValue }
@@ -13,6 +14,8 @@ enum ReadingStatus: String, Codable, CaseIterable, Identifiable, Hashable, Senda
             return "À lire"
         case .reading:
             return "En cours"
+        case .paused:
+            return "En pause"
         case .finished:
             return "Terminé"
         }
