@@ -330,10 +330,15 @@ extension EPUBPageWebView {
 
             if previousPageTrigger != lastPreviousPageTrigger {
                 lastPreviousPageTrigger = previousPageTrigger
-                if state.isHUDVisible {
-                    state.isHUDVisible = false
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        return
+                    }
+                    if self.state.isHUDVisible {
+                        self.state.isHUDVisible = false
+                    }
+                    self.turnToPreviousPage()
                 }
-                turnToPreviousPage()
             }
         }
 
@@ -346,7 +351,8 @@ extension EPUBPageWebView {
                 return
             }
 
-            guard let ruleListStore = WKContentRuleListStore.default() else {
+            let ruleListStore: WKContentRuleListStore? = WKContentRuleListStore.default()
+            guard let ruleListStore else {
                 isContentRuleListReady = true
                 VaultLogger.warning("WKContentRuleListStore unavailable; relying on CSP and navigation policy")
                 return
@@ -743,7 +749,7 @@ extension EPUBPageWebView {
             """
 
             do {
-                let rawResult = try await webView.evaluateJavaScript(script, in: nil, in: .defaultClient)
+                let rawResult = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
                 guard loadGeneration == generation else {
                     return
                 }
@@ -849,7 +855,7 @@ extension EPUBPageWebView {
             """
 
             Task { @MainActor in
-                _ = try? await webView.evaluateJavaScript(script, in: nil, in: .defaultClient)
+                _ = try? await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
             }
         }
 
@@ -945,7 +951,7 @@ extension EPUBPageWebView {
                 let isLinkTap = (try? await webView.evaluateJavaScript(
                     hitTestScript,
                     in: nil,
-                    in: .defaultClient
+                    contentWorld: .defaultClient
                 )) as? Bool ?? false
 
                 guard self.loadGeneration == capturedGeneration, !isLinkTap else {
