@@ -13,6 +13,7 @@ struct PDFReaderView: View {
     @State private var activeNavigationTab: ReaderNavigationTab? = nil
     @State private var isSearchPresented: Bool = false
     @State private var pdfPageTextCache: [Int: String] = [:]
+    @State private var searchCacheGeneration: Int = 0
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
@@ -192,6 +193,7 @@ struct PDFReaderView: View {
                 bookTitle: readerState.bookTitle,
                 performSearch: { query in
                     sessionTracker.registerActivity()
+                    let gen = searchCacheGeneration
                     let totalPages = readerState.pageCount
                     let state = readerState
                     let cacheBox = PDFPageTextCacheBox(pages: pdfPageTextCache)
@@ -211,7 +213,7 @@ struct PDFReaderView: View {
                             }
                         }
                     )
-                    if !isDismissing {
+                    if !isDismissing && scenePhase == .active && searchCacheGeneration == gen {
                         pdfPageTextCache = cacheBox.pages
                     }
                     return found
@@ -246,6 +248,7 @@ struct PDFReaderView: View {
         .onDisappear {
             isDismissing = true
             dismissBookmarkToast()
+            searchCacheGeneration &+= 1
             pdfPageTextCache.removeAll()
             sessionTracker.stopAndFlush()
             readerState.onUserActivity = nil
@@ -258,6 +261,7 @@ struct PDFReaderView: View {
                 readerState.persistReadingState()
             case .background:
                 sessionTracker.handleScenePhaseInactiveOrBackground()
+                searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 readerState.persistReadingState()
             case .active:
@@ -483,11 +487,14 @@ struct PDFReaderView: View {
 
     private func showBookmarkFeedback(added: Bool) {
         bookmarkToastTask?.cancel()
-        bookmarkFeedbackMessage = added ? "Marque-page ajouté" : "Marque-page retiré"
+        let message = added ? "Marque-page ajouté" : "Marque-page retiré"
+        bookmarkFeedbackMessage = message
         bookmarkFeedbackShowsViewAction = added
+        UIAccessibility.post(notification: .announcement, argument: message)
 
+        let durationNanos: UInt64 = UIAccessibility.isVoiceOverRunning ? 4_000_000_000 : 2_500_000_000
         bookmarkToastTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: durationNanos)
             guard !Task.isCancelled else {
                 return
             }
@@ -552,6 +559,7 @@ struct PDFReaderView: View {
     private func closeReader() {
         isDismissing = true
         dismissBookmarkToast()
+        searchCacheGeneration &+= 1
         pdfPageTextCache.removeAll()
         sessionTracker.stopAndFlush()
         readerState.onUserActivity = nil

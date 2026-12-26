@@ -451,23 +451,35 @@ struct EPUBReaderView: View {
 
     private func handleToggleBookmark() {
         sessionTracker.registerActivity()
+        let excerpt: String?
+        if let cachedText = epubSearchTextCache[readerState.currentChapterIndex] {
+            excerpt = BookSearchEngine.makeEPUBExcerpt(
+                fromPlainText: cachedText,
+                progressFraction: readerState.chapterProgressFraction
+            )
+        } else {
+            excerpt = readerState.currentChapterExcerpt()
+        }
         let saved = store.toggleEPUBBookmark(
             bookID: readerState.bookID,
             chapterIndex: readerState.currentChapterIndex,
             chapterProgressFraction: readerState.chapterProgressFraction,
             chapterTitle: readerState.currentChapter?.title,
-            excerpt: readerState.currentChapterExcerpt()
+            excerpt: excerpt
         )
         showBookmarkFeedback(added: saved != nil)
     }
 
     private func showBookmarkFeedback(added: Bool) {
         bookmarkToastTask?.cancel()
-        bookmarkFeedbackMessage = added ? "Marque-page ajouté" : "Marque-page retiré"
+        let message = added ? "Marque-page ajouté" : "Marque-page retiré"
+        bookmarkFeedbackMessage = message
         bookmarkFeedbackShowsViewAction = added
+        UIAccessibility.post(notification: .announcement, argument: message)
 
+        let durationNanos: UInt64 = UIAccessibility.isVoiceOverRunning ? 4_000_000_000 : 2_500_000_000
         bookmarkToastTask = Task {
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: durationNanos)
             guard !Task.isCancelled else {
                 return
             }

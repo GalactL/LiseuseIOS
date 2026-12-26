@@ -388,7 +388,6 @@ final class EPUBReaderState {
         progressFraction: Double,
         persist: Bool = true
     ) {
-        onUserActivity?()
         let safePageCount = max(1, pageCount)
         let clampedPageIndex = min(max(pageIndex, 0), safePageCount - 1)
         let clampedProgress = Self.clampedFraction(progressFraction)

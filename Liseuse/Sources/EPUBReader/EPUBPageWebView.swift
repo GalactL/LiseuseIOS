@@ -1036,6 +1036,19 @@ extension EPUBPageWebView {
                 var i = 0;
                 while (i < raw.length) {
                   var code = raw.charCodeAt(i);
+                  if (code < 0x80) {
+                    if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11) {
+                      if (foldedChars.length > 0 && foldedChars[foldedChars.length - 1] !== ' ') {
+                        foldedChars.push(' ');
+                        charMap.push({ node: current, start: i, end: i + 1 });
+                      }
+                    } else {
+                      foldedChars.push(String.fromCharCode(code >= 65 && code <= 90 ? code + 32 : code));
+                      charMap.push({ node: current, start: i, end: i + 1 });
+                    }
+                    i += 1;
+                    continue;
+                  }
                   var step = 1;
                   if (code >= 0xD800 && code <= 0xDBFF && i + 1 < raw.length) {
                     var nextCode = raw.charCodeAt(i + 1);
@@ -1115,7 +1128,6 @@ extension EPUBPageWebView {
                 mark.style.background = 'rgba(232, 185, 49, 0.48)';
                 mark.style.color = 'inherit';
                 mark.style.borderRadius = '3px';
-                mark.style.padding = '0 1px';
                 try {
                   range.surroundContents(mark);
                 } catch (e) {

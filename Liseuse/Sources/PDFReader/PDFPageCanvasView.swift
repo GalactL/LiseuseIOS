@@ -403,12 +403,20 @@ extension PDFPageCanvasView {
             lastAppliedHighlightID = searchHighlight.id
 
             guard let page = safePage(at: searchHighlight.pageIndex, in: document) else {
-                state.clearPendingSearchHighlight(id: searchHighlight.id)
+                let highlightID = searchHighlight.id
+                Task { @MainActor [weak self] in
+                    self?.state.clearPendingSearchHighlight(id: highlightID)
+                }
                 return
             }
 
             var resolvedSelection: PDFSelection? = nil
-            if searchHighlight.matchRangeLength > 0 {
+            let charCount = min(page.numberOfCharacters, page.string?.utf16.count ?? page.numberOfCharacters)
+            let isRangeValid = searchHighlight.matchRangeLocation >= 0
+                && searchHighlight.matchRangeLength > 0
+                && searchHighlight.matchRangeLocation <= charCount
+                && searchHighlight.matchRangeLength <= charCount - searchHighlight.matchRangeLocation
+            if isRangeValid {
                 let candidate = page.selection(
                     for: NSRange(
                         location: searchHighlight.matchRangeLocation,
@@ -441,7 +449,10 @@ extension PDFPageCanvasView {
 
             guard let selection = resolvedSelection else {
                 pdfView.highlightedSelections = nil
-                state.clearPendingSearchHighlight(id: searchHighlight.id)
+                let highlightID = searchHighlight.id
+                Task { @MainActor [weak self] in
+                    self?.state.clearPendingSearchHighlight(id: highlightID)
+                }
                 return
             }
 
