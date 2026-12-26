@@ -12,6 +12,7 @@ struct EPUBReaderHUDView: View {
     let onOpenOutline: () -> Void
     let onOpenSearch: () -> Void
     let onOpenBookActions: () -> Void
+    let remainingTimeText: String?
 
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
@@ -25,7 +26,8 @@ struct EPUBReaderHUDView: View {
         onOpenBookmarks: @escaping () -> Void = {},
         onOpenOutline: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
-        onOpenBookActions: @escaping () -> Void = {}
+        onOpenBookActions: @escaping () -> Void = {},
+        remainingTimeText: String? = nil
     ) {
         self.state = state
         self.onClose = onClose
@@ -36,6 +38,7 @@ struct EPUBReaderHUDView: View {
         self.onOpenOutline = onOpenOutline
         self.onOpenSearch = onOpenSearch
         self.onOpenBookActions = onOpenBookActions
+        self.remainingTimeText = remainingTimeText
     }
 
     private var glass: ReaderGlassPalette {
@@ -241,11 +244,13 @@ struct EPUBReaderHUDView: View {
                     chapterSummaryLabel
                     Spacer(minLength: 8)
                     pageAndPercentageLabels
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     chapterSummaryLabel
                     pageAndPercentageLabels
+                        .minimumScaleFactor(0.8)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -284,6 +289,14 @@ struct EPUBReaderHUDView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var trimmedRemainingTimeText: String? {
+        guard let remainingTimeText else {
+            return nil
+        }
+        let trimmed = remainingTimeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private var pageAndPercentageLabels: some View {
         HStack(spacing: 6) {
             if showsRealChapterPageCount {
@@ -302,8 +315,19 @@ struct EPUBReaderHUDView: View {
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .foregroundStyle(glass.accentText)
                 .lineLimit(1)
+
+            if let remaining = trimmedRemainingTimeText {
+                Text("·")
+                    .font(.caption)
+                    .foregroundStyle(glass.textSecondary)
+                    .accessibilityHidden(true)
+
+                Text(remaining)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(glass.textSecondary)
+                    .lineLimit(1)
+            }
         }
-        .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)
     }
 }

@@ -28,6 +28,7 @@ final class EPUBReaderState {
     private(set) var currentPageInChapter: Int = 0
     private(set) var totalPagesInChapter: Int = 1
     private(set) var pendingChapterLoadStartsAtEnd: Bool = false
+    private(set) var chapterWordCounts: [Int] = []
 
     var theme: ReadingTheme
     var fontFamily: ReaderFontFamily
@@ -70,6 +71,7 @@ final class EPUBReaderState {
 
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
+    @ObservationIgnored private weak var wordCountedSession: DecryptedEPUBSession? = nil
 
     var package: EPUBPackage? {
         session?.package
@@ -231,6 +233,7 @@ final class EPUBReaderState {
     func open() {
         isClosedByUser = false
         if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
+            refreshChapterWordCountsIfNeeded()
             return
         }
 
@@ -251,9 +254,12 @@ final class EPUBReaderState {
             chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
             hasOpenedSession = true
             errorMessage = nil
+            refreshChapterWordCountsIfNeeded()
             persistCurrentBookState(didAdvancePosition: false)
         } catch {
             session = nil
+            chapterWordCounts = []
+            wordCountedSession = nil
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to open decrypted EPUB session", code: "epub_open")
         }
@@ -266,6 +272,8 @@ final class EPUBReaderState {
         }
         session?.close()
         session = nil
+        chapterWordCounts = []
+        wordCountedSession = nil
         pendingFragmentJump = nil
         pendingSearchHighlight = nil
         hasOpenedSession = false
@@ -277,6 +285,8 @@ final class EPUBReaderState {
         }
         session?.close()
         session = nil
+        chapterWordCounts = []
+        wordCountedSession = nil
     }
 
     func handleScenePhaseActive() {
@@ -301,11 +311,62 @@ final class EPUBReaderState {
             chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
             hasOpenedSession = true
             errorMessage = nil
+            refreshChapterWordCountsIfNeeded()
         } catch {
             session = nil
+            chapterWordCounts = []
+            wordCountedSession = nil
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to reopen decrypted EPUB session on foreground", code: "epub_reopen")
         }
+    }
+
+    // MARK: - Reading ETA Word Counts
+
+    func refreshChapterWordCountsIfNeeded() {
+        guard let session,
+              !session.isClosed,
+              let epubPackage = session.package else {
+            chapterWordCounts = []
+            wordCountedSession = nil
+            return
+        }
+
+        if wordCountedSession === session,
+           chapterWordCounts.count == epubPackage.chapters.count {
+            return
+        }
+
+        var counts: [Int] = []
+        counts.reserveCapacity(epubPackage.chapters.count)
+        for chapter in epubPackage.chapters {
+            if let data = try? session.resourceData(at: chapter.archivePath),
+               let html = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .isoLatin1) {
+                let plainText = BookSearchEngine.extractPlainText(fromHTML: html)
+                counts.append(ReadingETACalculator.wordCount(inPlainText: plainText))
+            } else {
+                counts.append(0)
+            }
+        }
+        chapterWordCounts = counts
+        wordCountedSession = session
+    }
+
+    func readingETAEstimate(
+        book: Book,
+        readingSessions: [ReadingSession]
+    ) -> ReadingETAEstimate? {
+        guard !chapterWordCounts.isEmpty else {
+            return nil
+        }
+        return ReadingETACalculator.estimateEPUB(
+            chapterWordCounts: chapterWordCounts,
+            currentChapterIndex: currentChapterIndex,
+            chapterProgressFraction: chapterProgressFraction,
+            recentSessions: readingSessions,
+            book: book
+        )
     }
 
     // MARK: - Navigation & Pagination
