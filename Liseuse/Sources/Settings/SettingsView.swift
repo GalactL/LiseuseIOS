@@ -6,10 +6,16 @@ struct SettingsView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
     init(webSourcesStore: WebSourcesStore) {
         self._webSourcesStore = Bindable(wrappedValue: webSourcesStore)
+    }
+
+    private var activeReadingDisplayPrefs: ReadingDisplayPreferencesStore {
+        readingDisplayPrefs ?? fallbackReadingDisplayPrefs
     }
 
     private var palette: LiquidGlassPalette {
@@ -58,6 +64,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     appearanceSection
+                    readingSection
                     publicSourcesSection
                     authorizedSourcesSection
                     securitySection
@@ -180,7 +187,26 @@ struct SettingsView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    // MARK: - Section 2: Sources publiques intégrées
+    // MARK: - Section 2: Lecture
+
+    private var readingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Lecture")
+
+            ReaderRemainingTimeSettingsSection(
+                preferences: activeReadingDisplayPrefs,
+                primaryColor: palette.textPrimary,
+                secondaryColor: palette.textSecondary,
+                accentColor: palette.accentFill,
+                hairlineColor: palette.hairline,
+                showsHeader: false
+            )
+            .padding(16)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        }
+    }
+
+    // MARK: - Section 3: Sources publiques intégrées
 
     private var publicSourcesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -206,7 +232,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Section 3: Sites autorisés
+    // MARK: - Section 4: Sites autorisés
 
     private var authorizedSourcesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -248,7 +274,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Section 4: Sécurité et confidentialité
+    // MARK: - Section 5: Sécurité et confidentialité
 
     private var securitySection: some View {
         VStack(alignment: .leading, spacing: 10) {

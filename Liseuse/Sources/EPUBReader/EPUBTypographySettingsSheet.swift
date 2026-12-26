@@ -8,9 +8,21 @@ struct EPUBTypographySettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
+    @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
 
     init(state: EPUBReaderState) {
         self.state = state
+        _fallbackReadingPrefs = State(initialValue: ReadingDisplayPreferencesStore())
+    }
+
+    private var activeReadingPrefs: ReadingDisplayPreferencesStore {
+        readingDisplayPrefs ?? fallbackReadingPrefs
+    }
+
+    private var activeOrientationLock: ReaderOrientationLockController {
+        orientationLock ?? ReaderOrientationLockController.shared
     }
 
     private var theme: ReadingTheme {
@@ -90,6 +102,8 @@ struct EPUBTypographySettingsSheet: View {
                         fontSizeSection
                         lineSpacingSection
                         pinchFontResizeSection
+                        remainingTimeSection
+                        orientationLockSection
                         if let eyeProtection {
                             eyeProtectionSection(controller: eyeProtection)
                         }
@@ -344,6 +358,31 @@ struct EPUBTypographySettingsSheet: View {
             }
             .tint(glass.accentFill)
         }
+        .padding(14)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var remainingTimeSection: some View {
+        ReaderRemainingTimeSettingsSection(
+            preferences: activeReadingPrefs,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
+            hairlineColor: glass.hairline,
+            showsHeader: true
+        )
+        .padding(14)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var orientationLockSection: some View {
+        ReaderOrientationSettingsSection(
+            controller: activeOrientationLock,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
+            showsHeader: true
+        )
         .padding(14)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }

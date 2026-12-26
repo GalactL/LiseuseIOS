@@ -7,11 +7,23 @@ struct PDFDisplaySettingsSheet: View {
     let state: PDFReaderState
 
     @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
+    @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
     init(state: PDFReaderState) {
         self.state = state
+    }
+
+    private var activeReadingPrefs: ReadingDisplayPreferencesStore {
+        readingDisplayPrefs ?? fallbackReadingPrefs
+    }
+
+    private var activeOrientationLock: ReaderOrientationLockController {
+        orientationLock ?? fallbackOrientationLock
     }
 
     private var theme: ReadingTheme {
@@ -67,6 +79,8 @@ struct PDFDisplaySettingsSheet: View {
                         autoCropSection
                         transitionSection
                         eyeProtectionSection
+                        remainingTimeSection
+                        orientationLockSection
                         if showsTwoUpToggle {
                             twoUpSection
                         }
@@ -201,6 +215,31 @@ struct PDFDisplaySettingsSheet: View {
             accentColor: glass.accentFill,
             accentTextColor: glass.accentText,
             hairlineColor: glass.hairline,
+            showsHeader: true
+        )
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var remainingTimeSection: some View {
+        ReaderRemainingTimeSettingsSection(
+            preferences: activeReadingPrefs,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
+            hairlineColor: glass.hairline,
+            showsHeader: true
+        )
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var orientationLockSection: some View {
+        ReaderOrientationSettingsSection(
+            controller: activeOrientationLock,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
             showsHeader: true
         )
         .padding(16)

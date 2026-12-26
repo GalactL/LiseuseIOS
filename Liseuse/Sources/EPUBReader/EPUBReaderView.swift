@@ -24,17 +24,46 @@ struct EPUBReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
+    @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
+    @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
+    @State private var hasEnteredOrientationLock: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
 
     init(book: Book, store: LibraryStore) {
         self.store = store
         self.initialBook = book
         _readerState = State(initialValue: EPUBReaderState(book: book, store: store))
         _sessionTracker = State(initialValue: ReadingSessionTracker(bookID: book.id, store: store))
+        _fallbackReadingPrefs = State(initialValue: ReadingDisplayPreferencesStore())
+    }
+
+    private var activeReadingPrefs: ReadingDisplayPreferencesStore {
+        readingDisplayPrefs ?? fallbackReadingPrefs
+    }
+
+    private var activeOrientationLock: ReaderOrientationLockController {
+        orientationLock ?? ReaderOrientationLockController.shared
+    }
+
+    private var liveBook: Book {
+        store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
+    }
+
+    private var currentETA: ReadingETAEstimate? {
+        readerState.readingETAEstimate(
+            book: liveBook,
+            readingSessions: store.readingSessions
+        )
+    }
+
+    private var footerProgressText: String {
+        "Ch. \(readerState.currentChapterIndex + 1) · \(readerState.metrics.percentageText)"
     }
 
     private var isCurrentPositionBookmarked: Bool {
@@ -68,7 +97,11 @@ struct EPUBReaderView: View {
                         EPUBPageWebView(
                             state: readerState,
                             twoColumns: twoColumns,
-                            previousPageTrigger: previousPageTrigger
+                            previousPageTrigger: previousPageTrigger,
+                            onRequestDictionaryLookup: { term in
+                                sessionTracker.registerActivity()
+                                dictionaryLookupRequest = DictionaryLookupRequest(term: term)
+                            }
                         )
                         .ignoresSafeArea()
 
@@ -85,6 +118,22 @@ struct EPUBReaderView: View {
                     } else if let previewSize = pinchPillSizePoints {
                         pinchFontSizeIndicatorPill(fontSizePoints: previewSize)
                             .transition(.opacity)
+                    }
+
+                    if readerState.session != nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            ReaderDiscreteFooterBar(
+                                preferences: activeReadingPrefs,
+                                estimate: currentETA,
+                                progressText: footerProgressText,
+                                textColor: glass.textPrimary,
+                                isHUDVisible: readerState.isHUDVisible,
+                                onCycleTap: {
+                                    sessionTracker.registerActivity()
+                                }
+                            )
+                        }
                     }
 
                     EPUBReaderHUDView(
@@ -115,9 +164,9 @@ struct EPUBReaderView: View {
                         onOpenBookActions: {
                             sessionTracker.registerActivity()
                             dismissBookmarkToast()
-                            actionMenuBook = store.books.first(where: { $0.id == readerState.bookID })
-                                ?? initialBook
-                        }
+                            actionMenuBook = liveBook
+                        },
+                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: currentETA)
                     )
                     .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
@@ -125,7 +174,12 @@ struct EPUBReaderView: View {
                         VStack {
                             Spacer(minLength: 0)
                             bookmarkFeedbackToast(message: feedbackMessage)
-                                .padding(.bottom, readerState.isHUDVisible ? 116 : 32)
+                                .padding(
+                                    .bottom,
+                                    readerState.isHUDVisible
+                                        ? 116
+                                        : (activeReadingPrefs.isRemainingTimeEnabled ? 46 : 32)
+                                )
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
@@ -149,6 +203,7 @@ struct EPUBReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
+                exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 dismissPinchPill()
                 epubSearchTextCache.removeAll()
@@ -157,9 +212,14 @@ struct EPUBReaderView: View {
                 dismiss()
             }
         )
+        .sheet(item: $dictionaryLookupRequest) { request in
+            OfflineDictionarySheet(term: request.term, theme: readerState.theme)
+        }
         .sheet(isPresented: $isTypographySettingsPresented) {
             applyingEyeProtection {
                 EPUBTypographySettingsSheet(state: readerState)
+                    .environment(activeReadingPrefs)
+                    .environment(activeOrientationLock)
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -259,6 +319,7 @@ struct EPUBReaderView: View {
         }
         .onAppear {
             isDismissing = false
+            enterOrientationLockIfNeeded()
             if let screen = activeScreen() {
                 readerState.brightness = Double(screen.brightness)
             }
@@ -271,6 +332,7 @@ struct EPUBReaderView: View {
         }
         .onDisappear {
             isDismissing = true
+            exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             dismissPinchPill()
             epubSearchTextCache.removeAll()
@@ -621,8 +683,25 @@ struct EPUBReaderView: View {
         .padding(.horizontal, 20)
     }
 
+    private func enterOrientationLockIfNeeded() {
+        guard !hasEnteredOrientationLock else {
+            return
+        }
+        hasEnteredOrientationLock = true
+        activeOrientationLock.enterReader()
+    }
+
+    private func exitOrientationLockIfNeeded() {
+        guard hasEnteredOrientationLock else {
+            return
+        }
+        hasEnteredOrientationLock = false
+        activeOrientationLock.exitReader()
+    }
+
     private func closeReader() {
         isDismissing = true
+        exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         dismissPinchPill()
         epubSearchTextCache.removeAll()
