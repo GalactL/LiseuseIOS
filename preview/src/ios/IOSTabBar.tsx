@@ -21,6 +21,8 @@ export interface IOSTabBarProps {
   activeTab: AppTabId;
   onSelectTab: (tab: AppTabId) => void;
   safeAreaBottom: number;
+  safeAreaLeft?: number;
+  safeAreaRight?: number;
 }
 
 /**
@@ -30,6 +32,8 @@ export function IOSTabBar({
   activeTab,
   onSelectTab,
   safeAreaBottom,
+  safeAreaLeft = 0,
+  safeAreaRight = 0,
 }: IOSTabBarProps): React.ReactElement {
   return (
     <nav
@@ -42,8 +46,8 @@ export function IOSTabBar({
         gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
         paddingTop: 6,
         paddingBottom: Math.max(8, safeAreaBottom > 0 ? safeAreaBottom - 10 : 8),
-        paddingLeft: 4,
-        paddingRight: 4,
+        paddingLeft: 4 + safeAreaLeft,
+        paddingRight: 4 + safeAreaRight,
         backgroundColor: 'rgba(250, 248, 244, 0.90)',
         backdropFilter: 'blur(20px)',
         WebkitBackdropFilter: 'blur(20px)',

@@ -192,37 +192,52 @@ export function LiseuseSimulatorShell(): React.ReactElement {
               backgroundColor: EDITORIAL_PALETTE.papier,
             }}
           >
-            {activeTab === 'bibliotheque' && (
-              <LibraryScreen
-                safeAreaTop={safeAreas.top}
-                onTriggerLocalImport={triggerLocalImport}
-              />
-            )}
+            <div
+              data-testid="app-tab-content"
+              style={{
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                minHeight: 0,
+                backgroundColor: EDITORIAL_PALETTE.papier,
+                paddingLeft: safeAreas.left,
+                paddingRight: safeAreas.right,
+              }}
+            >
+              {activeTab === 'bibliotheque' && (
+                <LibraryScreen
+                  safeAreaTop={safeAreas.top}
+                  onTriggerLocalImport={triggerLocalImport}
+                />
+              )}
 
-            {activeTab === 'sources' && (
-              <WebSourcesScreen
-                safeAreas={safeAreas}
-                onOpenAuthorizedSourcesSettings={handleOpenAuthorizedSourcesFromSourcesTab}
-              />
-            )}
+              {activeTab === 'sources' && (
+                <WebSourcesScreen
+                  safeAreas={safeAreas}
+                  onOpenAuthorizedSourcesSettings={handleOpenAuthorizedSourcesFromSourcesTab}
+                />
+              )}
 
-            {activeTab === 'statistiques' && (
-              <StatisticsScreen safeAreaTop={safeAreas.top} />
-            )}
+              {activeTab === 'statistiques' && (
+                <StatisticsScreen safeAreaTop={safeAreas.top} />
+              )}
 
-            {activeTab === 'reglages' && (
-              <SettingsScreen
-                safeAreaTop={safeAreas.top}
-                isAuthorizedSourcesPushed={isAuthorizedSourcesPushed}
-                onPushAuthorizedSources={() => setIsAuthorizedSourcesPushed(true)}
-                onPopAuthorizedSources={() => setIsAuthorizedSourcesPushed(false)}
-              />
-            )}
+              {activeTab === 'reglages' && (
+                <SettingsScreen
+                  safeAreaTop={safeAreas.top}
+                  isAuthorizedSourcesPushed={isAuthorizedSourcesPushed}
+                  onPushAuthorizedSources={() => setIsAuthorizedSourcesPushed(true)}
+                  onPopAuthorizedSources={() => setIsAuthorizedSourcesPushed(false)}
+                />
+              )}
+            </div>
 
             <IOSTabBar
               activeTab={activeTab}
               onSelectTab={handleSelectTab}
               safeAreaBottom={safeAreas.bottom}
+              safeAreaLeft={safeAreas.left}
+              safeAreaRight={safeAreas.right}
             />
           </div>
 

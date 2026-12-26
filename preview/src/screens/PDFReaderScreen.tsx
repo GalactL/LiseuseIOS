@@ -347,6 +347,7 @@ export function PDFReaderScreen({
 
     singleTapTimerRef.current = window.setTimeout(() => {
       singleTapTimerRef.current = null;
+      lastTapTimeRef.current = 0;
       if (shouldTurnPrev) {
         goPrevPage();
       } else if (shouldTurnNext) {

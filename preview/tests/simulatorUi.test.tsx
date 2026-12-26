@@ -68,22 +68,38 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
 
   it('switches iPhone device sizes and Portrait/Landscape orientation', () => {
     const bezel = container.querySelector('[data-testid="iphone-hardware-bezel"]');
+    const tabContent = container.querySelector('[data-testid="app-tab-content"]') as HTMLElement;
+    const tabBar = container.querySelector('[role="tablist"]') as HTMLElement;
     expect(bezel?.getAttribute('data-device')).toBe('standard');
     expect(bezel?.getAttribute('data-orientation')).toBe('portrait');
+    expect(tabContent.style.paddingLeft).toBe('0px');
+    expect(tabContent.style.paddingRight).toBe('0px');
+    expect(tabBar.style.paddingLeft).toBe('4px');
+    expect(tabBar.style.paddingRight).toBe('4px');
 
     click(findButtonByText(container, 'iPhone SE (compact)'));
     expect(bezel?.getAttribute('data-device')).toBe('se');
     expect(container.querySelector('[data-testid="dynamic-island"]')).toBeNull();
 
+    click(findButtonByText(container, 'Paysage'));
+    expect(bezel?.getAttribute('data-orientation')).toBe('landscape');
+    expect(tabContent.style.paddingLeft).toBe('0px');
+    expect(tabContent.style.paddingRight).toBe('0px');
+
     click(findButtonByText(container, 'iPhone 16 Pro Max'));
     expect(bezel?.getAttribute('data-device')).toBe('promax');
     expect(container.querySelector('[data-testid="dynamic-island"]')).not.toBeNull();
-
-    click(findButtonByText(container, 'Paysage'));
-    expect(bezel?.getAttribute('data-orientation')).toBe('landscape');
+    expect(tabContent.style.paddingLeft).toBe('52px');
+    expect(tabContent.style.paddingRight).toBe('52px');
+    expect(tabBar.style.paddingLeft).toBe('56px');
+    expect(tabBar.style.paddingRight).toBe('56px');
 
     click(findButtonByText(container, 'Portrait'));
     expect(bezel?.getAttribute('data-orientation')).toBe('portrait');
+    expect(tabContent.style.paddingLeft).toBe('0px');
+    expect(tabContent.style.paddingRight).toBe('0px');
+    expect(tabBar.style.paddingLeft).toBe('4px');
+    expect(tabBar.style.paddingRight).toBe('4px');
   });
 
   it('switches across all 4 tabs and pushes/pops Sites autorisés in Settings', () => {
@@ -537,9 +553,24 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
       });
       expect(container.textContent).toContain('Page 3 / 8');
       act(() => {
-        vi.advanceTimersByTime(250);
+        vi.advanceTimersByTime(240);
       });
       expect(container.textContent).toContain('Page 4 / 8');
+
+      // A second tap arriving at 240ms (between 220ms and 280ms) must NOT trigger double-tap zoom
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+      });
+      expect(container.textContent).not.toContain('220 % · Réinitialiser');
+      act(() => {
+        vi.advanceTimersByTime(240);
+      });
+      expect(container.textContent).toContain('Page 5 / 8');
     } finally {
       vi.useRealTimers();
     }
