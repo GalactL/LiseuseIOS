@@ -4,6 +4,8 @@ import UIKit
 @main
 struct LiseuseApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var libraryStore = LibraryStore()
+    @State private var selectedSection: AppSection = .bibliotheque
 
     init() {
         EncryptedVault.purgeEphemeralFiles()
@@ -11,17 +13,24 @@ struct LiseuseApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootShellView()
-                .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .background {
-                        EncryptedVault.purgeEphemeralFiles()
-                    }
-                }
-                .onReceive(
-                    NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
-                ) { _ in
+            RootShellView(
+                libraryStore: libraryStore,
+                selectedSection: $selectedSection
+            )
+            .onOpenURL { url in
+                selectedSection = .bibliotheque
+                libraryStore.importFile(at: url)
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .background {
                     EncryptedVault.purgeEphemeralFiles()
                 }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
+            ) { _ in
+                EncryptedVault.purgeEphemeralFiles()
+            }
         }
     }
 }
