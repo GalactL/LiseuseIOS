@@ -185,6 +185,33 @@ final class SecurityPrimitivesTests: XCTestCase {
         }
     }
 
+    func testAESGCMRejectsNon256BitKeys() throws {
+        let validKey = KeychainMasterKeyStore.generateMasterKey()
+        let shortKey = SymmetricKey(size: .bits128)
+        let mediumKey = SymmetricKey(size: .bits192)
+        let plaintext = Data("Contenu protégé par AES-256-GCM".utf8)
+        let aad = Data("book:key-size".utf8)
+        let salt = try AESGCMCipher.generateRandomSalt()
+
+        let sealed = try AESGCMCipher.seal(plaintext, using: validKey, authenticating: aad)
+        let validFingerprint = AESGCMCipher.keyFingerprint(for: validKey, salt: salt)
+
+        for invalidKey in [shortKey, mediumKey] {
+            XCTAssertThrowsError(try AESGCMCipher.seal(plaintext, using: invalidKey, authenticating: aad)) { error in
+                XCTAssertEqual(error as? VaultError, .keyMismatch)
+            }
+
+            XCTAssertThrowsError(try AESGCMCipher.open(sealed, using: invalidKey, authenticating: aad)) { error in
+                XCTAssertEqual(error as? VaultError, .keyMismatch)
+            }
+
+            let rejectedFingerprint = AESGCMCipher.keyFingerprint(for: invalidKey, salt: salt)
+            XCTAssertTrue(rejectedFingerprint.isEmpty)
+            XCTAssertFalse(AESGCMCipher.verifyKeyFingerprint(validFingerprint, for: invalidKey, salt: salt))
+            XCTAssertFalse(AESGCMCipher.verifyKeyFingerprint(rejectedFingerprint, for: invalidKey, salt: salt))
+        }
+    }
+
     func testKeyFingerprintAndRandomSalt() throws {
         let key = KeychainMasterKeyStore.generateMasterKey()
         let otherKey = KeychainMasterKeyStore.generateMasterKey()
@@ -213,18 +240,67 @@ final class SecurityPrimitivesTests: XCTestCase {
         XCTAssertEqual(baseQuery[kSecClass as String] as? String, kSecClassGenericPassword as String)
         XCTAssertEqual(baseQuery[kSecAttrService as String] as? String, "com.galactl.liseuse.vault")
         XCTAssertEqual(baseQuery[kSecAttrAccount as String] as? String, "master-key-v1")
-        XCTAssertEqual(baseQuery[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertEqual((baseQuery[kSecAttrSynchronizable as String] as? NSNumber)?.boolValue, false)
 
         let rawKey = KeychainMasterKeyStore.generateMasterKey().withUnsafeBytes { Data($0) }
         XCTAssertEqual(rawKey.count, 32)
 
         let saveAttributes = store.saveAttributes(for: rawKey)
-        XCTAssertEqual(saveAttributes[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertEqual((saveAttributes[kSecAttrSynchronizable as String] as? NSNumber)?.boolValue, false)
         XCTAssertEqual(
             saveAttributes[kSecAttrAccessible as String] as? String,
             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
         )
         XCTAssertEqual(saveAttributes[kSecValueData as String] as? Data, rawKey)
+    }
+
+    func testKeychainMasterKeyStoreUpdateAttributes() {
+        let store = KeychainMasterKeyStore()
+        let rawKey = KeychainMasterKeyStore.generateMasterKey().withUnsafeBytes { Data($0) }
+
+        let updateAttributes = store.updateAttributes(for: rawKey)
+        XCTAssertEqual(
+            updateAttributes[kSecAttrAccessible as String] as? String,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+        XCTAssertEqual(updateAttributes[kSecValueData as String] as? Data, rawKey)
+        XCTAssertNil(updateAttributes[kSecClass as String])
+        XCTAssertNil(updateAttributes[kSecAttrSynchronizable as String])
+    }
+
+    func testKeychainMasterKeyStoreRoundTrip() throws {
+        let store = KeychainMasterKeyStore(
+            service: "com.galactl.liseuse.tests.\(UUID().uuidString)",
+            account: "master-key-test"
+        )
+        defer {
+            try? store.deleteKey()
+        }
+
+        let firstKey = KeychainMasterKeyStore.generateMasterKey()
+        let secondKey = KeychainMasterKeyStore.generateMasterKey()
+
+        do {
+            try store.saveKey(firstKey)
+        } catch let VaultError.keychainFailure(status) where status == errSecMissingEntitlement {
+            throw XCTSkip("Keychain entitlements unavailable on unsigned Simulator runner")
+        }
+
+        let loadedFirst = try XCTUnwrap(try store.loadKey())
+        XCTAssertEqual(
+            loadedFirst.withUnsafeBytes { Data($0) },
+            firstKey.withUnsafeBytes { Data($0) }
+        )
+
+        try store.saveKey(secondKey)
+        let loadedSecond = try XCTUnwrap(try store.loadKey())
+        XCTAssertEqual(
+            loadedSecond.withUnsafeBytes { Data($0) },
+            secondKey.withUnsafeBytes { Data($0) }
+        )
+
+        try store.deleteKey()
+        XCTAssertNil(try store.loadKey())
     }
 
     func testInMemoryVaultKeyStoreLifecycle() throws {
@@ -272,6 +348,13 @@ final class SecurityPrimitivesTests: XCTestCase {
         let blankValidated = try PDFValidator.validate(blankMetadataPDF)
         XCTAssertNil(blankValidated.title)
         XCTAssertNil(blankValidated.author)
+    }
+
+    func testPDFValidatorSHA256KnownAnswerVector() {
+        XCTAssertEqual(
+            PDFValidator.sha256Hex(of: Data("abc".utf8)),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
     }
 
     func testPDFValidatorRejectsEmptyNonPDFCorruptedAndLockedPDFs() throws {

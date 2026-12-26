@@ -3,6 +3,7 @@ import Foundation
 import Security
 
 enum AESGCMCipher {
+    private static let requiredKeyBitCount = 256
     private static let keyCheckDomainPrefix = Data("liseuse:v1:key-check:".utf8)
 
     static func seal(
@@ -10,6 +11,11 @@ enum AESGCMCipher {
         using key: SymmetricKey,
         authenticating aad: Data = Data()
     ) throws -> Data {
+        guard key.bitCount == requiredKeyBitCount else {
+            VaultLogger.error("AES-GCM seal rejected non-256-bit key", code: "aes_seal_key_bits")
+            throw VaultError.keyMismatch
+        }
+
         do {
             let sealedBox = try AES.GCM.seal(plaintext, using: key, authenticating: aad)
             guard let combined = sealedBox.combined else {
@@ -30,6 +36,11 @@ enum AESGCMCipher {
         using key: SymmetricKey,
         authenticating aad: Data = Data()
     ) throws -> Data {
+        guard key.bitCount == requiredKeyBitCount else {
+            VaultLogger.error("AES-GCM open rejected non-256-bit key", code: "aes_open_key_bits")
+            throw VaultError.keyMismatch
+        }
+
         do {
             let sealedBox = try AES.GCM.SealedBox(combined: combined)
             return try AES.GCM.open(sealedBox, using: key, authenticating: aad)
@@ -61,15 +72,31 @@ enum AESGCMCipher {
     }
 
     static func keyFingerprint(for key: SymmetricKey, salt: Data) -> Data {
-        var payload = keyCheckDomainPrefix
-        payload.append(salt)
-        let mac = HMAC<SHA256>.authenticationCode(for: payload, using: key)
+        guard key.bitCount == requiredKeyBitCount else {
+            VaultLogger.error("Key fingerprint rejected non-256-bit key", code: "key_fingerprint_bits")
+            return Data()
+        }
+
+        let subkey = deriveFingerprintSubkey(from: key, salt: salt)
+        let mac = HMAC<SHA256>.authenticationCode(for: salt, using: subkey)
         return Data(mac)
     }
 
     static func verifyKeyFingerprint(_ expected: Data, for key: SymmetricKey, salt: Data) -> Bool {
-        var payload = keyCheckDomainPrefix
-        payload.append(salt)
-        return HMAC<SHA256>.isValidAuthenticationCode(expected, authenticating: payload, using: key)
+        guard key.bitCount == requiredKeyBitCount else {
+            return false
+        }
+
+        let subkey = deriveFingerprintSubkey(from: key, salt: salt)
+        return HMAC<SHA256>.isValidAuthenticationCode(expected, authenticating: salt, using: subkey)
+    }
+
+    private static func deriveFingerprintSubkey(from key: SymmetricKey, salt: Data) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: key,
+            salt: salt,
+            info: keyCheckDomainPrefix,
+            outputByteCount: 32
+        )
     }
 }

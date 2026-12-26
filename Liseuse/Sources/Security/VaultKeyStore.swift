@@ -39,6 +39,13 @@ final class KeychainMasterKeyStore: VaultKeyProviding {
         return attributes
     }
 
+    internal func updateAttributes(for keyData: Data) -> [String: Any] {
+        [
+            kSecValueData as String: keyData,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+    }
+
     func loadKey() throws -> SymmetricKey? {
         let returnDataEnabled: CFBoolean = kCFBooleanTrue
         var query = baseQuery()
@@ -72,17 +79,35 @@ final class KeychainMasterKeyStore: VaultKeyProviding {
             throw VaultError.keyMismatch
         }
 
-        let deleteStatus = SecItemDelete(baseQuery() as CFDictionary)
-        if deleteStatus != errSecSuccess && deleteStatus != errSecItemNotFound {
-            VaultLogger.error("Keychain master key replacement failed", code: "keychain_replace_\(deleteStatus)")
-            throw VaultError.keychainFailure(status: deleteStatus)
+        let query = baseQuery() as CFDictionary
+        let updates = updateAttributes(for: keyData) as CFDictionary
+        let updateStatus = SecItemUpdate(query, updates)
+
+        if updateStatus == errSecSuccess {
+            return
         }
 
-        let addStatus = SecItemAdd(saveAttributes(for: keyData) as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
+        if updateStatus == errSecItemNotFound {
+            let addStatus = SecItemAdd(saveAttributes(for: keyData) as CFDictionary, nil)
+            if addStatus == errSecSuccess {
+                return
+            }
+
+            if addStatus == errSecDuplicateItem {
+                let retryStatus = SecItemUpdate(query, updates)
+                if retryStatus == errSecSuccess {
+                    return
+                }
+                VaultLogger.error("Keychain master key save retry failed", code: "keychain_save_retry_\(retryStatus)")
+                throw VaultError.keychainFailure(status: retryStatus)
+            }
+
             VaultLogger.error("Keychain master key save failed", code: "keychain_save_\(addStatus)")
             throw VaultError.keychainFailure(status: addStatus)
         }
+
+        VaultLogger.error("Keychain master key update failed", code: "keychain_update_\(updateStatus)")
+        throw VaultError.keychainFailure(status: updateStatus)
     }
 
     func deleteKey() throws {
