@@ -35,6 +35,13 @@ export interface RenderPdfPageOptions {
   scale?: number;
   theme?: ReadingThemeId;
   autoCropMargins?: boolean;
+  signal?: AbortSignal;
+}
+
+function isRenderingCancelledError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: unknown }).name;
+  return name === 'RenderingCancelledException' || name === 'AbortError';
 }
 
 function cleanFallbackTitle(fileName: string): string {
@@ -192,6 +199,11 @@ export async function renderPdfPageToCanvas(
   canvas: HTMLCanvasElement,
   options: RenderPdfPageOptions = {}
 ): Promise<{ width: number; height: number }> {
+  const { signal } = options;
+  if (signal?.aborted) {
+    return { width: canvas.width, height: canvas.height };
+  }
+
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Contexte canvas 2D indisponible.');
@@ -199,22 +211,65 @@ export async function renderPdfPageToCanvas(
 
   const pdf = await openPdfDocument(data);
   try {
+    if (signal?.aborted) {
+      return { width: canvas.width, height: canvas.height };
+    }
+
     const clampedIndex = Math.min(Math.max(pageIndex, 0), Math.max(0, pdf.numPages - 1));
     const page = await pdf.getPage(clampedIndex + 1);
+
+    if (signal?.aborted) {
+      return { width: canvas.width, height: canvas.height };
+    }
 
     const baseScale = options.scale ?? 1.5;
     const effectiveScale = options.autoCropMargins ? baseScale * 1.12 : baseScale;
     const viewport = page.getViewport({ scale: effectiveScale });
+
+    if (signal?.aborted) {
+      return { width: canvas.width, height: canvas.height };
+    }
 
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    await page.render({
+    const renderTask = page.render({
       canvasContext: ctx,
       viewport,
-    }).promise;
+    });
+
+    const onAbort = () => {
+      try {
+        renderTask.cancel();
+      } catch {
+        // Ignore cancel errors if render task already settled
+      }
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return { width: canvas.width, height: canvas.height };
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      await renderTask.promise;
+    } catch (error) {
+      if (isRenderingCancelledError(error) || signal?.aborted) {
+        return { width: canvas.width, height: canvas.height };
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+
+    if (signal?.aborted) {
+      return { width: canvas.width, height: canvas.height };
+    }
 
     if (options.theme === 'sepia') {
       ctx.save();
@@ -232,7 +287,11 @@ export async function renderPdfPageToCanvas(
 
     return { width: canvas.width, height: canvas.height };
   } finally {
-    await pdf.destroy();
+    try {
+      await pdf.destroy();
+    } catch {
+      // Ignore cleanup errors during cancelled renders
+    }
   }
 }
 

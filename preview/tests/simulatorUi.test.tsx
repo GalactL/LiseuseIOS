@@ -1,8 +1,15 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiseuseSimulatorShell } from '../src/App';
+import {
+  EPUBReaderScreen,
+  highlightQueryInHtml,
+  resolveRelativeEpubHref,
+} from '../src/screens/EPUBReaderScreen';
 import { LiseuseStoreProvider } from '../src/store/useLiseuseStore';
+import { READING_THEMES } from '../src/tokens/editorialTokens';
+import type { Book } from '../src/types/models';
 
 // Enable React 19 act environment for jsdom tests
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -88,6 +95,21 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     click(sourcesTab);
     expect(container.textContent).toContain('Import par lien HTTPS direct');
     expect(container.textContent).toContain('Internet Archive');
+
+    // Default "Fonds francophone" filter shows the French public-domain catalog & filters for "Verne"
+    const frenchToggle = container.querySelector('button[role="switch"][aria-label="Fonds francophone"]');
+    expect(frenchToggle?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).toContain('Vingt mille lieues sous les mers');
+    expect(container.textContent).toContain('Les Misérables');
+
+    const iaSearchInput = container.querySelector(
+      'input[aria-label="Rechercher sur Internet Archive"]'
+    ) as HTMLInputElement;
+    expect(iaSearchInput).not.toBeNull();
+    setInputValue(iaSearchInput, 'Verne');
+    expect(container.textContent).toContain('Vingt mille lieues sous les mers');
+    expect(container.textContent).not.toContain('Les Misérables');
+    setInputValue(iaSearchInput, '');
 
     // Statistiques tab
     const statsTab = container.querySelector('button[role="tab"][aria-label="Statistiques"]');
@@ -226,5 +248,471 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     click(cropBtn);
     expect(pdfReader?.getAttribute('data-autocrop')).toBe('true');
     expect(cropBtn?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('highlights EPUB search queries safely via DOM text nodes without XSS breakout and supports accent-insensitive matches', () => {
+    const payload = '<span title="> match <img src=x onerror=alert(1)>">match</span>';
+    const highlighted = highlightQueryInHtml(payload, 'match');
+
+    const parsed = document.createElement('div');
+    parsed.innerHTML = highlighted;
+
+    expect(parsed.querySelectorAll('img')).toHaveLength(0);
+    const hasInlineHandler = Array.from(parsed.querySelectorAll('*')).some((el) =>
+      Array.from(el.attributes).some((attr) => attr.name.toLowerCase().startsWith('on'))
+    );
+    expect(hasInlineHandler).toBe(false);
+
+    const marks = parsed.querySelectorAll('mark.liseuse-search-mark');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].textContent).toBe('match');
+
+    // Accent-insensitive highlighting
+    const accented = highlightQueryInHtml('<p>Les Poèmes choisis</p>', 'poeme');
+    const accentedHost = document.createElement('div');
+    accentedHost.innerHTML = accented;
+    const accentedMarks = accentedHost.querySelectorAll('mark.liseuse-search-mark');
+    expect(accentedMarks).toHaveLength(1);
+    expect(accentedMarks[0].textContent).toBe('Poème');
+  });
+
+  it('preserves finished 100 % status when opening Les Fleurs du mal and sets --epub-link-color per theme', () => {
+    const baudelaireBtn = container.querySelector(
+      'button[aria-label="Ouvrir Les Fleurs du mal — Choix de poèmes"]'
+    );
+    expect(baudelaireBtn).not.toBeNull();
+    click(baudelaireBtn);
+
+    const reader = container.querySelector('[data-testid="epub-reader-screen"]');
+    expect(reader).not.toBeNull();
+    expect(container.textContent).toContain('100 %');
+
+    const prose = container.querySelector('.epub-prose') as HTMLElement;
+    expect(prose.style.getPropertyValue('--epub-link-color')).toBe(READING_THEMES.papier.linkColor);
+
+    // Switch to Nuit theme and verify --epub-link-color updates for contrast
+    click(container.querySelector('button[aria-label="Réglages d\'affichage"]'));
+    click(findButtonByText(container, 'Nuit'));
+    expect(prose.style.getPropertyValue('--epub-link-color')).toBe(READING_THEMES.nuit.linkColor);
+    click(findButtonByText(container, 'Fermer'));
+
+    // Close reader and verify Les Fleurs du mal remains Terminé · 100 %
+    click(container.querySelector('button[aria-label="Fermer"]'));
+    const baudelaireCard = container
+      .querySelector('button[aria-label="Ouvrir Les Fleurs du mal — Choix de poèmes"]')
+      ?.closest('article');
+    expect(baudelaireCard?.textContent).toContain('Terminé · 100 %');
+    expect(baudelaireCard?.textContent).not.toContain('67 %');
+  });
+
+  it('navigates mid-chapter bookmarks, same-chapter search results, and relative ../ and #fragment links', () => {
+    // Pure relative href resolution checks
+    expect(
+      resolveRelativeEpubHref('OEBPS/text/ch1.xhtml', '../notes/endnotes.xhtml#fn-2')
+    ).toEqual({
+      path: 'OEBPS/notes/endnotes.xhtml',
+      fragment: 'fn-2',
+    });
+    expect(resolveRelativeEpubHref('OEBPS/text/ch1.xhtml', '#sec-3')).toEqual({
+      path: 'OEBPS/text/ch1.xhtml',
+      fragment: 'sec-3',
+    });
+
+    // 1. Mid-chapter same-chapter bookmark jump on real demo book (bm-verne-2 at ch 1, 34% -> 0.70 of ch 1 -> Page 3 / 4)
+    const scrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('epub-prose') ? 345 * 4 : 0;
+      });
+
+    try {
+      click(
+        container.querySelector(
+          'button[aria-label^="Reprendre la lecture de Le Tour du monde"]'
+        )
+      );
+      // Starts on Chapter 2 (index 1), Page 3 / 4; move back to Page 1 / 4 first
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      });
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      });
+      expect(container.textContent).toContain('Page 1 / 4');
+
+      // Open Marque-pages and pick bm-verne-2 (same chapter index 1, progressFraction 0.34)
+      click(container.querySelector('button[aria-label="Sommaire et marque-pages"]'));
+      click(findButtonByText(container, 'Marque-pages'));
+      const verneCh2BmBtn = Array.from(container.querySelectorAll('[role="dialog"] button')).find(
+        (b) => (b.textContent ?? '').includes('Le pari du Reform-Club')
+      );
+      expect(verneCh2BmBtn).toBeDefined();
+      click(verneCh2BmBtn ?? null);
+      expect(container.textContent).toContain('Page 3 / 4');
+      click(container.querySelector('button[aria-label="Fermer"]'));
+    } finally {
+      scrollWidthSpy.mockRestore();
+    }
+
+    // 2. Mount standalone EPUBReaderScreen to verify #fragment, same-chapter search, and ../ links
+    const testBook: Book = {
+      id: 'test-epub-nav',
+      title: 'Essai de navigation',
+      author: 'Auteur Test',
+      format: 'epub',
+      status: 'reading',
+      isFavorite: false,
+      shelfIds: [],
+      addedAt: new Date().toISOString(),
+      lastOpenedAt: new Date().toISOString(),
+      pageCount: 2,
+      currentPageIndex: 0,
+      currentChapterIndex: 0,
+      chapterProgressFraction: 0,
+      sha256: 'test-sha-epub-nav',
+      isDemo: false,
+      epubChapters: [
+        {
+          id: 'ch-1',
+          title: 'Chapitre 1',
+          href: 'OEBPS/text/ch1.xhtml',
+          htmlContent:
+            '<article><p>Début du chapitre <a href="#sec-3">Aller à sec 3</a> et <a href="../notes/appendix.xhtml#fn-2">Voir annexe</a>.</p><p id="sec-3">Passage cible lanterne rouge à la fin du chapitre.</p></article>',
+          plainText:
+            'Début du chapitre Aller à sec 3 et Voir annexe. ' +
+            'Texte intermédiaire '.repeat(25) +
+            'Passage cible lanterne rouge à la fin du chapitre.',
+        },
+        {
+          id: 'ch-2',
+          title: 'Annexe',
+          href: 'OEBPS/notes/appendix.xhtml',
+          htmlContent:
+            '<article><p>Introduction annexe.</p><p id="fn-2">Note de fin numéro deux.</p></article>',
+          plainText: 'Introduction annexe. Note de fin numéro deux.',
+        },
+      ],
+      outline: [
+        { id: 'o-1', title: 'Chapitre 1', level: 0, chapterIndex: 0, href: 'OEBPS/text/ch1.xhtml' },
+        { id: 'o-2', title: 'Annexe', level: 0, chapterIndex: 1, href: 'OEBPS/notes/appendix.xhtml' },
+      ],
+    };
+
+    const standaloneScrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('epub-prose') ? 345 * 4 : 0;
+      });
+
+    const isolatedHost = document.createElement('div');
+    document.body.appendChild(isolatedHost);
+    const isolatedRoot = createRoot(isolatedHost);
+
+    try {
+      act(() => {
+        isolatedRoot.render(
+          <LiseuseStoreProvider disablePersistence>
+            <EPUBReaderScreen
+              book={testBook}
+              safeAreas={{ top: 44, bottom: 34, left: 0, right: 0 }}
+              onClose={() => {}}
+            />
+          </LiseuseStoreProvider>
+        );
+      });
+
+      expect(isolatedHost.textContent).toContain('Page 1 / 4');
+
+      // Same-chapter #fragment click paginates to element offsetLeft / viewportWidth
+      const sec3El = isolatedHost.querySelector('#sec-3') as HTMLElement;
+      expect(sec3El).not.toBeNull();
+      Object.defineProperty(sec3El, 'offsetLeft', { value: 345 * 2, configurable: true });
+
+      const sameChapLink = isolatedHost.querySelector('a[href="#sec-3"]');
+      click(sameChapLink);
+      expect(isolatedHost.textContent).toContain('Page 3 / 4');
+
+      // Same-chapter search result jumps immediately to Page 4 / 4
+      click(isolatedHost.querySelector('button[aria-label="Rechercher dans le livre"]'));
+      const searchInput = isolatedHost.querySelector(
+        'input[aria-label="Rechercher dans le livre"]'
+      ) as HTMLInputElement;
+      setInputValue(searchInput, 'lanterne');
+      const resultBtn = Array.from(isolatedHost.querySelectorAll('[role="dialog"] button')).find(
+        (b) => (b.textContent ?? '').includes('lanterne')
+      );
+      expect(resultBtn).toBeDefined();
+      click(resultBtn ?? null);
+      expect(isolatedHost.textContent).toContain('Page 4 / 4');
+
+      // Cross-chapter ../notes/appendix.xhtml#fn-2 resolves relative path and jumps to target chapter & fragment page
+      const offsetLeftSpy = vi
+        .spyOn(HTMLElement.prototype, 'offsetLeft', 'get')
+        .mockImplementation(function (this: HTMLElement) {
+          return this.id === 'fn-2' ? 345 * 3 : 0;
+        });
+
+      try {
+        const crossChapLink = isolatedHost.querySelector('a[href="../notes/appendix.xhtml#fn-2"]');
+        click(crossChapLink);
+        expect(isolatedHost.textContent).toContain('Chapitre 2 / 2');
+        expect(isolatedHost.textContent).toContain('Page 4 / 4');
+      } finally {
+        offsetLeftSpy.mockRestore();
+      }
+    } finally {
+      act(() => {
+        isolatedRoot.unmount();
+      });
+      isolatedHost.remove();
+      standaloneScrollWidthSpy.mockRestore();
+    }
+  });
+
+  it('defers PDF single-tap edge turns so double-tapping in the outer 25 % zone zooms without turning the page', () => {
+    vi.useFakeTimers();
+    try {
+      const pdfCardBtn = container.querySelector(
+        'button[aria-label="Ouvrir Fables choisies — Édition typographique"]'
+      );
+      click(pdfCardBtn);
+
+      const surface = container.querySelector('[data-testid="pdf-reading-surface"]') as HTMLElement;
+      surface.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          right: 360,
+          bottom: 700,
+          width: 360,
+          height: 700,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      // Starts on Page 3 / 8
+      expect(container.textContent).toContain('Page 3 / 8');
+
+      // Double-tap in right 25 % zone (clientX = 330 -> relX = 0.916)
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(80);
+      });
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+
+      // Zoomed to 220 %, still on Page 3 / 8
+      expect(container.textContent).toContain('220 % · Réinitialiser');
+      expect(container.textContent).toContain('Page 3 / 8');
+
+      // Reset zoom and verify a single right-edge tap turns to Page 4 / 8 after ~220ms
+      click(findButtonByText(container, '220 % · Réinitialiser'));
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 330, clientY: 300 })
+        );
+      });
+      expect(container.textContent).toContain('Page 3 / 8');
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(container.textContent).toContain('Page 4 / 8');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces inert + visibility:hidden on hidden HUDs and pushed navigation roots, and manages topmost Escape stack & focus trap', () => {
+    // 1. Pushed NavigationStack marks background root view inert + visibility:hidden
+    const settingsTab = container.querySelector('button[role="tab"][aria-label="Réglages"]');
+    click(settingsTab);
+    const navRoot = container.querySelector('[data-testid="ios-navigation-root"]') as HTMLElement;
+    expect(navRoot.hasAttribute('inert')).toBe(false);
+    expect(navRoot.style.visibility).toBe('visible');
+
+    click(container.querySelector('button[aria-label^="Sites autorisés"]'));
+    expect(navRoot.getAttribute('aria-hidden')).toBe('true');
+    expect(navRoot.hasAttribute('inert')).toBe(true);
+    expect(navRoot.style.visibility).toBe('hidden');
+
+    click(container.querySelector('button[aria-label="Retour aux Réglages"]'));
+    expect(navRoot.hasAttribute('inert')).toBe(false);
+    expect(navRoot.style.visibility).toBe('visible');
+
+    // 2. Nested modal Escape stack in ShelvesManagementSheet + focus restore
+    click(container.querySelector('button[role="tab"][aria-label="Bibliothèque"]'));
+    const shelvesBtn = container.querySelector(
+      'button[aria-label="Gérer les étagères"]'
+    ) as HTMLButtonElement;
+    shelvesBtn.focus();
+    click(shelvesBtn);
+
+    const sheetDialog = container.querySelector('[role="dialog"][aria-label="Étagères"]');
+    expect(sheetDialog).not.toBeNull();
+    expect(sheetDialog?.contains(document.activeElement)).toBe(true);
+
+    // Open Rename alert on top of ShelvesManagementSheet
+    click(container.querySelector('button[aria-label="Renommer Classiques français"]'));
+    const alertDialog = container.querySelector(
+      '[role="alertdialog"][aria-label="Renommer l\'étagère"]'
+    );
+    expect(alertDialog).not.toBeNull();
+
+    // First Escape closes ONLY the topmost alert, keeping ShelvesManagementSheet open
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(
+      container.querySelector('[role="alertdialog"][aria-label="Renommer l\'étagère"]')
+    ).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Étagères"]')).not.toBeNull();
+
+    // Second Escape closes ShelvesManagementSheet and restores focus to trigger button
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[role="dialog"][aria-label="Étagères"]')).toBeNull();
+    expect(document.activeElement).toBe(shelvesBtn);
+
+    // 3. Book overflow action dialog focus trap (Tab / Shift+Tab wrap) & Escape dismissal
+    const overflowBtn = container.querySelector(
+      'button[aria-label="Options pour Le Tour du monde en quatre-vingts jours"]'
+    ) as HTMLButtonElement;
+    overflowBtn.focus();
+    click(overflowBtn);
+
+    const overflowDialog = container.querySelector(
+      '[role="dialog"][aria-label="Actions pour Le Tour du monde en quatre-vingts jours"]'
+    ) as HTMLElement;
+    expect(overflowDialog).not.toBeNull();
+    const dialogButtons = Array.from(overflowDialog.querySelectorAll('button'));
+    expect(dialogButtons.length).toBeGreaterThan(2);
+    expect(document.activeElement).toBe(dialogButtons[0]);
+
+    // Shift+Tab from first wraps to last
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
+      );
+    });
+    expect(document.activeElement).toBe(dialogButtons[dialogButtons.length - 1]);
+
+    // Tab from last wraps back to first
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(dialogButtons[0]);
+
+    // Escape closes overflow dialog and restores focus
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(
+      container.querySelector(
+        '[role="dialog"][aria-label="Actions pour Le Tour du monde en quatre-vingts jours"]'
+      )
+    ).toBeNull();
+    expect(document.activeElement).toBe(overflowBtn);
+
+    // 4. SandboxedWebBrowserSheet supports Escape dismissal and focus restore
+    click(container.querySelector('button[role="tab"][aria-label="Sources"]'));
+    const beqSourceBtn = findButtonByText(container, 'Bibliothèque électronique du Québec');
+    beqSourceBtn.focus();
+    click(beqSourceBtn);
+    const browserDialog = container.querySelector('[role="dialog"][aria-label^="Navigateur cloisonné"]');
+    expect(browserDialog).not.toBeNull();
+    expect(browserDialog?.contains(document.activeElement)).toBe(true);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container.querySelector('[role="dialog"][aria-label^="Navigateur cloisonné"]')).toBeNull();
+    expect(document.activeElement).toBe(beqSourceBtn);
+
+    // 5. Hidden EPUB HUD and PDF HUD get inert + visibility:hidden
+    click(container.querySelector('button[role="tab"][aria-label="Bibliothèque"]'));
+    click(
+      container.querySelector(
+        'button[aria-label^="Reprendre la lecture de Le Tour du monde"]'
+      )
+    );
+    const epubSurface = container.querySelector(
+      '[data-testid="epub-reading-surface"]'
+    ) as HTMLElement;
+    const epubHud = container.querySelector('[data-testid="epub-hud"]') as HTMLElement;
+    epubSurface.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 360,
+        bottom: 700,
+        width: 360,
+        height: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    act(() => {
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+    });
+    expect(epubHud.getAttribute('aria-hidden')).toBe('true');
+    expect(epubHud.hasAttribute('inert')).toBe(true);
+    expect(epubHud.style.visibility).toBe('hidden');
+
+    // Close EPUB and verify PDF HUD inert + visibility:hidden when hidden via ArrowRight
+    act(() => {
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+    });
+    expect(epubHud.hasAttribute('inert')).toBe(false);
+    expect(epubHud.style.visibility).toBe('visible');
+    click(container.querySelector('button[aria-label="Fermer"]'));
+
+    click(
+      container.querySelector(
+        'button[aria-label="Ouvrir Fables choisies — Édition typographique"]'
+      )
+    );
+    const pdfHud = container.querySelector('[data-testid="pdf-hud"]') as HTMLElement;
+    expect(pdfHud.hasAttribute('inert')).toBe(false);
+    expect(pdfHud.style.visibility).toBe('visible');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(pdfHud.getAttribute('aria-hidden')).toBe('true');
+    expect(pdfHud.hasAttribute('inert')).toBe(true);
+    expect(pdfHud.style.visibility).toBe('hidden');
   });
 });

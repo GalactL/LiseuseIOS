@@ -1,8 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('pdfjs-dist', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('pdfjs-dist')>();
+  return {
+    ...actual,
+    getDocument: vi.fn(actual.getDocument),
+  };
+});
+
+import * as pdfjsLib from 'pdfjs-dist';
 import {
   hasValidPdfHeader,
   parseLocalPdf,
   PDF_INVALID_ERROR,
+  renderPdfPageToCanvas,
 } from '../src/parsers/pdfParser';
 
 /**
@@ -96,5 +107,94 @@ describe('parseLocalPdf', () => {
     expect(result.pageTexts).toHaveLength(1);
     expect(result.pageTexts[0]).toContain('Bonjour Liseuse');
     expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('cancels in-flight PDF canvas renders via AbortSignal and suppresses RenderingCancelledException without mutating canvas or compositing theme', async () => {
+    const pdfBuffer = buildMinimalValidPdf();
+
+    // 1. Pre-aborted signal must not mutate canvas dimensions or invoke 2D context
+    const preAbortedController = new AbortController();
+    preAbortedController.abort();
+    const clearRectPre = vi.fn();
+    const fillRectPre = vi.fn();
+    const preCanvas = {
+      width: 123,
+      height: 456,
+      getContext: vi.fn(() => ({
+        clearRect: clearRectPre,
+        fillRect: fillRectPre,
+        save: vi.fn(),
+        restore: vi.fn(),
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+      })),
+    } as unknown as HTMLCanvasElement;
+
+    const preResult = await renderPdfPageToCanvas(pdfBuffer, 0, preCanvas, {
+      theme: 'nuit',
+      signal: preAbortedController.signal,
+    });
+    expect(preResult).toEqual({ width: 123, height: 456 });
+    expect(preCanvas.width).toBe(123);
+    expect(preCanvas.height).toBe(456);
+    expect(clearRectPre).not.toHaveBeenCalled();
+    expect(fillRectPre).not.toHaveBeenCalled();
+
+    // 2. Mid-render abort invokes renderTask.cancel(), suppresses RenderingCancelledException,
+    // and skips theme tint/inversion compositing
+    const fillRectActive = vi.fn();
+    const clearRectActive = vi.fn();
+    const activeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({
+        clearRect: clearRectActive,
+        fillRect: fillRectActive,
+        save: vi.fn(),
+        restore: vi.fn(),
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+      })),
+    } as unknown as HTMLCanvasElement;
+
+    let rejectRender!: (err: Error) => void;
+    const cancelSpy = vi.fn(() => {
+      const err = new Error('Rendering cancelled');
+      err.name = 'RenderingCancelledException';
+      rejectRender(err);
+    });
+    const destroySpy = vi.fn(async () => {});
+
+    const getDocumentMock = vi.mocked(pdfjsLib.getDocument);
+    getDocumentMock.mockReturnValueOnce({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: vi.fn(async () => ({
+          getViewport: vi.fn(() => ({ width: 300, height: 400 })),
+          render: vi.fn(() => ({
+            cancel: cancelSpy,
+            promise: new Promise<void>((_resolve, reject) => {
+              rejectRender = reject;
+            }),
+          })),
+        })),
+        destroy: destroySpy,
+      }),
+    } as unknown as ReturnType<typeof pdfjsLib.getDocument>);
+
+    const controller = new AbortController();
+    const renderPromise = renderPdfPageToCanvas(pdfBuffer, 0, activeCanvas, {
+      theme: 'nuit',
+      signal: controller.signal,
+    });
+
+    // Wait for openPdfDocument + getPage + page.render to attach abort listener
+    await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+
+    await expect(renderPromise).resolves.toEqual({ width: 300, height: 400 });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(fillRectActive).not.toHaveBeenCalled();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
   });
 });

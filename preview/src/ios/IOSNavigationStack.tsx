@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
 
 export interface IOSNavigationStackProps {
@@ -17,11 +17,25 @@ export function IOSNavigationStack({
   onPop,
 }: IOSNavigationStackProps): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const rootViewRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; time: number; width: number } | null>(null);
   const [dragOffsetX, setDragOffsetX] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   const isPushed = pushedView !== null;
+
+  useEffect(() => {
+    const el = rootViewRef.current;
+    if (!el) return;
+    if (isPushed) {
+      el.setAttribute('inert', '');
+      if (document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [isPushed]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isPushed) return;
@@ -76,6 +90,8 @@ export function IOSNavigationStack({
     >
       {/* Root View with subtle parallax dimming when a pushed view is active */}
       <div
+        ref={rootViewRef}
+        data-testid="ios-navigation-root"
         aria-hidden={isPushed}
         style={{
           position: 'absolute',
@@ -87,6 +103,7 @@ export function IOSNavigationStack({
             : 'translateX(0%)',
           transition: isDragging ? 'none' : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
           pointerEvents: isPushed ? 'none' : 'auto',
+          visibility: isPushed ? 'hidden' : 'visible',
         }}
       >
         {rootView}

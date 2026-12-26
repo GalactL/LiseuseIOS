@@ -14,6 +14,21 @@ export interface WebSourcesScreenProps {
   onOpenAuthorizedSourcesSettings: () => void;
 }
 
+function isFrenchLanguage(language: string): boolean {
+  const normalized = language
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return (
+    normalized === 'fr' ||
+    normalized === 'fre' ||
+    normalized === 'fra' ||
+    normalized === 'francais' ||
+    normalized === 'french'
+  );
+}
+
 /**
  * Exact 1:1 replica of `WebSourcesView.swift`:
  * Direct HTTPS import card, Internet Archive public-domain card, and Authorized Sources card.
@@ -43,7 +58,7 @@ export function WebSourcesScreen({
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase('fr');
     return OFFLINE_IA_CATALOG.filter((entry) => {
-      if (frenchOnly && entry.language !== 'fr') return false;
+      if (frenchOnly && !isFrenchLanguage(entry.language)) return false;
       if (!q) return true;
       const haystack = `${entry.title} ${entry.author} ${entry.description}`.toLocaleLowerCase('fr');
       return haystack.includes(q);

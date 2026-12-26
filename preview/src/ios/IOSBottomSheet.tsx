@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EDITORIAL_PALETTE, type ReadingThemeTokens } from '../tokens/editorialTokens';
+import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSBottomSheetProps {
   isOpen: boolean;
@@ -29,21 +30,15 @@ export function IOSBottomSheet({
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startRef = useRef<{ y: number; time: number } | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setDragY(0);
     setIsDragging(false);
+  }, [isOpen]);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  useModalAccessibility({ isOpen, onClose, containerRef: dialogRef });
 
   if (!isOpen) return null;
 
@@ -87,6 +82,8 @@ export function IOSBottomSheet({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={title}

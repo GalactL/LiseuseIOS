@@ -164,6 +164,7 @@ input[type="range"].ios-slider::-moz-range-thumb {
 }
 
 .epub-prose a {
+  color: var(--epub-link-color, inherit);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

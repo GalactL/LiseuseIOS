@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
+import { useModalAccessibility } from '../ios/useModalAccessibility';
 import { useLiseuseStore } from '../store/useLiseuseStore';
 import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
 import type { OfflineCatalogEntry, WebSource } from '../types/models';
@@ -49,6 +50,9 @@ export function SandboxedWebBrowserSheet({
   const [historyIndex, setHistoryIndex] = useState(0);
   const [blockedDomain, setBlockedDomain] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalAccessibility({ isOpen: true, onClose, containerRef: dialogRef });
 
   const currentPage = history[historyIndex];
   const canGoBack = historyIndex > 0;
@@ -92,6 +96,8 @@ export function SandboxedWebBrowserSheet({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={`Navigateur cloisonné ${source.name}`}

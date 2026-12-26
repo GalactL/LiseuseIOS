@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { SFSymbol } from '../ios/SFSymbol';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
+import { sanitizeEpubHtml } from '../parsers/htmlSanitizer';
 import { useLiseuseStore } from '../store/useLiseuseStore';
 import {
   EDITORIAL_PALETTE,
@@ -26,23 +27,203 @@ export interface EPUBReaderScreenProps {
   onClose: () => void;
 }
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function stripDiacritics(input: string): string {
+  return input.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeArchivePath(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/');
+  const resolved: string[] = [];
+  for (const segment of parts) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      resolved.pop();
+    } else {
+      resolved.push(segment);
+    }
+  }
+  return resolved.join('/');
 }
 
 /**
- * Safely wraps plain-text occurrences of `query` inside HTML text nodes only (never inside tags).
+ * Resolves a relative EPUB href (including `../` segments and `#fragment` anchors)
+ * against the current chapter's archive href.
  */
-function highlightQueryInHtml(html: string, query: string | null): string {
-  if (!query || !query.trim()) return html;
-  const regex = new RegExp(`(${escapeRegExp(query.trim())})`, 'gi');
-  return html
-    .split(/(<[^>]+>)/g)
-    .map((segment) => {
-      if (segment.startsWith('<')) return segment;
-      return segment.replace(regex, '<mark class="liseuse-search-mark">$1</mark>');
-    })
-    .join('');
+export function resolveRelativeEpubHref(
+  baseHref: string | undefined,
+  rawHref: string
+): { path: string; fragment: string | null } {
+  const trimmed = rawHref.trim();
+  const hashIdx = trimmed.indexOf('#');
+  const rawPathPart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const rawFragmentPart = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : '';
+  const fragment = rawFragmentPart ? safeDecodeUriComponent(rawFragmentPart) : null;
+
+  // Strip optional query string from path component
+  const queryIdx = rawPathPart.indexOf('?');
+  const pathWithoutQuery = queryIdx >= 0 ? rawPathPart.slice(0, queryIdx) : rawPathPart;
+  const decodedPath = safeDecodeUriComponent(pathWithoutQuery).trim();
+
+  if (!decodedPath) {
+    const normalizedBase = baseHref ? normalizeArchivePath(safeDecodeUriComponent(baseHref)) : '';
+    return { path: normalizedBase, fragment };
+  }
+
+  if (decodedPath.startsWith('/')) {
+    return { path: normalizeArchivePath(decodedPath), fragment };
+  }
+
+  const normalizedBase = baseHref ? normalizeArchivePath(safeDecodeUriComponent(baseHref)) : '';
+  const lastSlash = normalizedBase.lastIndexOf('/');
+  const baseDir = lastSlash >= 0 ? normalizedBase.slice(0, lastSlash + 1) : '';
+  return {
+    path: normalizeArchivePath(`${baseDir}${decodedPath}`),
+    fragment,
+  };
+}
+
+function findFragmentElement(container: HTMLElement, fragment: string): HTMLElement | null {
+  const candidates = container.querySelectorAll<HTMLElement>('[id], a[name]');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (el.id === fragment || el.getAttribute('name') === fragment) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function getOffsetLeftRelativeToContainer(el: HTMLElement, container: HTMLElement): number {
+  let left = el.offsetLeft;
+  let parent = el.offsetParent as HTMLElement | null;
+  while (parent && parent !== container && container.contains(parent)) {
+    left += parent.offsetLeft;
+    parent = parent.offsetParent as HTMLElement | null;
+  }
+  return left;
+}
+
+function findAccentInsensitiveMatches(
+  text: string,
+  normalizedQuery: string
+): Array<{ start: number; end: number }> {
+  if (!text || !normalizedQuery) return [];
+
+  const origChars = Array.from(text);
+  const normChars: string[] = [];
+  const normStarts: number[] = [];
+  const normEnds: number[] = [];
+
+  let utf16Offset = 0;
+  for (let i = 0; i < origChars.length; i += 1) {
+    const ch = origChars[i];
+    const nextOffset = utf16Offset + ch.length;
+    const stripped = stripDiacritics(ch);
+
+    if (stripped.length === 0) {
+      // Attach trailing combining diacritics to the preceding normalized base character
+      if (normEnds.length > 0 && /[\u0300-\u036f]/.test(ch.normalize('NFD'))) {
+        normEnds[normEnds.length - 1] = nextOffset;
+      }
+    } else {
+      for (const s of stripped) {
+        normChars.push(s);
+        normStarts.push(utf16Offset);
+        normEnds.push(nextOffset);
+      }
+    }
+
+    utf16Offset = nextOffset;
+  }
+
+  const normFull = normChars.join('');
+  const ranges: Array<{ start: number; end: number }> = [];
+  let searchFrom = 0;
+  let lastOrigEnd = 0;
+
+  while (searchFrom <= normFull.length - normalizedQuery.length) {
+    const found = normFull.indexOf(normalizedQuery, searchFrom);
+    if (found === -1) break;
+
+    const origStart = normStarts[found];
+    const origEnd = normEnds[found + normalizedQuery.length - 1];
+    if (origStart !== undefined && origEnd !== undefined && origEnd > origStart && origStart >= lastOrigEnd) {
+      ranges.push({ start: origStart, end: origEnd });
+      lastOrigEnd = origEnd;
+    }
+
+    searchFrom = found + Math.max(1, normalizedQuery.length);
+  }
+
+  return ranges;
+}
+
+/**
+ * DOM-safe accent-insensitive search highlighter:
+ * Parses HTML via `DOMParser`, traverses ONLY `Node.TEXT_NODE` (`nodeType === 3`) via `TreeWalker`,
+ * splits matching text nodes into `createTextNode` + `createElement('mark')` without HTML string
+ * concatenation, and passes the serialized markup through `sanitizeEpubHtml`.
+ */
+export function highlightQueryInHtml(html: string, query: string | null): string {
+  const sanitizedInput = sanitizeEpubHtml(html);
+  const trimmedQuery = query?.trim() ?? '';
+  if (!trimmedQuery) return sanitizedInput;
+
+  const normalizedQuery = stripDiacritics(trimmedQuery);
+  if (!normalizedQuery || typeof DOMParser === 'undefined') {
+    return sanitizedInput;
+  }
+
+  const doc = new DOMParser().parseFromString(sanitizedInput, 'text/html');
+  if (!doc.body) {
+    return sanitizedInput;
+  }
+
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    if (current.nodeType === 3) {
+      const parentTag = current.parentElement?.tagName.toLowerCase();
+      if (parentTag !== 'mark') {
+        textNodes.push(current as Text);
+      }
+    }
+    current = walker.nextNode();
+  }
+
+  for (const textNode of textNodes) {
+    const value = textNode.nodeValue ?? '';
+    const matches = findAccentInsensitiveMatches(value, normalizedQuery);
+    if (matches.length === 0) continue;
+
+    const fragment = doc.createDocumentFragment();
+    let cursor = 0;
+    for (const { start, end } of matches) {
+      if (start > cursor) {
+        fragment.appendChild(doc.createTextNode(value.slice(cursor, start)));
+      }
+      const mark = doc.createElement('mark');
+      mark.className = 'liseuse-search-mark';
+      mark.textContent = value.slice(start, end);
+      fragment.appendChild(mark);
+      cursor = end;
+    }
+    if (cursor < value.length) {
+      fragment.appendChild(doc.createTextNode(value.slice(cursor)));
+    }
+    textNode.parentNode?.replaceChild(fragment, textNode);
+  }
+
+  return sanitizeEpubHtml(doc.body.innerHTML);
 }
 
 /**
@@ -95,7 +276,9 @@ export function EPUBReaderScreen({
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const columnsRef = useRef<HTMLDivElement | null>(null);
+  const hudRef = useRef<HTMLDivElement | null>(null);
   const desiredFractionRef = useRef<number | null>(book.chapterProgressFraction);
+  const pendingFragmentRef = useRef<string | null>(null);
   const landOnLastPageRef = useRef(false);
   const openedAtRef = useRef<number>(Date.now());
   const brightnessTimerRef = useRef<number | null>(null);
@@ -125,6 +308,20 @@ export function EPUBReaderScreen({
       if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
     };
   }, []);
+
+  // Sync inert attribute and clear focus when HUD becomes hidden
+  useEffect(() => {
+    const el = hudRef.current;
+    if (!el) return;
+    if (!isHUDVisible) {
+      el.setAttribute('inert', '');
+      if (document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [isHUDVisible]);
 
   // Measure reading viewport dimensions
   useLayoutEffect(() => {
@@ -167,7 +364,23 @@ export function EPUBReaderScreen({
 
     setTotalPagesInChapter(computedPages);
 
-    if (landOnLastPageRef.current) {
+    if (pendingFragmentRef.current) {
+      const targetFragment = pendingFragmentRef.current;
+      pendingFragmentRef.current = null;
+      desiredFractionRef.current = null;
+      landOnLastPageRef.current = false;
+      const targetEl = findFragmentElement(cols, targetFragment);
+      if (targetEl) {
+        const offsetLeft = getOffsetLeftRelativeToContainer(targetEl, cols);
+        const targetPage = Math.min(
+          Math.max(Math.floor(offsetLeft / pageW), 0),
+          Math.max(0, computedPages - 1)
+        );
+        setPageInChapter(targetPage);
+      } else {
+        setPageInChapter(0);
+      }
+    } else if (landOnLastPageRef.current) {
       landOnLastPageRef.current = false;
       desiredFractionRef.current = null;
       setPageInChapter(Math.max(0, computedPages - 1));
@@ -192,8 +405,13 @@ export function EPUBReaderScreen({
     currentChapter?.htmlContent,
   ]);
 
+  const isFinalChapter = chapterIndex >= chapterCount - 1;
   const chapterProgressFraction =
-    totalPagesInChapter <= 1 ? 0 : pageInChapter / (totalPagesInChapter - 1);
+    totalPagesInChapter <= 1
+      ? isFinalChapter
+        ? 1
+        : 0
+      : pageInChapter / (totalPagesInChapter - 1);
 
   const globalProgressFraction = useMemo(() => {
     if (chapterCount <= 0) return 0;
@@ -223,6 +441,7 @@ export function EPUBReaderScreen({
 
   const goNextPage = useCallback(() => {
     setIsHUDVisible(false);
+    pendingFragmentRef.current = null;
     if (pageInChapter < totalPagesInChapter - 1) {
       setPageInChapter((p) => p + 1);
     } else if (chapterIndex < chapterCount - 1) {
@@ -234,6 +453,7 @@ export function EPUBReaderScreen({
 
   const goPrevPage = useCallback(() => {
     setIsHUDVisible(false);
+    pendingFragmentRef.current = null;
     if (pageInChapter > 0) {
       setPageInChapter((p) => p - 1);
     } else if (chapterIndex > 0) {
@@ -258,9 +478,52 @@ export function EPUBReaderScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [goNextPage, goPrevPage, isTypographyOpen, navSheetState.open, isSearchOpen]);
 
+  const navigateToChapterFraction = useCallback(
+    (targetChapterIdx: number, fraction: number) => {
+      const clampedChapter = Math.min(Math.max(targetChapterIdx, 0), chapterCount - 1);
+      const clampedFrac = Number.isFinite(fraction) ? Math.min(Math.max(fraction, 0), 1) : 0;
+      pendingFragmentRef.current = null;
+      landOnLastPageRef.current = false;
+
+      if (clampedChapter === chapterIndex) {
+        desiredFractionRef.current = null;
+        const targetPage =
+          totalPagesInChapter > 1
+            ? Math.min(
+                Math.max(Math.round(clampedFrac * (totalPagesInChapter - 1)), 0),
+                totalPagesInChapter - 1
+              )
+            : 0;
+        setPageInChapter(targetPage);
+      } else {
+        desiredFractionRef.current = clampedFrac;
+        setChapterIndex(clampedChapter);
+      }
+    },
+    [chapterCount, chapterIndex, totalPagesInChapter]
+  );
+
+  const navigateToFragmentInCurrentChapter = useCallback(
+    (fragment: string) => {
+      const cols = columnsRef.current;
+      if (!cols) return;
+      const targetEl = findFragmentElement(cols, fragment);
+      if (!targetEl) return;
+      const pageW = Math.max(1, viewportSize.width);
+      const offsetLeft = getOffsetLeftRelativeToContainer(targetEl, cols);
+      const targetPage = Math.min(
+        Math.max(Math.floor(offsetLeft / pageW), 0),
+        Math.max(0, totalPagesInChapter - 1)
+      );
+      setPageInChapter(targetPage);
+    },
+    [viewportSize.width, totalPagesInChapter]
+  );
+
   const seekToGlobalProgress = useCallback(
     (progress: number) => {
       const clamped = Math.min(Math.max(progress, 0), 1);
+      pendingFragmentRef.current = null;
       if (clamped >= 0.999) {
         const lastCh = Math.max(0, chapterCount - 1);
         landOnLastPageRef.current = true;
@@ -274,18 +537,9 @@ export function EPUBReaderScreen({
       const scaled = clamped * chapterCount;
       const targetChapter = Math.min(Math.max(Math.floor(scaled), 0), chapterCount - 1);
       const frac = Math.min(Math.max(scaled - targetChapter, 0), 1);
-      desiredFractionRef.current = frac;
-      setChapterIndex(targetChapter);
-      if (targetChapter === chapterIndex) {
-        const targetPage =
-          totalPagesInChapter > 1
-            ? Math.min(Math.max(Math.round(frac * (totalPagesInChapter - 1)), 0), totalPagesInChapter - 1)
-            : 0;
-        setPageInChapter(targetPage);
-        desiredFractionRef.current = null;
-      }
+      navigateToChapterFraction(targetChapter, frac);
     },
-    [chapterCount, chapterIndex, totalPagesInChapter]
+    [chapterCount, chapterIndex, totalPagesInChapter, navigateToChapterFraction]
   );
 
   // Check if current position is bookmarked
@@ -398,7 +652,7 @@ export function EPUBReaderScreen({
     }
   };
 
-  // Handle clickable internal chapter links inside sanitized EPUB HTML
+  // Handle clickable internal chapter & fragment links inside sanitized EPUB HTML
   const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (e.target as HTMLElement).closest('a');
     if (!anchor) return;
@@ -406,16 +660,47 @@ export function EPUBReaderScreen({
     if (!href) return;
     e.preventDefault();
     e.stopPropagation();
-    const targetPath = href.split('#')[0].replace(/^\.\//, '');
-    if (!targetPath) return;
-    const targetIdx = chapters.findIndex(
-      (c) => c.href === targetPath || c.href.endsWith(`/${targetPath}`) || c.href.endsWith(targetPath)
-    );
-    if (targetIdx >= 0) {
-      desiredFractionRef.current = 0;
-      setChapterIndex(targetIdx);
-      setPageInChapter(0);
+
+    const { path: resolvedPath, fragment } = resolveRelativeEpubHref(currentChapter?.href, href);
+
+    // Same-chapter fragment-only link (e.g. `#note-1`)
+    if (href.trim().startsWith('#')) {
+      if (fragment) {
+        navigateToFragmentInCurrentChapter(fragment);
+      }
+      return;
     }
+
+    if (!resolvedPath) return;
+
+    const normalizedChapters = chapters.map((c) =>
+      normalizeArchivePath(safeDecodeUriComponent(c.href))
+    );
+    let targetIdx = normalizedChapters.findIndex((hrefNorm) => hrefNorm === resolvedPath);
+    if (targetIdx < 0) {
+      targetIdx = normalizedChapters.findIndex(
+        (hrefNorm) =>
+          hrefNorm.endsWith(`/${resolvedPath}`) ||
+          resolvedPath.endsWith(`/${hrefNorm}`)
+      );
+    }
+
+    if (targetIdx < 0) return;
+
+    if (targetIdx === chapterIndex) {
+      if (fragment) {
+        navigateToFragmentInCurrentChapter(fragment);
+      } else {
+        setPageInChapter(0);
+      }
+      return;
+    }
+
+    pendingFragmentRef.current = fragment;
+    desiredFractionRef.current = 0;
+    landOnLastPageRef.current = false;
+    setChapterIndex(targetIdx);
+    setPageInChapter(0);
   };
 
   const renderedHtml = useMemo(() => {
@@ -490,23 +775,27 @@ export function EPUBReaderScreen({
           <div
             ref={columnsRef}
             className="epub-prose"
-            style={{
-              height: viewportSize.height,
-              columnWidth: `${viewportSize.width}px`,
-              columnGap: 0,
-              columnFill: 'auto',
-              fontFamily: fontSpec.cssFontFamily,
-              fontSize: `${settings.fontSizePoints}px`,
-              lineHeight: lineSpec.multiplier,
-              letterSpacing: fontSpec.letterSpacing,
-              wordSpacing: fontSpec.wordSpacing,
-              color: theme.foreground,
-              transform: `translateX(${-(pageInChapter * viewportSize.width) + swipeDeltaX}px)`,
-              transition: isSwiping
-                ? 'none'
-                : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
-              willChange: 'transform',
-            }}
+            style={
+              {
+                position: 'relative',
+                height: viewportSize.height,
+                columnWidth: `${viewportSize.width}px`,
+                columnGap: 0,
+                columnFill: 'auto',
+                fontFamily: fontSpec.cssFontFamily,
+                fontSize: `${settings.fontSizePoints}px`,
+                lineHeight: lineSpec.multiplier,
+                letterSpacing: fontSpec.letterSpacing,
+                wordSpacing: fontSpec.wordSpacing,
+                color: theme.foreground,
+                '--epub-link-color': theme.linkColor,
+                transform: `translateX(${-(pageInChapter * viewportSize.width) + swipeDeltaX}px)`,
+                transition: isSwiping
+                  ? 'none'
+                  : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+                willChange: 'transform',
+              } as React.CSSProperties
+            }
             dangerouslySetInnerHTML={{ __html: renderedHtml }}
           />
         </div>
@@ -623,6 +912,7 @@ export function EPUBReaderScreen({
 
       {/* Floating Top & Bottom HUD Cards */}
       <div
+        ref={hudRef}
         data-testid="epub-hud"
         data-visible={isHUDVisible ? 'true' : 'false'}
         aria-hidden={!isHUDVisible}
@@ -638,6 +928,7 @@ export function EPUBReaderScreen({
           paddingLeft: Math.max(safeAreas.left, 12),
           paddingRight: Math.max(safeAreas.right, 12),
           opacity: isHUDVisible ? 1 : 0,
+          visibility: isHUDVisible ? 'visible' : 'hidden',
           transition: 'opacity 200ms ease',
           zIndex: 48,
         }}
@@ -825,16 +1116,31 @@ export function EPUBReaderScreen({
         currentChapterIndex={chapterIndex}
         onSelectOutline={(item: ReaderOutlineItem) => {
           if (item.chapterIndex !== undefined) {
-            desiredFractionRef.current = 0;
-            setChapterIndex(Math.min(Math.max(item.chapterIndex, 0), chapterCount - 1));
-            setPageInChapter(0);
+            const targetChapter = Math.min(Math.max(item.chapterIndex, 0), chapterCount - 1);
+            const frag = item.href ? resolveRelativeEpubHref(currentChapter?.href, item.href).fragment : null;
+            if (targetChapter === chapterIndex) {
+              if (frag) {
+                navigateToFragmentInCurrentChapter(frag);
+              } else {
+                setPageInChapter(0);
+              }
+            } else {
+              pendingFragmentRef.current = frag;
+              desiredFractionRef.current = 0;
+              landOnLastPageRef.current = false;
+              setChapterIndex(targetChapter);
+              setPageInChapter(0);
+            }
           }
         }}
         onSelectBookmark={(bm: Bookmark) => {
           if (bm.chapterIndex !== undefined) {
-            desiredFractionRef.current = 0;
-            setChapterIndex(Math.min(Math.max(bm.chapterIndex, 0), chapterCount - 1));
-            setPageInChapter(0);
+            const targetChapter = Math.min(Math.max(bm.chapterIndex, 0), chapterCount - 1);
+            const chapterFrac = Math.min(
+              Math.max(bm.progressFraction * chapterCount - targetChapter, 0),
+              1
+            );
+            navigateToChapterFraction(targetChapter, chapterFrac);
           } else {
             seekToGlobalProgress(bm.progressFraction);
           }
@@ -855,8 +1161,7 @@ export function EPUBReaderScreen({
               targetChapter && targetChapter.plainText.length > 0
                 ? result.matchIndex / targetChapter.plainText.length
                 : 0;
-            desiredFractionRef.current = ratio;
-            setChapterIndex(result.chapterIndex);
+            navigateToChapterFraction(result.chapterIndex, ratio);
           }
           setHighlightQuery(q);
           if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);

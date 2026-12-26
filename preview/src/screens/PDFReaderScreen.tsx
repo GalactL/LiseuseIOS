@@ -67,6 +67,7 @@ export function PDFReaderScreen({
   const [isRenderingCanvas, setIsRenderingCanvas] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hudRef = useRef<HTMLDivElement | null>(null);
   const openedAtRef = useRef<number>(Date.now());
   const lastTapTimeRef = useRef<number>(0);
   const singleTapTimerRef = useRef<number | null>(null);
@@ -99,6 +100,19 @@ export function PDFReaderScreen({
     };
   }, []);
 
+  useEffect(() => {
+    const el = hudRef.current;
+    if (!el) return;
+    if (!isHUDVisible) {
+      el.setAttribute('inert', '');
+      if (document.activeElement instanceof HTMLElement && el.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    } else {
+      el.removeAttribute('inert');
+    }
+  }, [isHUDVisible]);
+
   // Persist current PDF page to store
   useEffect(() => {
     updateBookProgress(book.id, { currentPageIndex });
@@ -107,23 +121,26 @@ export function PDFReaderScreen({
   // Render real imported PDF page onto `<canvas>` when `book.pdfData` is present
   useEffect(() => {
     if (!book.pdfData || !canvasRef.current) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setIsRenderingCanvas(true);
 
     renderPdfPageToCanvas(book.pdfData, currentPageIndex, canvasRef.current, {
       scale: 1.8,
       theme: settings.theme,
       autoCropMargins: settings.autoCropMargins,
+      signal: controller.signal,
     })
       .catch(() => {
         // Gracefully ignore canvas errors in headless environments
       })
       .finally(() => {
-        if (!cancelled) setIsRenderingCanvas(false);
+        if (!controller.signal.aborted) {
+          setIsRenderingCanvas(false);
+        }
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [book.pdfData, currentPageIndex, settings.theme, settings.autoCropMargins]);
 
@@ -282,10 +299,20 @@ export function PDFReaderScreen({
     const elapsed = Math.max(1, Date.now() - g.startTime);
 
     if (g.mode === 'brightness' || g.mode === 'pan') {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapTimeRef.current = 0;
       return;
     }
 
     if (g.mode === 'swipe' && zoom <= 1.05) {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      lastTapTimeRef.current = 0;
       const velocity = Math.abs(dx) / elapsed;
       if (dx < -40 || (dx < -18 && velocity > 0.35)) {
         goNextPage();
@@ -295,13 +322,13 @@ export function PDFReaderScreen({
       return;
     }
 
-    // Tap detection (double-tap toggles 2.2x zoom; single tap dispatches left/center/right)
+    // Tap detection (double-tap toggles 2.2x zoom; single tap deferred ~220ms so double-tap cancels it)
     const now = Date.now();
     const relX = (e.clientX - g.rectLeft) / g.rectWidth;
 
     if (now - lastTapTimeRef.current < 280) {
       lastTapTimeRef.current = 0;
-      if (singleTapTimerRef.current) {
+      if (singleTapTimerRef.current !== null) {
         window.clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
       }
@@ -310,13 +337,24 @@ export function PDFReaderScreen({
     }
 
     lastTapTimeRef.current = now;
-    if (relX < 0.25 && zoom <= 1.05) {
-      goPrevPage();
-    } else if (relX > 0.75 && zoom <= 1.05) {
-      goNextPage();
-    } else {
-      setIsHUDVisible((v) => !v);
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
     }
+
+    const shouldTurnPrev = relX < 0.25 && zoom <= 1.05;
+    const shouldTurnNext = relX > 0.75 && zoom <= 1.05;
+
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      if (shouldTurnPrev) {
+        goPrevPage();
+      } else if (shouldTurnNext) {
+        goNextPage();
+      } else {
+        setIsHUDVisible((v) => !v);
+      }
+    }, 220);
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -755,6 +793,7 @@ export function PDFReaderScreen({
 
       {/* Floating Top & Bottom HUD Cards */}
       <div
+        ref={hudRef}
         data-testid="pdf-hud"
         data-visible={isHUDVisible ? 'true' : 'false'}
         aria-hidden={!isHUDVisible}
@@ -770,6 +809,7 @@ export function PDFReaderScreen({
           paddingLeft: Math.max(safeAreas.left, 12),
           paddingRight: Math.max(safeAreas.right, 12),
           opacity: isHUDVisible ? 1 : 0,
+          visibility: isHUDVisible ? 'visible' : 'hidden',
           transition: 'opacity 200ms ease',
           zIndex: 48,
         }}

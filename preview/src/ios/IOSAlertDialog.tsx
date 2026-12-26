@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useModalAccessibility } from './useModalAccessibility';
 
 export interface IOSAlertAction {
   label: string;
@@ -36,6 +37,7 @@ export function IOSAlertDialog({
   inputConfig,
 }: IOSAlertDialogProps): React.ReactElement | null {
   const [inputValue, setInputValue] = useState(inputConfig?.initialValue ?? '');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (isOpen && inputConfig) {
@@ -43,17 +45,7 @@ export function IOSAlertDialog({
     }
   }, [isOpen, inputConfig]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onDismiss();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onDismiss]);
+  useModalAccessibility({ isOpen, onClose: onDismiss, containerRef: dialogRef });
 
   if (!isOpen) return null;
 
@@ -63,6 +55,8 @@ export function IOSAlertDialog({
 
     return (
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
         aria-label={title}
@@ -191,6 +185,8 @@ export function IOSAlertDialog({
   // Standard centered frosted iOS Alert
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="alertdialog"
       aria-modal="true"
       aria-label={title}

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { SFSymbol } from '../ios/SFSymbol';
+import { useModalAccessibility } from '../ios/useModalAccessibility';
 import { useLiseuseStore } from '../store/useLiseuseStore';
 import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
 import {
@@ -41,6 +42,7 @@ export function LibraryScreen({
   const [bookToEdit, setBookToEdit] = useState<Book | null>(null);
   const [menuBook, setMenuBook] = useState<Book | null>(null);
   const [bookToDelete, setBookToDelete] = useState<Book | null>(null);
+  const menuDialogRef = useRef<HTMLDivElement | null>(null);
 
   // If the currently selected shelf was deleted, reset shelf filter cleanly
   const activeShelfId = useMemo(() => {
@@ -81,6 +83,12 @@ export function LibraryScreen({
     if (!menuBook) return null;
     return state.books.find((b) => b.id === menuBook.id) ?? null;
   }, [menuBook, state.books]);
+
+  useModalAccessibility({
+    isOpen: liveMenuBook !== null,
+    onClose: () => setMenuBook(null),
+    containerRef: menuDialogRef,
+  });
 
   return (
     <div
@@ -825,6 +833,8 @@ export function LibraryScreen({
       {/* Book Overflow / Context Action Sheet */}
       {liveMenuBook && (
         <div
+          ref={menuDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label={`Actions pour ${liveMenuBook.title}`}
