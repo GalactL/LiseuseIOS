@@ -2,9 +2,19 @@ import Foundation
 
 enum EPUBContentSanitizer {
     static let strictContentSecurityPolicy =
-        "default-src 'none'; img-src liseuse-epub: data:; style-src liseuse-epub: 'unsafe-inline'; font-src liseuse-epub: data:; media-src 'none'; connect-src 'none'; script-src 'none'; frame-src 'none'; object-src 'none'; base-uri liseuse-epub:;"
+        "default-src 'none'; img-src liseuse-epub: data:; style-src liseuse-epub: 'unsafe-inline'; font-src liseuse-epub: data:; media-src 'none'; connect-src 'none'; script-src 'none'; frame-src 'none'; object-src 'none'; base-uri liseuse-epub:; form-action 'none';"
 
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    private static let forbiddenContainerTags: Set<String> = [
+        "script", "iframe", "object", "applet"
+    ]
+
+    private static let forbiddenVoidTags: Set<String> = [
+        "embed", "base"
+    ]
+
+    private static let allForbiddenTags: Set<String> = forbiddenContainerTags.union(forbiddenVoidTags)
 
     private static let externalImportRegex = try! NSRegularExpression(
         pattern: #"@import\s+(?:url\(\s*)?["']?\s*(?:https?:|//|javascript:|vbscript:|file:|ftp:)[^;]*;?"#,
@@ -18,35 +28,6 @@ enum EPUBContentSanitizer {
 
     private static let cssExpressionRegex = try! NSRegularExpression(
         pattern: #"expression\s*\([^)]*\)"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators]
-    )
-
-    private static let xmlDeclarationRegex = try! NSRegularExpression(
-        pattern: #"<\?xml\b[^>]*\?>"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators]
-    )
-
-    private static let strippedBlockElementRegexes: [NSRegularExpression] = [
-        try! NSRegularExpression(pattern: #"<script\b[^>]*>.*?</script\s*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<script\b[^>]*/>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<script\b[^>]*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<iframe\b[^>]*>.*?</iframe\s*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<iframe\b[^>]*/>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<iframe\b[^>]*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<object\b[^>]*>.*?</object\s*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<object\b[^>]*/>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<applet\b[^>]*>.*?</applet\s*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<applet\b[^>]*/>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<embed\b[^>]*/?>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(pattern: #"<base\b[^>]*/?>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-        try! NSRegularExpression(
-            pattern: #"<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*(?:refresh|content-security-policy)\s*"|'\s*(?:refresh|content-security-policy)\s*'|(?:refresh|content-security-policy))[^>]*/?>"#,
-            options: [.caseInsensitive, .dotMatchesLineSeparators]
-        )
-    ]
-
-    private static let inlineStyleBlockRegex = try! NSRegularExpression(
-        pattern: #"(<style\b[^>]*>)(.*?)(</style\s*>)"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
 
@@ -85,14 +66,7 @@ enum EPUBContentSanitizer {
     ) -> String {
         _ = (chapterArchivePath, sessionToken)
 
-        var html = replaceMatches(of: xmlDeclarationRegex, in: rawHTML, with: "")
-
-        for regex in strippedBlockElementRegexes {
-            html = replaceMatches(of: regex, in: html, with: "")
-        }
-
-        html = sanitizeInlineStyleBlocks(in: html)
-        html = sanitizeHTMLTagsAndAttributes(in: html)
+        let html = sanitizeHTMLTagsAndAttributes(in: rawHTML)
 
         let headMetaBlock = """
         <meta charset="utf-8">
@@ -206,42 +180,29 @@ enum EPUBContentSanitizer {
         return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 
-    private static func sanitizeInlineStyleBlocks(in html: String) -> String {
-        let nsHTML = html as NSString
-        let matches = inlineStyleBlockRegex.matches(
-            in: html,
-            options: [],
-            range: NSRange(location: 0, length: nsHTML.length)
-        )
-        guard !matches.isEmpty else {
-            return html
-        }
-
-        var result = html
-        for match in matches.reversed() {
-            guard let fullRange = Range(match.range, in: result),
-                  let openRange = Range(match.range(at: 1), in: result),
-                  let bodyRange = Range(match.range(at: 2), in: result),
-                  let closeRange = Range(match.range(at: 3), in: result) else {
-                continue
+    private static func sanitizeHTMLTagsAndAttributes(in html: String) -> String {
+        var current = html
+        for _ in 0..<3 {
+            let next = sanitizeHTMLTagsAndAttributesPass(in: current)
+            if next == current {
+                return next
             }
-            let openTag = String(result[openRange])
-            let sanitizedCSS = sanitizeCSS(String(result[bodyRange]))
-            let closeTag = String(result[closeRange])
-            result.replaceSubrange(fullRange, with: openTag + sanitizedCSS + closeTag)
+            current = next
         }
-        return result
+        return current
     }
 
-    private static func sanitizeHTMLTagsAndAttributes(in html: String) -> String {
+    private static func sanitizeHTMLTagsAndAttributesPass(in html: String) -> String {
         var output = String()
         output.reserveCapacity(html.count)
 
-        var cursor = html.startIndex
         let end = html.endIndex
+        let lastGreaterThanIndex = html.lastIndex(of: ">")
+        var knownFailingTagStarts: Set<String.Index> = []
+        var cursor = html.startIndex
 
         while cursor < end {
-            guard let tagStart = html[cursor...].firstIndex(of: "<") else {
+            guard let tagStart = html[cursor..<end].firstIndex(of: "<") else {
                 output.append(contentsOf: html[cursor..<end])
                 break
             }
@@ -250,48 +211,287 @@ enum EPUBContentSanitizer {
                 output.append(contentsOf: html[cursor..<tagStart])
             }
 
-            // Preserve HTML comments intact
-            if html[tagStart...].hasPrefix("<!--") {
-                if let commentEnd = html.range(of: "-->", range: tagStart..<end) {
-                    output.append(contentsOf: html[tagStart..<commentEnd.upperBound])
-                    cursor = commentEnd.upperBound
+            let nextIndex = html.index(after: tagStart)
+            guard nextIndex < end else {
+                output.append("&lt;")
+                break
+            }
+
+            // 1. Drop HTML comments completely (<!-- ... --> or <!-- ... --!>; unclosed drops to EOF)
+            if html[tagStart..<end].hasPrefix("<!--") {
+                let bodyStart = html.index(tagStart, offsetBy: 4)
+                if let afterComment = findCommentEnd(in: html, from: bodyStart) {
+                    cursor = afterComment
                     continue
                 } else {
-                    output.append(contentsOf: html[tagStart..<end])
                     break
                 }
             }
 
-            // Only scan genuine HTML opening tags (<tagName...>); leave closing tags, declarations, and literal '<' untouched
-            let nextIndex = html.index(after: tagStart)
-            guard nextIndex < end,
-                  let nextScalar = html[nextIndex].unicodeScalars.first,
-                  ((nextScalar.value >= 65 && nextScalar.value <= 90)
-                    || (nextScalar.value >= 97 && nextScalar.value <= 122)) else {
-                output.append("<")
+            // 2. Drop XML declarations / processing instructions (<?...>) linearly
+            if html[nextIndex] == "?" {
+                let afterQuestion = html.index(after: nextIndex)
+                if let piEnd = html[afterQuestion..<end].firstIndex(of: ">") {
+                    cursor = html.index(after: piEnd)
+                    continue
+                } else {
+                    break
+                }
+            }
+
+            // 3. Declarations: preserve simple <!DOCTYPE ...>, drop all other <!...> fail-closed
+            if html[nextIndex] == "!" {
+                let afterBang = html.index(after: nextIndex)
+                if let declEnd = html[afterBang..<end].firstIndex(of: ">") {
+                    if let afterDoctype = matchASCIICaseInsensitivePrefix("doctype", in: html, at: afterBang),
+                       afterDoctype <= declEnd,
+                       (afterDoctype == declEnd || html[afterDoctype].isWhitespace),
+                       !html[afterBang..<declEnd].contains("<") {
+                        output.append(contentsOf: html[tagStart...declEnd])
+                    }
+                    cursor = html.index(after: declEnd)
+                    continue
+                } else {
+                    break
+                }
+            }
+
+            // 4. Closing tags (</tagName>)
+            if html[nextIndex] == "/" {
+                let nameStart = html.index(after: nextIndex)
+                guard nameStart < end, isASCIILetter(html[nameStart]) else {
+                    if let bogusEnd = html[nameStart..<end].firstIndex(of: ">") {
+                        cursor = html.index(after: bogusEnd)
+                        continue
+                    } else {
+                        output.append("&lt;")
+                        cursor = nextIndex
+                        continue
+                    }
+                }
+
+                var nameEnd = nameStart
+                while nameEnd < end,
+                      !html[nameEnd].isWhitespace,
+                      html[nameEnd] != ">",
+                      html[nameEnd] != "/" {
+                    nameEnd = html.index(after: nameEnd)
+                }
+
+                let closeName = String(html[nameStart..<nameEnd])
+                guard isValidTagName(closeName) else {
+                    output.append("&lt;")
+                    cursor = nextIndex
+                    continue
+                }
+
+                guard let tagEnd = findTagEnd(
+                    in: html,
+                    from: tagStart,
+                    lastGreaterThanIndex: lastGreaterThanIndex,
+                    knownFailingTagStarts: &knownFailingTagStarts
+                ) else {
+                    output.append("&lt;")
+                    cursor = nextIndex
+                    continue
+                }
+
+                let lowerCloseName = closeName.lowercased()
+                if !allForbiddenTags.contains(lowerCloseName) {
+                    output.append("</")
+                    output.append(closeName)
+                    output.append(">")
+                }
+                cursor = html.index(after: tagEnd)
+                continue
+            }
+
+            // 5. Non-tag '<' (not followed by ASCII letter): fail closed by escaping to &lt;
+            guard isASCIILetter(html[nextIndex]) else {
+                output.append("&lt;")
                 cursor = nextIndex
                 continue
             }
 
-            // Find matching tag closing '>' respecting quoted attribute values
-            guard let tagEnd = findTagEnd(in: html, from: tagStart) else {
-                output.append(contentsOf: html[tagStart..<end])
-                break
+            // 6. Opening tag: validate tag name before scanning attributes
+            var nameEnd = nextIndex
+            while nameEnd < end,
+                  !html[nameEnd].isWhitespace,
+                  html[nameEnd] != ">",
+                  html[nameEnd] != "/" {
+                nameEnd = html.index(after: nameEnd)
+            }
+
+            let openTagName = String(html[nextIndex..<nameEnd])
+            guard isValidTagName(openTagName) else {
+                output.append("&lt;")
+                cursor = nextIndex
+                continue
+            }
+
+            guard let tagEnd = findTagEnd(
+                in: html,
+                from: tagStart,
+                lastGreaterThanIndex: lastGreaterThanIndex,
+                knownFailingTagStarts: &knownFailingTagStarts
+            ) else {
+                output.append("&lt;")
+                cursor = nextIndex
+                continue
             }
 
             let rawTag = String(html[tagStart...tagEnd])
+            let lowerTagName = openTagName.lowercased()
+            let isSelfClosing = isSelfClosingTag(rawTag)
+            let afterTagEnd = html.index(after: tagEnd)
+
+            // 7. Forbidden container tags: skip linearly through matching closing tag (or EOF if unclosed)
+            if forbiddenContainerTags.contains(lowerTagName) {
+                if isSelfClosing {
+                    cursor = afterTagEnd
+                    continue
+                }
+                if let closeMatch = findClosingTag(named: lowerTagName, in: html, from: afterTagEnd) {
+                    cursor = closeMatch.afterCloseTag
+                    continue
+                } else {
+                    break
+                }
+            }
+
+            // 8. Forbidden void/standalone tags (<embed>, <base>)
+            if forbiddenVoidTags.contains(lowerTagName) {
+                cursor = afterTagEnd
+                continue
+            }
+
+            // 9. Inline <style> blocks: capture linearly, sanitize CSS, and emit sanitized <style>...</style>
+            if lowerTagName == "style" {
+                if isSelfClosing {
+                    cursor = afterTagEnd
+                    continue
+                }
+                let sanitizedOpen = sanitizeSingleTag(rawTag) ?? "<style>"
+                if let closeMatch = findClosingTag(named: "style", in: html, from: afterTagEnd) {
+                    let rawCSS = String(html[afterTagEnd..<closeMatch.bodyEnd])
+                    output.append(sanitizedOpen)
+                    output.append(sanitizeCSS(rawCSS))
+                    output.append("</style>")
+                    cursor = closeMatch.afterCloseTag
+                    continue
+                } else {
+                    let rawCSS = String(html[afterTagEnd..<end])
+                    output.append(sanitizedOpen)
+                    output.append(sanitizeCSS(rawCSS))
+                    output.append("</style>")
+                    break
+                }
+            }
+
+            // 10. Normal tags (including <meta> and <link> filtering)
             if let sanitizedTag = sanitizeSingleTag(rawTag) {
                 output.append(sanitizedTag)
             }
-            cursor = html.index(after: tagEnd)
+            cursor = afterTagEnd
         }
 
         return output
     }
 
-    private static func findTagEnd(in html: String, from start: String.Index) -> String.Index? {
+    private static func findCommentEnd(in html: String, from commentBodyStart: String.Index) -> String.Index? {
+        let end = html.endIndex
+        guard commentBodyStart < end else {
+            return nil
+        }
+
+        // HTML5 abrupt-closing empty comments: <!--> and <!--->
+        if html[commentBodyStart] == ">" {
+            return html.index(after: commentBodyStart)
+        }
+        if html[commentBodyStart..<end].hasPrefix("->") {
+            return html.index(commentBodyStart, offsetBy: 2)
+        }
+
+        var idx = commentBodyStart
+        while idx < end {
+            if html[idx] == "-" {
+                let next1 = html.index(after: idx)
+                if next1 < end, html[next1] == "-" {
+                    let next2 = html.index(after: next1)
+                    if next2 < end {
+                        if html[next2] == ">" {
+                            return html.index(after: next2)
+                        }
+                        if html[next2] == "!" {
+                            let next3 = html.index(after: next2)
+                            if next3 < end, html[next3] == ">" {
+                                return html.index(after: next3)
+                            }
+                        }
+                    }
+                }
+            }
+            idx = html.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func findClosingTag(
+        named targetLowerName: String,
+        in html: String,
+        from start: String.Index
+    ) -> (bodyEnd: String.Index, afterCloseTag: String.Index)? {
+        let end = html.endIndex
+        var idx = start
+
+        while idx < end {
+            guard let ltIndex = html[idx..<end].firstIndex(of: "<") else {
+                return nil
+            }
+            let slashIndex = html.index(after: ltIndex)
+            guard slashIndex < end else {
+                return nil
+            }
+            if html[slashIndex] == "/" {
+                let nameStart = html.index(after: slashIndex)
+                if let afterName = matchASCIICaseInsensitivePrefix(targetLowerName, in: html, at: nameStart),
+                   afterName < end {
+                    let delim = html[afterName]
+                    if delim == ">" {
+                        return (bodyEnd: ltIndex, afterCloseTag: html.index(after: afterName))
+                    }
+                    if delim.isWhitespace || delim == "/" {
+                        let afterDelim = html.index(after: afterName)
+                        if let closeGT = html[afterDelim..<end].firstIndex(of: ">") {
+                            return (bodyEnd: ltIndex, afterCloseTag: html.index(after: closeGT))
+                        }
+                        return nil
+                    }
+                }
+            }
+            idx = slashIndex
+        }
+
+        return nil
+    }
+
+    private static func findTagEnd(
+        in html: String,
+        from start: String.Index,
+        lastGreaterThanIndex: String.Index?,
+        knownFailingTagStarts: inout Set<String.Index>
+    ) -> String.Index? {
+        guard let lastGT = lastGreaterThanIndex, start < lastGT else {
+            return nil
+        }
+        if knownFailingTagStarts.contains(start) {
+            return nil
+        }
+
         var index = html.index(after: start)
         var quote: Character? = nil
+        var expectingAttributeValue = false
+        var unquotedTagStarts: [String.Index] = [start]
 
         while index < html.endIndex {
             let ch = html[index]
@@ -299,41 +499,71 @@ enum EPUBContentSanitizer {
                 if ch == activeQuote {
                     quote = nil
                 }
-            } else {
+            } else if expectingAttributeValue {
                 if ch == "\"" || ch == "'" {
                     quote = ch
+                    expectingAttributeValue = false
                 } else if ch == ">" {
                     return index
+                } else if !ch.isWhitespace {
+                    expectingAttributeValue = false
+                    if ch == "<" {
+                        if knownFailingTagStarts.contains(index) {
+                            for failed in unquotedTagStarts {
+                                knownFailingTagStarts.insert(failed)
+                            }
+                            return nil
+                        }
+                        unquotedTagStarts.append(index)
+                    }
+                }
+            } else {
+                if ch == ">" {
+                    return index
+                } else if ch == "=" {
+                    expectingAttributeValue = true
+                } else if ch == "<" {
+                    if knownFailingTagStarts.contains(index) {
+                        for failed in unquotedTagStarts {
+                            knownFailingTagStarts.insert(failed)
+                        }
+                        return nil
+                    }
+                    unquotedTagStarts.append(index)
                 }
             }
             index = html.index(after: index)
         }
+
+        for failed in unquotedTagStarts {
+            knownFailingTagStarts.insert(failed)
+        }
         return nil
+    }
+
+    private static func isSelfClosingTag(_ rawTag: String) -> Bool {
+        guard rawTag.count >= 3, rawTag.first == "<", rawTag.last == ">" else {
+            return false
+        }
+        let innerStart = rawTag.index(after: rawTag.startIndex)
+        let innerEnd = rawTag.index(before: rawTag.endIndex)
+        let trimmed = rawTag[innerStart..<innerEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasSuffix("/")
     }
 
     private struct ParsedAttribute {
         let name: String
         let value: String?
-        let quote: Character?
     }
 
     private static func sanitizeSingleTag(_ rawTag: String) -> String? {
         guard rawTag.count >= 3, rawTag.first == "<", rawTag.last == ">" else {
-            return rawTag
+            return nil
         }
 
         let innerStart = rawTag.index(after: rawTag.startIndex)
         let innerEnd = rawTag.index(before: rawTag.endIndex)
         let inner = rawTag[innerStart..<innerEnd]
-
-        guard let firstChar = inner.first else {
-            return rawTag
-        }
-
-        // Preserve closing tags (</p>), DOCTYPE/declarations (<!DOCTYPE html>), and PIs
-        if firstChar == "/" || firstChar == "!" || firstChar == "?" {
-            return rawTag
-        }
 
         var cursor = inner.startIndex
         while cursor < inner.endIndex, inner[cursor].isWhitespace {
@@ -348,10 +578,13 @@ enum EPUBContentSanitizer {
         }
 
         let tagName = String(inner[nameStart..<cursor])
-        guard !tagName.isEmpty else {
-            return rawTag
+        guard isValidTagName(tagName) else {
+            return nil
         }
         let lowerTagName = tagName.lowercased()
+        if allForbiddenTags.contains(lowerTagName) {
+            return nil
+        }
 
         let trimmedTrailing = inner[cursor..<inner.endIndex].trimmingCharacters(in: .whitespacesAndNewlines)
         let isSelfClosing = trimmedTrailing.hasSuffix("/")
@@ -361,8 +594,19 @@ enum EPUBContentSanitizer {
         }
 
         let attributes = parseAttributes(from: attrSlice)
-        if attributes.isEmpty {
-            return rawTag
+
+        // Drop <meta http-equiv="refresh|content-security-policy|set-cookie">
+        if lowerTagName == "meta" {
+            for attr in attributes where attr.name.lowercased() == "http-equiv" {
+                if let value = attr.value {
+                    let normalizedEquiv = normalizedURIForInspection(value)
+                    if normalizedEquiv == "refresh"
+                        || normalizedEquiv == "content-security-policy"
+                        || normalizedEquiv == "set-cookie" {
+                        return nil
+                    }
+                }
+            }
         }
 
         // Drop <link> elements pointing to external/script resources
@@ -378,10 +622,13 @@ enum EPUBContentSanitizer {
         keptAttributes.reserveCapacity(attributes.count)
 
         for attr in attributes {
+            guard isValidAttributeName(attr.name) else {
+                continue
+            }
             let lowerName = attr.name.lowercased()
 
-            // Strip all inline event handlers (onclick, onerror, onload, etc.)
-            if isEventHandlerAttribute(lowerName) {
+            // Strip all inline event handlers (onclick, onerror, onload, etc.) and srcdoc
+            if isEventHandlerAttribute(lowerName) || lowerName == "srcdoc" {
                 continue
             }
 
@@ -391,7 +638,7 @@ enum EPUBContentSanitizer {
                     continue
                 }
                 if isScriptURI(value) {
-                    keptAttributes.append(ParsedAttribute(name: attr.name, value: "#", quote: attr.quote ?? "\""))
+                    keptAttributes.append(ParsedAttribute(name: attr.name, value: "#"))
                     continue
                 }
                 // For non-anchor elements (e.g. SVG <image xlink:href="https://...">), block external network URIs
@@ -402,7 +649,13 @@ enum EPUBContentSanitizer {
                 continue
             }
 
-            if lowerName == "src" || lowerName == "poster" || lowerName == "data" {
+            if lowerName == "src"
+                || lowerName == "poster"
+                || lowerName == "data"
+                || lowerName == "background"
+                || lowerName == "formaction"
+                || lowerName == "action"
+                || lowerName == "ping" {
                 if let value = attr.value, isDisallowedExternalOrScriptURI(value) {
                     continue
                 }
@@ -415,7 +668,7 @@ enum EPUBContentSanitizer {
                     let filtered = sanitizeSrcset(value)
                     if !filtered.isEmpty {
                         keptAttributes.append(
-                            ParsedAttribute(name: attr.name, value: filtered, quote: attr.quote ?? "\"")
+                            ParsedAttribute(name: attr.name, value: filtered)
                         )
                     }
                 }
@@ -425,7 +678,7 @@ enum EPUBContentSanitizer {
             if lowerName == "style", let value = attr.value {
                 let cleanedStyle = sanitizeCSS(value)
                 keptAttributes.append(
-                    ParsedAttribute(name: attr.name, value: cleanedStyle, quote: attr.quote ?? "\"")
+                    ParsedAttribute(name: attr.name, value: cleanedStyle)
                 )
                 continue
             }
@@ -438,11 +691,9 @@ enum EPUBContentSanitizer {
             rebuilt.append(" ")
             rebuilt.append(attr.name)
             if let value = attr.value {
-                let quoteChar = attr.quote ?? "\""
-                rebuilt.append("=")
-                rebuilt.append(quoteChar)
-                rebuilt.append(value)
-                rebuilt.append(quoteChar)
+                rebuilt.append("=\"")
+                rebuilt.append(escapeAttributeValue(value))
+                rebuilt.append("\"")
             }
         }
         if isSelfClosing {
@@ -452,13 +703,31 @@ enum EPUBContentSanitizer {
         return rebuilt
     }
 
+    private static func escapeAttributeValue(_ value: String) -> String {
+        var escaped = String()
+        escaped.reserveCapacity(value.count)
+        for ch in value {
+            switch ch {
+            case "\"":
+                escaped.append("&quot;")
+            case "<":
+                escaped.append("&lt;")
+            case ">":
+                escaped.append("&gt;")
+            default:
+                escaped.append(ch)
+            }
+        }
+        return escaped
+    }
+
     private static func parseAttributes(from slice: Substring) -> [ParsedAttribute] {
         var attributes: [ParsedAttribute] = []
         var cursor = slice.startIndex
         let end = slice.endIndex
 
         while cursor < end {
-            while cursor < end, slice[cursor].isWhitespace {
+            while cursor < end, slice[cursor].isWhitespace || slice[cursor] == "/" {
                 cursor = slice.index(after: cursor)
             }
             guard cursor < end else {
@@ -468,7 +737,8 @@ enum EPUBContentSanitizer {
             let nameStart = cursor
             while cursor < end,
                   !slice[cursor].isWhitespace,
-                  slice[cursor] != "=" {
+                  slice[cursor] != "=",
+                  slice[cursor] != "/" {
                 cursor = slice.index(after: cursor)
             }
             let name = String(slice[nameStart..<cursor])
@@ -482,7 +752,7 @@ enum EPUBContentSanitizer {
             }
 
             guard cursor < end, slice[cursor] == "=" else {
-                attributes.append(ParsedAttribute(name: name, value: nil, quote: nil))
+                attributes.append(ParsedAttribute(name: name, value: nil))
                 continue
             }
 
@@ -492,7 +762,7 @@ enum EPUBContentSanitizer {
             }
 
             guard cursor < end else {
-                attributes.append(ParsedAttribute(name: name, value: "", quote: "\""))
+                attributes.append(ParsedAttribute(name: name, value: ""))
                 break
             }
 
@@ -508,36 +778,275 @@ enum EPUBContentSanitizer {
                 if cursor < end {
                     cursor = slice.index(after: cursor)
                 }
-                attributes.append(ParsedAttribute(name: name, value: value, quote: quote))
+                attributes.append(ParsedAttribute(name: name, value: value))
             } else {
                 let valStart = cursor
                 while cursor < end, !slice[cursor].isWhitespace {
                     cursor = slice.index(after: cursor)
                 }
                 let value = String(slice[valStart..<cursor])
-                attributes.append(ParsedAttribute(name: name, value: value, quote: nil))
+                attributes.append(ParsedAttribute(name: name, value: value))
             }
         }
 
         return attributes
     }
 
+    private static func isASCIILetter(_ ch: Character) -> Bool {
+        guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+            return false
+        }
+        return (scalar.value >= 65 && scalar.value <= 90)
+            || (scalar.value >= 97 && scalar.value <= 122)
+    }
+
+    private static func asciiDecimalValue(_ ch: Character) -> UInt32? {
+        guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+            return nil
+        }
+        if scalar.value >= 48 && scalar.value <= 57 {
+            return scalar.value - 48
+        }
+        return nil
+    }
+
+    private static func asciiHexValue(_ ch: Character) -> UInt32? {
+        guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+            return nil
+        }
+        let v = scalar.value
+        if v >= 48 && v <= 57 {
+            return v - 48
+        }
+        if v >= 65 && v <= 70 {
+            return v - 55
+        }
+        if v >= 97 && v <= 102 {
+            return v - 87
+        }
+        return nil
+    }
+
+    private static func matchASCIICaseInsensitivePrefix(
+        _ lowerASCIIPrefix: String,
+        in text: String,
+        at start: String.Index
+    ) -> String.Index? {
+        var textIndex = start
+        for prefixScalar in lowerASCIIPrefix.unicodeScalars {
+            guard textIndex < text.endIndex else {
+                return nil
+            }
+            let ch = text[textIndex]
+            guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+                return nil
+            }
+            let lowerValue: UInt32 = (scalar.value >= 65 && scalar.value <= 90)
+                ? (scalar.value + 32)
+                : scalar.value
+            guard lowerValue == prefixScalar.value else {
+                return nil
+            }
+            textIndex = text.index(after: textIndex)
+        }
+        return textIndex
+    }
+
+    private static func isValidTagName(_ name: String) -> Bool {
+        guard let first = name.first, isASCIILetter(first) else {
+            return false
+        }
+        return name.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 65 && v <= 90)
+                || (v >= 97 && v <= 122)
+                || (v >= 48 && v <= 57)
+                || v == 45 // -
+                || v == 58 // :
+        }
+    }
+
+    private static func isValidAttributeName(_ name: String) -> Bool {
+        guard let firstScalar = name.unicodeScalars.first,
+              (firstScalar.value >= 65 && firstScalar.value <= 90)
+                || (firstScalar.value >= 97 && firstScalar.value <= 122)
+                || firstScalar.value == 95 else {
+            return false
+        }
+        return name.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 65 && v <= 90)
+                || (v >= 97 && v <= 122)
+                || (v >= 48 && v <= 57)
+                || v == 45 // -
+                || v == 95 // _
+                || v == 58 // :
+                || v == 46 // .
+        }
+    }
+
     private static func isEventHandlerAttribute(_ lowerName: String) -> Bool {
         guard lowerName.hasPrefix("on"), lowerName.count >= 3 else {
             return false
         }
-        return lowerName.dropFirst(2).unicodeScalars.allSatisfy {
-            ($0.value >= 97 && $0.value <= 122)
+        return lowerName.dropFirst(2).unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 97 && v <= 122)
+                || (v >= 48 && v <= 57)
+                || v == 45 // -
+                || v == 95 // _
         }
     }
 
-    private static func normalizedURIForInspection(_ value: String) -> String {
-        let stripped = value.unicodeScalars.filter { scalar in
-            !CharacterSet.controlCharacters.contains(scalar)
+    private static func decodeNamedEntity(_ lowerName: String) -> Character? {
+        switch lowerName {
+        case "colon":
+            return ":"
+        case "tab":
+            return "\t"
+        case "newline":
+            return "\n"
+        case "amp":
+            return "&"
+        case "sol":
+            return "/"
+        case "quot":
+            return "\""
+        case "apos":
+            return "'"
+        case "lt":
+            return "<"
+        case "gt":
+            return ">"
+        case "nbsp":
+            return " "
+        default:
+            return nil
         }
-        return String(String.UnicodeScalarView(stripped))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    }
+
+    private static func decodeHTMLEntities(_ input: String) -> String {
+        guard input.contains("&") else {
+            return input
+        }
+
+        var result = String()
+        result.reserveCapacity(input.count)
+
+        var cursor = input.startIndex
+        let end = input.endIndex
+
+        while cursor < end {
+            let ch = input[cursor]
+            guard ch == "&" else {
+                result.append(ch)
+                cursor = input.index(after: cursor)
+                continue
+            }
+
+            let afterAmp = input.index(after: cursor)
+            guard afterAmp < end else {
+                result.append("&")
+                break
+            }
+
+            if input[afterAmp] == "#" {
+                let numStart = input.index(after: afterAmp)
+                if numStart < end, input[numStart] == "x" || input[numStart] == "X" {
+                    let hexStart = input.index(after: numStart)
+                    var scan = hexStart
+                    var value: UInt32 = 0
+                    var hasDigits = false
+                    var overflowed = false
+
+                    while scan < end, let hexDigit = asciiHexValue(input[scan]) {
+                        hasDigits = true
+                        if !overflowed {
+                            if value > 0x10FFFF {
+                                overflowed = true
+                            } else {
+                                value = (value &* 16) &+ hexDigit
+                                if value > 0x10FFFF {
+                                    overflowed = true
+                                }
+                            }
+                        }
+                        scan = input.index(after: scan)
+                    }
+
+                    if hasDigits {
+                        if scan < end, input[scan] == ";" {
+                            scan = input.index(after: scan)
+                        }
+                        if !overflowed, let scalar = Unicode.Scalar(value) {
+                            result.append(Character(scalar))
+                        }
+                        cursor = scan
+                        continue
+                    }
+                } else {
+                    var scan = numStart
+                    var value: UInt32 = 0
+                    var hasDigits = false
+                    var overflowed = false
+
+                    while scan < end, let decDigit = asciiDecimalValue(input[scan]) {
+                        hasDigits = true
+                        if !overflowed {
+                            if value > 0x10FFFF {
+                                overflowed = true
+                            } else {
+                                value = (value &* 10) &+ decDigit
+                                if value > 0x10FFFF {
+                                    overflowed = true
+                                }
+                            }
+                        }
+                        scan = input.index(after: scan)
+                    }
+
+                    if hasDigits {
+                        if scan < end, input[scan] == ";" {
+                            scan = input.index(after: scan)
+                        }
+                        if !overflowed, let scalar = Unicode.Scalar(value) {
+                            result.append(Character(scalar))
+                        }
+                        cursor = scan
+                        continue
+                    }
+                }
+            } else {
+                var scan = afterAmp
+                while scan < end, isASCIILetter(input[scan]) {
+                    scan = input.index(after: scan)
+                }
+                if scan > afterAmp, scan < end, input[scan] == ";" {
+                    let entityName = input[afterAmp..<scan].lowercased()
+                    if let decoded = decodeNamedEntity(entityName) {
+                        result.append(decoded)
+                        cursor = input.index(after: scan)
+                        continue
+                    }
+                }
+            }
+
+            result.append("&")
+            cursor = afterAmp
+        }
+
+        return result
+    }
+
+    private static func normalizedURIForInspection(_ value: String) -> String {
+        let decoded = decodeHTMLEntities(value)
+        let stripped = decoded.unicodeScalars.filter { scalar in
+            scalar.value > 0x20
+                && scalar.value != 0x7F
+                && !CharacterSet.controlCharacters.contains(scalar)
+                && !CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
+        return String(String.UnicodeScalarView(stripped)).lowercased()
     }
 
     private static func isScriptURI(_ value: String) -> Bool {

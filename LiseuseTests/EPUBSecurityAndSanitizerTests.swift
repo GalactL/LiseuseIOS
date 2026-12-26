@@ -199,8 +199,149 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
         XCTAssertTrue(sanitized.contains("default-src 'none'"))
         XCTAssertTrue(sanitized.contains("script-src 'none'"))
         XCTAssertTrue(sanitized.contains("connect-src 'none'"))
+        XCTAssertTrue(sanitized.contains("form-action 'none'"))
         XCTAssertTrue(sanitized.contains("img-src liseuse-epub: data:"))
         XCTAssertTrue(sanitized.contains(#"<style id="liseuse-reader-style">"#))
+    }
+
+    func testSanitizeChapterHTMLNeutralizesAdversarialBypassVectors() {
+        let typography = EPUBTypographySettings()
+
+        // 0. Strict CSP includes form-action 'none'
+        XCTAssertTrue(EPUBContentSanitizer.strictContentSecurityPolicy.contains("form-action 'none';"))
+
+        // 1. Unbalanced quote trap: stray '"' in unquoted attribute must not swallow '>'
+        let unbalancedQuoteHTML = #"<p title=a"><img src=x onerror=alert(1)>"#
+        let sanitizedUnbalanced = EPUBContentSanitizer.sanitizeChapterHTML(
+            unbalancedQuoteHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertFalse(sanitizedUnbalanced.lowercased().contains("onerror"))
+        XCTAssertTrue(sanitizedUnbalanced.contains(#"<p title="a&quot;">"#))
+        XCTAssertTrue(sanitizedUnbalanced.contains(#"<img src="x">"#))
+
+        // 2. Unquoted embedded-quote attribute breakout
+        let breakoutUnclosedHTML = #"<a title=x"onmouseover=alert(1);// y=">lien</a>"#
+        let sanitizedBreakoutUnclosed = EPUBContentSanitizer.sanitizeChapterHTML(
+            breakoutUnclosedHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        // Unclosed quote in y=" fails closed by escaping '<' so no <a> tag or onmouseover attribute exists
+        XCTAssertFalse(sanitizedBreakoutUnclosed.lowercased().contains("<a "))
+        XCTAssertTrue(sanitizedBreakoutUnclosed.contains("&lt;a "))
+
+        let breakoutClosedHTML = #"<a title=x"onmouseover=alert(1);// y="ok">lien</a>"#
+        let sanitizedBreakoutClosed = EPUBContentSanitizer.sanitizeChapterHTML(
+            breakoutClosedHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertTrue(sanitizedBreakoutClosed.contains(#"title="x&quot;onmouseover=alert(1);//""#))
+        XCTAssertFalse(sanitizedBreakoutClosed.contains(#""onmouseover="#))
+
+        let breakoutFollowupHTML = #"<a title=x"onmouseover=alert(1);// y="><p id="p1">suite</p>"#
+        let sanitizedBreakoutFollowup = EPUBContentSanitizer.sanitizeChapterHTML(
+            breakoutFollowupHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertTrue(sanitizedBreakoutFollowup.contains(#"title="x&quot;onmouseover=alert(1);//""#))
+        XCTAssertFalse(sanitizedBreakoutFollowup.contains(#""onmouseover="#))
+
+        // 3. --!> comment termination trap (and unclosed comment fail-closed)
+        let commentTrapHTML = #"<!-- x --!><img src="https://evil.example/t.gif" onerror="alert(1)"> -->"#
+        let sanitizedCommentTrap = EPUBContentSanitizer.sanitizeChapterHTML(
+            commentTrapHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerCommentTrap = sanitizedCommentTrap.lowercased()
+        XCTAssertFalse(lowerCommentTrap.contains("https://evil.example"))
+        XCTAssertFalse(lowerCommentTrap.contains("onerror"))
+        XCTAssertFalse(lowerCommentTrap.contains("<!--"))
+
+        let unclosedCommentHTML = #"<p>ok</p><!-- unclosed <script>alert(1)</script><img src="https://evil.example/x.png">"#
+        let sanitizedUnclosedComment = EPUBContentSanitizer.sanitizeChapterHTML(
+            unclosedCommentHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertTrue(sanitizedUnclosedComment.contains("<p>ok</p>"))
+        XCTAssertFalse(sanitizedUnclosedComment.lowercased().contains("<script"))
+        XCTAssertFalse(sanitizedUnclosedComment.lowercased().contains("evil.example"))
+
+        // 4. Entity-encoded URI schemes (decimal, hex, named entities, control/whitespace)
+        let entityURIHTML = """
+        <a href="&#106;avascript:alert(1)">x</a>
+        <a href="java&#x09;script&colon;alert(2)">y</a>
+        <img src="&#104;ttp://tracker.example/p.png">
+        <img src="&#x68;ttps://tracker.example/p.png">
+        <img src="&sol;&sol;tracker.example/proto.png">
+        """
+        let sanitizedEntityURI = EPUBContentSanitizer.sanitizeChapterHTML(
+            entityURIHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerEntityURI = sanitizedEntityURI.lowercased()
+        XCTAssertFalse(lowerEntityURI.contains("javascript:"))
+        XCTAssertFalse(lowerEntityURI.contains("&#106;"))
+        XCTAssertFalse(lowerEntityURI.contains("alert(1)"))
+        XCTAssertFalse(lowerEntityURI.contains("alert(2)"))
+        XCTAssertFalse(lowerEntityURI.contains("tracker.example"))
+        XCTAssertTrue(sanitizedEntityURI.contains(#"<a href="#">x</a>"#))
+        XCTAssertTrue(sanitizedEntityURI.contains(#"<a href="#">y</a>"#))
+
+        // 5. Nested tag reassembly
+        let nestedReassemblyHTML = """
+        <emb<embed>ed src="x">
+        <ba<base>se href="https://evil.example/">
+        <obj<object></object>ect data="x">
+        <scr<script>ipt>alert(1)</scr</script>ipt>
+        """
+        let sanitizedNested = EPUBContentSanitizer.sanitizeChapterHTML(
+            nestedReassemblyHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let lowerNested = sanitizedNested.lowercased()
+        XCTAssertFalse(lowerNested.contains("<embed"))
+        XCTAssertFalse(lowerNested.contains("<base"))
+        XCTAssertFalse(lowerNested.contains("<object"))
+        XCTAssertFalse(lowerNested.contains("<script"))
+
+        // 6. Unclosed <script> linear-time safety (500 unclosed tags)
+        let manyUnclosedScripts = String(repeating: "<script>alert(1);", count: 500)
+        let startTime = Date()
+        let sanitizedManyScripts = EPUBContentSanitizer.sanitizeChapterHTML(
+            manyUnclosedScripts,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        let elapsed = Date().timeIntervalSince(startTime)
+        XCTAssertFalse(sanitizedManyScripts.lowercased().contains("<script"))
+        XCTAssertFalse(sanitizedManyScripts.lowercased().contains("alert(1)"))
+        XCTAssertLessThan(elapsed, 2.0)
+
+        let manyUnclosedOpenTagScripts = String(repeating: "<script ", count: 500)
+        let sanitizedManyOpenTagScripts = EPUBContentSanitizer.sanitizeChapterHTML(
+            manyUnclosedOpenTagScripts,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertFalse(sanitizedManyOpenTagScripts.lowercased().contains("<script"))
     }
 
     func testSanitizeCSSStripsExternalImportsAndURLsWhilePreservingRelativeAssets() {
