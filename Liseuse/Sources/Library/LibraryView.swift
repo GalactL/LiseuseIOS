@@ -9,6 +9,9 @@ struct LibraryView: View {
     @State private var isResetVaultDialogPresented: Bool = false
     @State private var bookToEdit: Book? = nil
     @State private var bookToDelete: Book? = nil
+    @State private var activeZoomSourceID: String? = nil
+
+    @Namespace private var readerZoomNamespace
 
     private let gridColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)
@@ -52,6 +55,40 @@ struct LibraryView: View {
             set: { isPresented in
                 if !isPresented {
                     bookToDelete = nil
+                }
+            }
+        )
+    }
+
+    private var pdfBookToOpenBinding: Binding<Book?> {
+        Binding(
+            get: {
+                guard let book = store.selectedBookToOpen, book.format == .pdf else {
+                    return nil
+                }
+                return book
+            },
+            set: { newValue in
+                if newValue == nil, store.selectedBookToOpen?.format == .pdf {
+                    store.selectedBookToOpen = nil
+                    activeZoomSourceID = nil
+                }
+            }
+        )
+    }
+
+    private var epubBookToOpenBinding: Binding<Book?> {
+        Binding(
+            get: {
+                guard let book = store.selectedBookToOpen, book.format == .epub else {
+                    return nil
+                }
+                return book
+            },
+            set: { newValue in
+                if newValue == nil, store.selectedBookToOpen?.format == .epub {
+                    store.selectedBookToOpen = nil
+                    activeZoomSourceID = nil
                 }
             }
         )
@@ -132,8 +169,17 @@ struct LibraryView: View {
         .sheet(item: $bookToEdit) { book in
             BookEditSheet(book: liveBook(for: book), store: store)
         }
-        .sheet(item: $store.selectedBookToOpen) { book in
-            BookDetailPlaceholderSheet(book: book, store: store)
+        .fullScreenCover(item: pdfBookToOpenBinding) { pdfBook in
+            PDFReaderView(book: pdfBook, store: store)
+                .navigationTransition(
+                    .zoom(
+                        sourceID: activeZoomSourceID ?? defaultTransitionID(for: pdfBook),
+                        in: readerZoomNamespace
+                    )
+                )
+        }
+        .sheet(item: epubBookToOpenBinding) { epubBook in
+            BookDetailPlaceholderSheet(book: epubBook, store: store)
         }
         .alert(
             "Livre déjà présent",
@@ -142,7 +188,7 @@ struct LibraryView: View {
         ) { duplicate in
             Button("Ouvrir le livre existant") {
                 store.cancelPendingDuplicate()
-                store.openBook(duplicate.existingBook)
+                openBook(duplicate.existingBook, sourceID: defaultTransitionID(for: duplicate.existingBook))
             }
             Button("Importer une copie") {
                 store.cancelPendingDuplicate()
@@ -315,8 +361,10 @@ struct LibraryView: View {
     }
 
     private func continueReadingCard(for book: Book) -> some View {
-        Button {
-            store.openBook(book)
+        let transitionID = continueReadingTransitionID(for: book)
+
+        return Button {
+            openBook(book, sourceID: transitionID)
         } label: {
             HStack(alignment: .center, spacing: 14) {
                 BookCoverView(
@@ -326,6 +374,7 @@ struct LibraryView: View {
                     showBadges: false
                 )
                 .frame(width: 56, height: 84)
+                .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Reprendre la lecture")
@@ -499,15 +548,18 @@ struct LibraryView: View {
     }
 
     private func gridBookCard(for book: Book) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let transitionID = gridTransitionID(for: book)
+
+        return VStack(alignment: .leading, spacing: 8) {
             Button {
-                store.openBook(book)
+                openBook(book, sourceID: transitionID)
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     BookCoverView(
                         book: book,
                         thumbnailData: store.thumbnailData(for: book.id)
                     )
+                    .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
                     Text(book.title)
                         .font(.system(.subheadline, design: .serif).weight(.medium))
@@ -566,9 +618,11 @@ struct LibraryView: View {
     }
 
     private func listBookRow(for book: Book) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        let transitionID = listTransitionID(for: book)
+
+        return HStack(alignment: .center, spacing: 12) {
             Button {
-                store.openBook(book)
+                openBook(book, sourceID: transitionID)
             } label: {
                 HStack(alignment: .center, spacing: 12) {
                     BookCoverView(
@@ -578,6 +632,7 @@ struct LibraryView: View {
                         showBadges: false
                     )
                     .frame(width: 48, height: 72)
+                    .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -670,7 +725,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func bookActionMenuItems(for book: Book) -> some View {
         Button {
-            store.openBook(book)
+            openBook(book, sourceID: defaultTransitionID(for: book))
         } label: {
             Label("Ouvrir", systemImage: "book")
         }
@@ -719,6 +774,32 @@ struct LibraryView: View {
 
     private func toggleDisplayMode() {
         store.displayMode = store.displayMode == .grid ? .list : .grid
+    }
+
+    private func openBook(_ book: Book, sourceID: String) {
+        activeZoomSourceID = sourceID
+        store.openBook(book)
+    }
+
+    private func continueReadingTransitionID(for book: Book) -> String {
+        "continue-\(book.id.uuidString)"
+    }
+
+    private func gridTransitionID(for book: Book) -> String {
+        "grid-\(book.id.uuidString)"
+    }
+
+    private func listTransitionID(for book: Book) -> String {
+        "list-\(book.id.uuidString)"
+    }
+
+    private func defaultTransitionID(for book: Book) -> String {
+        switch store.displayMode {
+        case .grid:
+            return gridTransitionID(for: book)
+        case .list:
+            return listTransitionID(for: book)
+        }
     }
 
     private func liveBook(for book: Book) -> Book {
@@ -851,7 +932,7 @@ private struct BookDetailPlaceholderSheet: View {
                                 .stroke(EditorialPalette.bordure, lineWidth: 1)
                         )
 
-                        Text("Les lecteurs complets PDF et EPUB s'ouvriront directement ici dès leur intégration.")
+                        Text("Le lecteur EPUB complet s'ouvrira directement ici dès la prochaine étape.")
                             .font(.subheadline)
                             .foregroundStyle(EditorialPalette.pierre)
                             .multilineTextAlignment(.center)
