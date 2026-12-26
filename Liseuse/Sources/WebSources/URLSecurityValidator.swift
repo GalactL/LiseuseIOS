@@ -121,20 +121,20 @@ enum URLSecurityValidator {
             return true
         }
 
-        // Canonical dotted-quad IPv4 check.
+        // Canonical dotted-quad IPv4 check (strict, no leading zeros).
         if let canonicalIPv4 = parseCanonicalIPv4(host) {
             return isPrivateOrReservedIPv4(canonicalIPv4)
         }
 
-        // Belt-and-suspenders inet_pton check for any dotted IPv4 representation.
-        if let systemIPv4 = parseSystemIPv4(host) {
-            return isPrivateOrReservedIPv4(systemIPv4)
-        }
-
         // Reject any non-canonical / obfuscated IPv4 form (octal, hex, shorthand 127.1, leading zeros)
-        // to eliminate parser-differential SSRF.
+        // BEFORE calling Darwin's inet_pton, which parses leading-zero octets as decimal (e.g. 0177 -> 177).
         if looksLikeObfuscatedIPv4(host) {
             return true
+        }
+
+        // Belt-and-suspenders inet_pton check for any remaining IPv4 representation.
+        if let systemIPv4 = parseSystemIPv4(host) {
+            return isPrivateOrReservedIPv4(systemIPv4)
         }
 
         return false

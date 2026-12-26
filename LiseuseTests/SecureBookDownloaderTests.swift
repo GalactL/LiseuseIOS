@@ -460,8 +460,24 @@ final class SecureBookDownloaderTests: XCTestCase {
         // Default preference is enabled
         XCTAssertTrue(try vault.loadCatalog().readerPreferences.isInternetArchiveEnabled)
 
-        let sourceA = RecommendedFrenchSources.all[0].makeWebSource()
-        let sourceB = RecommendedFrenchSources.all[2].makeWebSource()
+        let presetA = RecommendedFrenchSources.all[0]
+        let presetB = RecommendedFrenchSources.all[2]
+        let sourceA = WebSource(
+            name: presetA.name,
+            baseURLString: presetA.baseURLString,
+            allowedHosts: presetA.allowedHosts,
+            isEnabled: true,
+            isBuiltIn: false,
+            createdAt: Date(timeIntervalSince1970: 1_766_000_000)
+        )
+        let sourceB = WebSource(
+            name: presetB.name,
+            baseURLString: presetB.baseURLString,
+            allowedHosts: presetB.allowedHosts,
+            isEnabled: true,
+            isBuiltIn: false,
+            createdAt: Date(timeIntervalSince1970: 1_766_000_060)
+        )
 
         let addedA = try vault.addWebSource(sourceA)
         let addedB = try vault.addWebSource(sourceB)
