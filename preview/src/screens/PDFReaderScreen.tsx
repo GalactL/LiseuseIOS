@@ -4,6 +4,11 @@ import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { renderPdfPageToCanvas } from '../parsers/pdfParser';
 import { useLiseuseStore } from '../store/useLiseuseStore';
 import { EDITORIAL_PALETTE, READING_THEMES } from '../tokens/editorialTokens';
+import {
+  GLASS_RADII,
+  READER_GLASS_THEMES,
+  getReaderGlassStyle,
+} from '../tokens/liquidGlassTokens';
 import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
 import type { BookSearchResult } from '../utils/bookSearch';
 import { BookSearchSheet } from './BookSearchSheet';
@@ -45,6 +50,7 @@ export function PDFReaderScreen({
 
   const settings = state.pdfSettings;
   const theme = READING_THEMES[settings.theme];
+  const readerGlass = READER_GLASS_THEMES[settings.theme];
   const pageCount = Math.max(1, book.pageCount);
 
   const [currentPageIndex, setCurrentPageIndex] = useState(() =>
@@ -371,13 +377,6 @@ export function PDFReaderScreen({
     });
   };
 
-  const hudSurface =
-    settings.theme === 'papier'
-      ? 'rgba(255, 255, 255, 0.96)'
-      : settings.theme === 'sepia'
-        ? 'rgba(244, 236, 216, 0.96)'
-        : 'rgba(30, 30, 28, 0.96)';
-
   const animClass =
     pageTransitionDir === null
       ? ''
@@ -420,17 +419,21 @@ export function PDFReaderScreen({
       data-testid="pdf-reader-screen"
       data-theme={settings.theme}
       data-autocrop={settings.autoCropMargins ? 'true' : 'false'}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 45,
-        backgroundColor: theme.background,
-        color: theme.foreground,
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        transition: 'background-color 200ms ease, color 200ms ease',
-      }}
+      style={
+        {
+          position: 'absolute',
+          inset: 0,
+          zIndex: 45,
+          backgroundColor: theme.background,
+          color: theme.foreground,
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          transition: 'background-color 200ms ease, color 200ms ease',
+          '--lg-focus-ring': readerGlass.accentText,
+          '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+        } as React.CSSProperties
+      }
     >
       {/* Interactive PDF Viewport */}
       <div
@@ -543,7 +546,7 @@ export function PDFReaderScreen({
               <div>
                 <div
                   style={{
-                    fontSize: 10,
+                    fontSize: 11,
                     letterSpacing: '0.1em',
                     textTransform: 'uppercase',
                     color: theme.secondary,
@@ -658,6 +661,7 @@ export function PDFReaderScreen({
       {zoom > 1.05 && (
         <button
           type="button"
+          className="lg-glass-reader lg-pressable"
           onClick={() => {
             setZoom(1);
             setPan({ x: 0, y: 0 });
@@ -668,15 +672,13 @@ export function PDFReaderScreen({
             right: 16,
             zIndex: 52,
             padding: '6px 12px',
-            borderRadius: 999,
-            border: `1px solid ${theme.border}`,
-            backgroundColor: hudSurface,
-            color: theme.foreground,
+            borderRadius: GLASS_RADII.pill,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
+            color: readerGlass.textPrimary,
             fontSize: 12,
             fontWeight: 600,
             fontVariantNumeric: 'tabular-nums',
             cursor: 'pointer',
-            boxShadow: '0 4px 14px rgba(0,0,0,0.16)',
           }}
         >
           {Math.round(zoom * 100)} % · Réinitialiser
@@ -688,6 +690,7 @@ export function PDFReaderScreen({
         <div
           role="status"
           aria-live="polite"
+          className="lg-glass-reader"
           style={{
             position: 'absolute',
             top: safeAreas.top + 68,
@@ -698,20 +701,18 @@ export function PDFReaderScreen({
             alignItems: 'center',
             gap: 10,
             padding: '8px 14px',
-            borderRadius: 999,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: '0 6px 20px rgba(0,0,0,0.18)',
+            borderRadius: GLASS_RADII.pill,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             pointerEvents: 'none',
           }}
         >
-          <SFSymbol name="sun.max.fill" size={15} color={theme.foreground} />
+          <SFSymbol name="sun.max.fill" size={15} color={readerGlass.textPrimary} />
           <div
             style={{
               width: 84,
               height: 4,
-              borderRadius: 999,
-              backgroundColor: theme.border,
+              borderRadius: GLASS_RADII.pill,
+              backgroundColor: readerGlass.sliderTrack,
               overflow: 'hidden',
             }}
           >
@@ -719,8 +720,8 @@ export function PDFReaderScreen({
               style={{
                 width: `${Math.round(state.brightness * 100)}%`,
                 height: '100%',
-                backgroundColor: theme.foreground,
-                borderRadius: 999,
+                backgroundColor: readerGlass.accentFill,
+                borderRadius: GLASS_RADII.pill,
               }}
             />
           </div>
@@ -729,7 +730,7 @@ export function PDFReaderScreen({
               fontSize: 12,
               fontWeight: 600,
               fontVariantNumeric: 'tabular-nums',
-              color: theme.foreground,
+              color: readerGlass.textPrimary,
             }}
           >
             {Math.round(state.brightness * 100)} %
@@ -742,6 +743,7 @@ export function PDFReaderScreen({
         <div
           role="status"
           aria-live="polite"
+          className="lg-glass-reader"
           style={{
             position: 'absolute',
             bottom: isHUDVisible ? safeAreas.bottom + 124 : safeAreas.bottom + 24,
@@ -752,10 +754,8 @@ export function PDFReaderScreen({
             alignItems: 'center',
             gap: 10,
             padding: '8px 14px',
-            borderRadius: 999,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
+            borderRadius: GLASS_RADII.pill,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             whiteSpace: 'nowrap',
             transition: 'bottom 200ms ease',
           }}
@@ -763,24 +763,25 @@ export function PDFReaderScreen({
           <SFSymbol
             name={bookmarkToast === 'added' ? 'bookmark.fill' : 'bookmark'}
             size={14}
-            color={bookmarkToast === 'added' ? theme.bookmarkAccent : theme.foreground}
+            color={bookmarkToast === 'added' ? readerGlass.bookmarkAccent : readerGlass.textPrimary}
           />
-          <span style={{ fontSize: 13, fontWeight: 500, color: theme.foreground }}>
+          <span style={{ fontSize: 13, fontWeight: 500, color: readerGlass.textPrimary }}>
             {bookmarkToast === 'added' ? 'Marque-page ajouté' : 'Marque-page retiré'}
           </span>
           {bookmarkToast === 'added' && (
             <button
               type="button"
+              className="lg-pressable"
               onClick={() => {
                 setBookmarkToast(null);
                 setNavSheetState({ open: true, tab: 'bookmarks' });
               }}
               style={{
                 padding: '3px 10px',
-                borderRadius: 999,
+                borderRadius: GLASS_RADII.pill,
                 border: 'none',
-                backgroundColor: theme.foreground,
-                color: theme.background,
+                backgroundColor: readerGlass.accentButtonBg,
+                color: readerGlass.accentButtonText,
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -817,27 +818,25 @@ export function PDFReaderScreen({
       >
         {/* Top Floating Card */}
         <div
+          className="lg-glass-reader"
           style={{
             pointerEvents: isHUDVisible ? 'auto' : 'none',
             display: 'flex',
             alignItems: 'center',
             gap: 4,
             padding: '4px 6px',
-            borderRadius: 14,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: theme.isDark
-              ? '0 4px 16px rgba(0, 0, 0, 0.36)'
-              : '0 4px 14px rgba(0, 0, 0, 0.08)',
+            borderRadius: GLASS_RADII.hudCapsule,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
           }}
         >
           <button
             type="button"
+            className="lg-pressable"
             aria-label="Fermer"
             onClick={handleClose}
-            style={hudBtnStyle(theme.foreground)}
+            style={hudBtnStyle(readerGlass.textPrimary)}
           >
-            <SFSymbol name="chevron.backward" size={19} color={theme.foreground} strokeWidth={2.2} />
+            <SFSymbol name="chevron.backward" size={19} color={readerGlass.textPrimary} strokeWidth={2.2} />
           </button>
 
           <div
@@ -847,7 +846,7 @@ export function PDFReaderScreen({
               fontFamily: 'var(--font-ios-serif)',
               fontSize: 14.5,
               fontWeight: 500,
-              color: theme.foreground,
+              color: readerGlass.textPrimary,
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -859,58 +858,59 @@ export function PDFReaderScreen({
           <div style={{ display: 'flex', alignItems: 'center' }}>
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Marque-page"
               aria-pressed={isCurrentBookmarked}
               onClick={handleToggleBookmark}
-              style={hudBtnStyle(isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground)}
+              style={hudBtnStyle(isCurrentBookmarked ? readerGlass.bookmarkAccent : readerGlass.textPrimary)}
             >
               <SFSymbol
                 name={isCurrentBookmarked ? 'bookmark.fill' : 'bookmark'}
                 size={18}
-                color={isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground}
+                color={isCurrentBookmarked ? readerGlass.bookmarkAccent : readerGlass.textPrimary}
               />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Sommaire et marque-pages"
               onClick={() => setNavSheetState({ open: true, tab: 'outline' })}
-              style={hudBtnStyle(theme.foreground)}
+              style={hudBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="list.bullet" size={18} color={theme.foreground} />
+              <SFSymbol name="list.bullet" size={18} color={readerGlass.textPrimary} />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Rechercher dans le livre"
               onClick={() => setIsSearchOpen(true)}
-              style={hudBtnStyle(theme.foreground)}
+              style={hudBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="magnifyingglass" size={18} color={theme.foreground} />
+              <SFSymbol name="magnifyingglass" size={18} color={readerGlass.textPrimary} />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Réglages d'affichage"
               onClick={() => setIsDisplaySettingsOpen(true)}
-              style={hudBtnStyle(theme.foreground)}
+              style={hudBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="textformat.size" size={18} color={theme.foreground} />
+              <SFSymbol name="textformat.size" size={18} color={readerGlass.textPrimary} />
             </button>
           </div>
         </div>
 
         {/* Bottom Floating Card */}
         <div
+          className="lg-glass-reader"
           style={{
             pointerEvents: isHUDVisible ? 'auto' : 'none',
-            padding: '10px 14px 12px',
-            borderRadius: 16,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: theme.isDark
-              ? '0 4px 18px rgba(0, 0, 0, 0.38)'
-              : '0 4px 16px rgba(0, 0, 0, 0.08)',
+            padding: '10px 16px 12px',
+            borderRadius: GLASS_RADII.hudCapsule,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -928,7 +928,9 @@ export function PDFReaderScreen({
             onChange={(e) => goToPage(Number(e.target.value))}
             style={
               {
-                '--slider-track': theme.border,
+                '--slider-fill': readerGlass.accentFill,
+                '--slider-track': readerGlass.sliderTrack,
+                '--slider-pct': `${progressPct}%`,
               } as React.CSSProperties
             }
           />
@@ -946,13 +948,13 @@ export function PDFReaderScreen({
                 minWidth: 0,
                 fontSize: 11.5,
                 fontVariantNumeric: 'tabular-nums',
-                color: theme.secondary,
+                color: readerGlass.textSecondary,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
               }}
             >
-              <span style={{ color: theme.foreground, fontWeight: 500 }}>
+              <span style={{ color: readerGlass.textPrimary, fontWeight: 500 }}>
                 Page {currentPageIndex + 1} / {pageCount}
               </span>
               <span> · {progressPct} % · </span>
@@ -961,6 +963,7 @@ export function PDFReaderScreen({
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Recadrage automatique des marges"
               aria-pressed={settings.autoCropMargins}
               onClick={() =>
@@ -969,15 +972,17 @@ export function PDFReaderScreen({
               style={{
                 flexShrink: 0,
                 minHeight: 32,
-                padding: '5px 11px',
-                borderRadius: 999,
-                border: `1px solid ${
-                  settings.autoCropMargins ? theme.foreground : theme.border
-                }`,
+                padding: '5px 12px',
+                borderRadius: GLASS_RADII.pill,
+                border: settings.autoCropMargins
+                  ? '1px solid transparent'
+                  : `1px solid ${readerGlass.border}`,
                 backgroundColor: settings.autoCropMargins
-                  ? theme.foreground
-                  : 'transparent',
-                color: settings.autoCropMargins ? theme.background : theme.foreground,
+                  ? readerGlass.accentButtonBg
+                  : readerGlass.cardBg,
+                color: settings.autoCropMargins
+                  ? readerGlass.accentButtonText
+                  : readerGlass.textPrimary,
                 fontSize: 12,
                 fontWeight: 500,
                 display: 'inline-flex',
@@ -989,7 +994,11 @@ export function PDFReaderScreen({
               <SFSymbol
                 name="crop"
                 size={13}
-                color={settings.autoCropMargins ? theme.background : theme.foreground}
+                color={
+                  settings.autoCropMargins
+                    ? readerGlass.accentButtonText
+                    : readerGlass.textPrimary
+                }
               />
               <span>Recadrage</span>
             </button>
@@ -1056,7 +1065,7 @@ function hudBtnStyle(color: string): React.CSSProperties {
     alignItems: 'center',
     justifyContent: 'center',
     cursor: 'pointer',
-    borderRadius: 10,
+    borderRadius: GLASS_RADII.circleBtn,
     flexShrink: 0,
   };
 }

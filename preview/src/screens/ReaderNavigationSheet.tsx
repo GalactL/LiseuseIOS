@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
-import { EDITORIAL_PALETTE, type ReadingThemeTokens } from '../tokens/editorialTokens';
+import type { ReadingThemeTokens } from '../tokens/editorialTokens';
+import {
+  GLASS_RADII,
+  READER_GLASS_THEMES,
+  getReaderGlassStyle,
+  type ReaderGlassTokens,
+} from '../tokens/liquidGlassTokens';
 import type { BookFormat, Bookmark, ReaderOutlineItem } from '../types/models';
 import { formatFrenchShortDate } from '../utils/bookSearch';
 
@@ -42,6 +48,7 @@ export function ReaderNavigationSheet({
   onDeleteBookmark,
 }: ReaderNavigationSheetProps): React.ReactElement | null {
   const [selectedTab, setSelectedTab] = useState<ReaderNavigationTab>(initialTab);
+  const readerGlass = READER_GLASS_THEMES[theme.id];
 
   useEffect(() => {
     if (isOpen) {
@@ -74,297 +81,313 @@ export function ReaderNavigationSheet({
     return null;
   })();
 
-  const activeRowBg = theme.isDark
-    ? 'rgba(237, 234, 226, 0.09)'
-    : 'rgba(28, 27, 24, 0.06)';
+  const activeRowBg = readerGlass.isDark
+    ? 'rgba(10, 132, 255, 0.14)'
+    : 'rgba(0, 122, 255, 0.08)';
 
   const bookmarksLabel =
     bookmarks.length === 0 ? 'Marque-pages' : `Marque-pages (${bookmarks.length})`;
 
   return (
     <IOSBottomSheet isOpen={isOpen} onClose={onClose} title="Navigation" theme={theme}>
-      {/* Segmented Control */}
       <div
-        style={{
-          padding: '10px 16px 12px',
-          borderBottom: `1px solid ${theme.border}`,
-          flexShrink: 0,
-        }}
+        style={
+          {
+            display: 'flex',
+            flexDirection: 'column',
+            flex: 1,
+            minHeight: 0,
+            '--lg-focus-ring': readerGlass.accentText,
+            '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+          } as React.CSSProperties
+        }
       >
+        {/* Segmented Control */}
         <div
-          role="tablist"
-          aria-label="Section de navigation"
           style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            padding: 3,
-            borderRadius: 10,
-            backgroundColor: theme.isDark
-              ? 'rgba(237, 234, 226, 0.1)'
-              : 'rgba(28, 27, 24, 0.07)',
+            padding: '10px 16px 12px',
+            borderBottom: `1px solid ${readerGlass.hairline}`,
+            flexShrink: 0,
           }}
         >
-          {(
-            [
-              { id: 'outline', label: 'Sommaire' },
-              { id: 'bookmarks', label: bookmarksLabel },
-            ] as const
-          ).map((tab) => {
-            const active = selectedTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedTab(tab.id)}
-                style={{
-                  minHeight: 32,
-                  borderRadius: 8,
-                  border: 'none',
-                  backgroundColor: active ? theme.cardBackground : 'transparent',
-                  color: active ? theme.foreground : theme.secondary,
-                  fontSize: 13.5,
-                  fontWeight: active ? 600 : 500,
-                  boxShadow: active ? '0 1px 4px rgba(0, 0, 0, 0.12)' : 'none',
-                  cursor: 'pointer',
-                }}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+          <div
+            role="tablist"
+            aria-label="Section de navigation"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              padding: 3,
+              borderRadius: GLASS_RADII.segmentedTrack,
+              backgroundColor: readerGlass.segmentedTrackBg,
+            }}
+          >
+            {(
+              [
+                { id: 'outline', label: 'Sommaire' },
+                { id: 'bookmarks', label: bookmarksLabel },
+              ] as const
+            ).map((tab) => {
+              const active = selectedTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  className="lg-pressable"
+                  aria-selected={active}
+                  onClick={() => setSelectedTab(tab.id)}
+                  style={{
+                    minHeight: 32,
+                    borderRadius: 9,
+                    border: 'none',
+                    backgroundColor: active ? readerGlass.cardBg : 'transparent',
+                    color: active ? readerGlass.accentText : readerGlass.textSecondary,
+                    fontSize: 13.5,
+                    fontWeight: active ? 600 : 500,
+                    boxShadow: active
+                      ? `${readerGlass.insetHighlight}, 0 1px 4px rgba(0, 0, 0, ${
+                          readerGlass.isDark ? '0.32' : '0.10'
+                        })`
+                      : 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
 
-      {/* Content */}
-      {selectedTab === 'outline' ? (
-        outlineItems.length === 0 ? (
+        {/* Content */}
+        {selectedTab === 'outline' ? (
+          outlineItems.length === 0 ? (
+            <EmptyCard
+              readerGlass={readerGlass}
+              icon="list.bullet.indent"
+              title="Aucun sommaire disponible"
+              description="Ce livre ne contient pas de table des matières intégrée."
+            />
+          ) : (
+            <div style={{ padding: '6px 0 24px' }}>
+              {outlineItems.map((item) => {
+                const isActive = item.id === activeOutlineId;
+                const indent = Math.min(item.level, 5) * 16;
+                return (
+                  <div key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectOutline(item);
+                        onClose();
+                      }}
+                      style={{
+                        width: '100%',
+                        minHeight: 44,
+                        paddingTop: 10,
+                        paddingBottom: 10,
+                        paddingLeft: 16 + indent,
+                        paddingRight: 16,
+                        border: 'none',
+                        backgroundColor: isActive ? activeRowBg : 'transparent',
+                        display: 'flex',
+                        alignItems: 'baseline',
+                        gap: 10,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            backgroundColor: readerGlass.bookmarkAccent,
+                            flexShrink: 0,
+                            alignSelf: 'center',
+                          }}
+                        />
+                      )}
+                      <span
+                        style={{
+                          flex: 1,
+                          fontFamily:
+                            item.level === 0 ? 'var(--font-ios-serif)' : 'var(--font-ios-sans)',
+                          fontSize: item.level === 0 ? 15 : 14,
+                          fontWeight: item.level === 0 || isActive ? 600 : 400,
+                          color: isActive
+                            ? readerGlass.textPrimary
+                            : item.level === 0
+                              ? readerGlass.textPrimary
+                              : readerGlass.textSecondary,
+                          lineHeight: 1.35,
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                      {bookFormat === 'pdf' && item.pageIndex !== undefined && (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            fontVariantNumeric: 'tabular-nums',
+                            color: isActive ? readerGlass.textPrimary : readerGlass.textSecondary,
+                            flexShrink: 0,
+                          }}
+                        >
+                          p. {item.pageIndex + 1}
+                        </span>
+                      )}
+                    </button>
+                    <div
+                      style={{
+                        height: 1,
+                        backgroundColor: readerGlass.hairline,
+                        marginLeft: 16 + indent,
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : bookmarks.length === 0 ? (
           <EmptyCard
-            theme={theme}
-            icon="list.bullet.indent"
-            title="Aucun sommaire disponible"
-            description="Ce livre ne contient pas de table des matières intégrée."
+            readerGlass={readerGlass}
+            icon="bookmark"
+            title="Aucun marque-page"
+            description="Touchez l'icône marque-page dans la barre supérieure pour enregistrer un passage."
           />
         ) : (
-          <div style={{ padding: '6px 0 24px' }}>
-            {outlineItems.map((item) => {
-              const isActive = item.id === activeOutlineId;
-              const indent = Math.min(item.level, 5) * 16;
+          <div style={{ padding: '12px 16px 28px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {bookmarks.map((bm) => {
+              const pct = Math.min(Math.max(Math.round(bm.progressFraction * 100), 0), 100);
+              const locationText =
+                bookFormat === 'pdf'
+                  ? `Page ${(bm.pageIndex ?? 0) + 1}`
+                  : bm.chapterTitle
+                    ? `Chapitre ${(bm.chapterIndex ?? 0) + 1} · ${bm.chapterTitle}`
+                    : `Chapitre ${(bm.chapterIndex ?? 0) + 1}`;
+
               return (
-                <div key={item.id}>
+                <div
+                  key={bm.id}
+                  className="lg-glass-reader"
+                  style={{
+                    borderRadius: 16,
+                    ...getReaderGlassStyle(readerGlass, 'card'),
+                    padding: '12px 12px 12px 14px',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 10,
+                  }}
+                >
                   <button
                     type="button"
                     onClick={() => {
-                      onSelectOutline(item);
+                      onSelectBookmark(bm);
                       onClose();
                     }}
                     style={{
-                      width: '100%',
-                      minHeight: 44,
-                      paddingTop: 10,
-                      paddingBottom: 10,
-                      paddingLeft: 16 + indent,
-                      paddingRight: 16,
+                      flex: 1,
+                      minWidth: 0,
                       border: 'none',
-                      backgroundColor: isActive ? activeRowBg : 'transparent',
-                      display: 'flex',
-                      alignItems: 'baseline',
-                      gap: 10,
+                      background: 'transparent',
+                      padding: 0,
                       textAlign: 'left',
                       cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
                     }}
                   >
-                    {isActive && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <SFSymbol name="bookmark.fill" size={13} color={readerGlass.bookmarkAccent} />
                       <span
-                        aria-hidden="true"
                         style={{
-                          width: 6,
-                          height: 6,
-                          borderRadius: '50%',
-                          backgroundColor: theme.bookmarkAccent,
-                          flexShrink: 0,
-                          alignSelf: 'center',
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: readerGlass.textPrimary,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                         }}
-                      />
-                    )}
-                    <span
-                      style={{
-                        flex: 1,
-                        fontFamily:
-                          item.level === 0 ? 'var(--font-ios-serif)' : 'var(--font-ios-sans)',
-                        fontSize: item.level === 0 ? 15 : 14,
-                        fontWeight: item.level === 0 || isActive ? 600 : 400,
-                        color: isActive
-                          ? theme.foreground
-                          : item.level === 0
-                            ? theme.foreground
-                            : theme.secondary,
-                        lineHeight: 1.35,
-                      }}
-                    >
-                      {item.title}
-                    </span>
-                    {bookFormat === 'pdf' && item.pageIndex !== undefined && (
+                      >
+                        {locationText}
+                      </span>
                       <span
                         style={{
-                          fontSize: 12,
+                          fontSize: 11.5,
+                          color: readerGlass.textSecondary,
                           fontVariantNumeric: 'tabular-nums',
-                          color: isActive ? theme.foreground : theme.secondary,
                           flexShrink: 0,
                         }}
                       >
-                        p. {item.pageIndex + 1}
+                        · {pct} %
                       </span>
+                    </div>
+
+                    {bm.excerpt && (
+                      <div
+                        style={{
+                          fontFamily: 'var(--font-ios-serif)',
+                          fontStyle: 'italic',
+                          fontSize: 13.5,
+                          lineHeight: 1.4,
+                          color: readerGlass.textPrimary,
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        « {bm.excerpt} »
+                      </div>
                     )}
+
+                    <div style={{ fontSize: 11.5, color: readerGlass.textSecondary }}>
+                      {formatFrenchShortDate(bm.createdAt)}
+                    </div>
                   </button>
-                  <div
+
+                  <button
+                    type="button"
+                    className="lg-pressable"
+                    aria-label="Supprimer ce marque-page"
+                    onClick={() => onDeleteBookmark(bm.id)}
                     style={{
-                      height: 1,
-                      backgroundColor: theme.border,
-                      marginLeft: 16 + indent,
-                      opacity: 0.75,
+                      width: 34,
+                      height: 34,
+                      borderRadius: GLASS_RADII.circleBtn,
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
                     }}
-                  />
+                  >
+                    <SFSymbol name="trash" size={15} color={readerGlass.destructive} />
+                  </button>
                 </div>
               );
             })}
           </div>
-        )
-      ) : bookmarks.length === 0 ? (
-        <EmptyCard
-          theme={theme}
-          icon="bookmark"
-          title="Aucun marque-page"
-          description="Touchez l'icône marque-page dans la barre supérieure pour enregistrer un passage."
-        />
-      ) : (
-        <div style={{ padding: '12px 16px 28px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {bookmarks.map((bm) => {
-            const pct = Math.min(Math.max(Math.round(bm.progressFraction * 100), 0), 100);
-            const locationText =
-              bookFormat === 'pdf'
-                ? `Page ${(bm.pageIndex ?? 0) + 1}`
-                : bm.chapterTitle
-                  ? `Chapitre ${(bm.chapterIndex ?? 0) + 1} · ${bm.chapterTitle}`
-                  : `Chapitre ${(bm.chapterIndex ?? 0) + 1}`;
-
-            return (
-              <div
-                key={bm.id}
-                style={{
-                  borderRadius: 12,
-                  backgroundColor: theme.cardBackground,
-                  border: `1px solid ${theme.border}`,
-                  padding: '12px 12px 12px 14px',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 10,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectBookmark(bm);
-                    onClose();
-                  }}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    border: 'none',
-                    background: 'transparent',
-                    padding: 0,
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 5,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <SFSymbol name="bookmark.fill" size={13} color={theme.bookmarkAccent} />
-                    <span
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: 600,
-                        color: theme.foreground,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {locationText}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        color: theme.secondary,
-                        fontVariantNumeric: 'tabular-nums',
-                        flexShrink: 0,
-                      }}
-                    >
-                      · {pct} %
-                    </span>
-                  </div>
-
-                  {bm.excerpt && (
-                    <div
-                      style={{
-                        fontFamily: 'var(--font-ios-serif)',
-                        fontStyle: 'italic',
-                        fontSize: 13.5,
-                        lineHeight: 1.4,
-                        color: theme.foreground,
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      « {bm.excerpt} »
-                    </div>
-                  )}
-
-                  <div style={{ fontSize: 11.5, color: theme.secondary }}>
-                    {formatFrenchShortDate(bm.createdAt)}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  aria-label="Supprimer ce marque-page"
-                  onClick={() => onDeleteBookmark(bm.id)}
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 8,
-                    border: 'none',
-                    backgroundColor: 'transparent',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                  }}
-                >
-                  <SFSymbol name="trash" size={15} color={EDITORIAL_PALETTE.destructiveRed} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
+        )}
+      </div>
     </IOSBottomSheet>
   );
 }
 
 function EmptyCard({
-  theme,
+  readerGlass,
   icon,
   title,
   description,
 }: {
-  theme: ReadingThemeTokens;
+  readerGlass: ReaderGlassTokens;
   icon: 'list.bullet.indent' | 'bookmark';
   title: string;
   description: string;
@@ -372,11 +395,11 @@ function EmptyCard({
   return (
     <div style={{ padding: '32px 20px', display: 'flex', justifyContent: 'center' }}>
       <div
+        className="lg-glass-reader"
         style={{
           width: '100%',
-          borderRadius: 14,
-          backgroundColor: theme.cardBackground,
-          border: `1px solid ${theme.border}`,
+          borderRadius: GLASS_RADII.sectionCard,
+          ...getReaderGlassStyle(readerGlass, 'card'),
           padding: '24px 18px',
           display: 'flex',
           flexDirection: 'column',
@@ -385,18 +408,18 @@ function EmptyCard({
           gap: 8,
         }}
       >
-        <SFSymbol name={icon} size={28} color={theme.secondary} />
+        <SFSymbol name={icon} size={28} color={readerGlass.textSecondary} />
         <div
           style={{
             fontFamily: 'var(--font-ios-serif)',
             fontSize: 16.5,
             fontWeight: 500,
-            color: theme.foreground,
+            color: readerGlass.textPrimary,
           }}
         >
           {title}
         </div>
-        <div style={{ fontSize: 13.5, lineHeight: 1.45, color: theme.secondary }}>
+        <div style={{ fontSize: 13.5, lineHeight: 1.45, color: readerGlass.textSecondary }}>
           {description}
         </div>
       </div>

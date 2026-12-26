@@ -4,6 +4,11 @@ import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useLiseuseStore } from '../store/useLiseuseStore';
 import { READING_THEME_ORDER, READING_THEMES } from '../tokens/editorialTokens';
+import {
+  GLASS_RADII,
+  READER_GLASS_THEMES,
+  getReaderGlassStyle,
+} from '../tokens/liquidGlassTokens';
 import { PDF_TRANSITION_STYLE_LABELS, type PDFTransitionStyle } from '../types/models';
 
 export interface PDFDisplaySettingsSheetProps {
@@ -23,6 +28,7 @@ export function PDFDisplaySettingsSheet({
   const { state, updatePdfSettings } = useLiseuseStore();
   const settings = state.pdfSettings;
   const theme = READING_THEMES[settings.theme];
+  const readerGlass = READER_GLASS_THEMES[theme.id];
 
   if (!isOpen) return null;
 
@@ -35,35 +41,44 @@ export function PDFDisplaySettingsSheet({
       maxHeightPercent={80}
     >
       <div
-        style={{
-          padding: '16px 16px 28px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 20,
-        }}
+        style={
+          {
+            padding: '16px 16px 28px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 20,
+            '--lg-focus-ring': readerGlass.accentText,
+            '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+          } as React.CSSProperties
+        }
       >
         {/* 1. Thème de lecture */}
         <section>
-          <div style={sectionHeaderStyle(theme.secondary)}>Thème de lecture</div>
+          <div style={sectionHeaderStyle(readerGlass.textSecondary)}>Thème de lecture</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
             {READING_THEME_ORDER.map((themeId) => {
               const swatch = READING_THEMES[themeId];
               const isSelected = settings.theme === themeId;
+              const checkColor = swatch.isDark ? '#64D2FF' : '#0066D6';
               return (
                 <button
                   key={themeId}
                   type="button"
+                  className="lg-pressable"
                   aria-pressed={isSelected}
                   onClick={() => updatePdfSettings({ theme: themeId })}
                   style={{
                     position: 'relative',
                     padding: '14px 8px 11px',
-                    borderRadius: 12,
+                    borderRadius: 16,
                     backgroundColor: swatch.background,
                     color: swatch.foreground,
                     border: isSelected
-                      ? `2px solid ${theme.foreground}`
+                      ? `2px solid ${readerGlass.accentFill}`
                       : `1px solid ${swatch.border}`,
+                    boxShadow: isSelected
+                      ? `0 4px 12px rgba(0, 122, 255, ${readerGlass.isDark ? '0.24' : '0.16'})`
+                      : `0 2px 6px rgba(0, 0, 0, ${swatch.isDark ? '0.26' : '0.05'})`,
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
@@ -76,7 +91,7 @@ export function PDFDisplaySettingsSheet({
                       <SFSymbol
                         name="checkmark.circle.fill"
                         size={15}
-                        color={swatch.foreground}
+                        color={checkColor}
                       />
                     </span>
                   )}
@@ -102,11 +117,11 @@ export function PDFDisplaySettingsSheet({
         {/* 2. Recadrage automatique des marges */}
         <section>
           <div
+            className="lg-glass-reader"
             style={{
-              padding: '12px 14px',
-              borderRadius: 12,
-              backgroundColor: theme.cardBackground,
-              border: `1px solid ${theme.border}`,
+              padding: '13px 14px',
+              borderRadius: 16,
+              ...getReaderGlassStyle(readerGlass, 'card'),
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
@@ -120,17 +135,24 @@ export function PDFDisplaySettingsSheet({
                 gap: 12,
               }}
             >
-              <span style={{ fontSize: 14.5, fontWeight: 500, color: theme.foreground }}>
+              <span style={{ fontSize: 14.5, fontWeight: 500, color: readerGlass.textPrimary }}>
                 Recadrage automatique des marges
               </span>
               <IOSToggle
                 checked={settings.autoCropMargins}
                 onChange={(next) => updatePdfSettings({ autoCropMargins: next })}
                 ariaLabel="Recadrage automatique des marges"
-                activeColor={theme.isDark ? theme.bookmarkAccent : theme.foreground}
+                activeColor={readerGlass.accentFill}
               />
             </div>
-            <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.4, color: theme.secondary }}>
+            <p
+              style={{
+                margin: 0,
+                fontSize: 12.5,
+                lineHeight: 1.4,
+                color: readerGlass.textSecondary,
+              }}
+            >
               Réduit automatiquement les bordures blanches pour agrandir la zone de lecture sur
               petit écran.
             </p>
@@ -139,7 +161,7 @@ export function PDFDisplaySettingsSheet({
 
         {/* 3. Transition de page */}
         <section>
-          <div style={sectionHeaderStyle(theme.secondary)}>Transition de page</div>
+          <div style={sectionHeaderStyle(readerGlass.textSecondary)}>Transition de page</div>
           <div
             role="radiogroup"
             aria-label="Transition de page"
@@ -147,10 +169,8 @@ export function PDFDisplaySettingsSheet({
               display: 'grid',
               gridTemplateColumns: '1fr 1fr',
               padding: 3,
-              borderRadius: 10,
-              backgroundColor: theme.isDark
-                ? 'rgba(237, 234, 226, 0.1)'
-                : 'rgba(28, 27, 24, 0.07)',
+              borderRadius: GLASS_RADII.segmentedTrack,
+              backgroundColor: readerGlass.segmentedTrackBg,
             }}
           >
             {TRANSITION_ORDER.map((styleId) => {
@@ -160,17 +180,22 @@ export function PDFDisplaySettingsSheet({
                   key={styleId}
                   type="button"
                   role="radio"
+                  className="lg-pressable"
                   aria-checked={isSelected}
                   onClick={() => updatePdfSettings({ transitionStyle: styleId })}
                   style={{
                     minHeight: 34,
-                    borderRadius: 8,
+                    borderRadius: 9,
                     border: 'none',
-                    backgroundColor: isSelected ? theme.cardBackground : 'transparent',
-                    color: isSelected ? theme.foreground : theme.secondary,
+                    backgroundColor: isSelected ? readerGlass.cardBg : 'transparent',
+                    color: isSelected ? readerGlass.accentText : readerGlass.textSecondary,
                     fontSize: 13.5,
                     fontWeight: isSelected ? 600 : 500,
-                    boxShadow: isSelected ? '0 1px 4px rgba(0, 0, 0, 0.12)' : 'none',
+                    boxShadow: isSelected
+                      ? `${readerGlass.insetHighlight}, 0 1px 4px rgba(0, 0, 0, ${
+                          readerGlass.isDark ? '0.32' : '0.10'
+                        })`
+                      : 'none',
                     cursor: 'pointer',
                   }}
                 >

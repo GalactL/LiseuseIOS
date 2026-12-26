@@ -15,6 +15,11 @@ import {
   EPUB_TYPOGRAPHY_LIMITS,
   READING_THEMES,
 } from '../tokens/editorialTokens';
+import {
+  GLASS_RADII,
+  READER_GLASS_THEMES,
+  getReaderGlassStyle,
+} from '../tokens/liquidGlassTokens';
 import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
 import type { BookSearchResult } from '../utils/bookSearch';
 import { BookSearchSheet } from './BookSearchSheet';
@@ -245,6 +250,7 @@ export function EPUBReaderScreen({
 
   const settings = state.epubSettings;
   const theme = READING_THEMES[settings.theme];
+  const readerGlass = READER_GLASS_THEMES[settings.theme];
   const fontSpec = EPUB_TYPOGRAPHY_LIMITS.fontFamilies[settings.fontFamily];
   const lineSpec = EPUB_TYPOGRAPHY_LIMITS.lineSpacings[settings.lineSpacing];
 
@@ -708,14 +714,6 @@ export function EPUBReaderScreen({
     return highlightQueryInHtml(raw, highlightQuery);
   }, [currentChapter?.htmlContent, highlightQuery]);
 
-  // HUD surface colors matching EPUBReaderHUDView.swift
-  const hudSurface =
-    settings.theme === 'papier'
-      ? 'rgba(255, 255, 255, 0.96)'
-      : settings.theme === 'sepia'
-        ? 'rgba(244, 236, 216, 0.96)'
-        : 'rgba(30, 30, 28, 0.96)';
-
   const displayedProgress = scrubProgress ?? globalProgressFraction;
   const displayedChapterIdx =
     scrubProgress !== null
@@ -728,17 +726,21 @@ export function EPUBReaderScreen({
     <div
       data-testid="epub-reader-screen"
       data-theme={settings.theme}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 45,
-        backgroundColor: theme.background,
-        color: theme.foreground,
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        transition: 'background-color 200ms ease, color 200ms ease',
-      }}
+      style={
+        {
+          position: 'absolute',
+          inset: 0,
+          zIndex: 45,
+          backgroundColor: theme.background,
+          color: theme.foreground,
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          transition: 'background-color 200ms ease, color 200ms ease',
+          '--lg-focus-ring': readerGlass.accentText,
+          '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+        } as React.CSSProperties
+      }
     >
       {/* Interactive Paginated Reading Surface */}
       <div
@@ -806,6 +808,7 @@ export function EPUBReaderScreen({
         <div
           role="status"
           aria-live="polite"
+          className="lg-glass-reader"
           style={{
             position: 'absolute',
             top: safeAreas.top + 68,
@@ -816,20 +819,18 @@ export function EPUBReaderScreen({
             alignItems: 'center',
             gap: 10,
             padding: '8px 14px',
-            borderRadius: 999,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: '0 6px 20px rgba(0,0,0,0.18)',
+            borderRadius: GLASS_RADII.pill,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             pointerEvents: 'none',
           }}
         >
-          <SFSymbol name="sun.max.fill" size={15} color={theme.foreground} />
+          <SFSymbol name="sun.max.fill" size={15} color={readerGlass.textPrimary} />
           <div
             style={{
               width: 84,
               height: 4,
-              borderRadius: 999,
-              backgroundColor: theme.border,
+              borderRadius: GLASS_RADII.pill,
+              backgroundColor: readerGlass.sliderTrack,
               overflow: 'hidden',
             }}
           >
@@ -837,8 +838,8 @@ export function EPUBReaderScreen({
               style={{
                 width: `${Math.round(state.brightness * 100)}%`,
                 height: '100%',
-                backgroundColor: theme.foreground,
-                borderRadius: 999,
+                backgroundColor: readerGlass.accentFill,
+                borderRadius: GLASS_RADII.pill,
               }}
             />
           </div>
@@ -847,7 +848,7 @@ export function EPUBReaderScreen({
               fontSize: 12,
               fontWeight: 600,
               fontVariantNumeric: 'tabular-nums',
-              color: theme.foreground,
+              color: readerGlass.textPrimary,
             }}
           >
             {Math.round(state.brightness * 100)} %
@@ -860,6 +861,7 @@ export function EPUBReaderScreen({
         <div
           role="status"
           aria-live="polite"
+          className="lg-glass-reader"
           style={{
             position: 'absolute',
             bottom: isHUDVisible ? safeAreas.bottom + 114 : safeAreas.bottom + 24,
@@ -870,10 +872,8 @@ export function EPUBReaderScreen({
             alignItems: 'center',
             gap: 10,
             padding: '8px 14px',
-            borderRadius: 999,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
+            borderRadius: GLASS_RADII.pill,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             whiteSpace: 'nowrap',
             transition: 'bottom 200ms ease',
           }}
@@ -881,24 +881,25 @@ export function EPUBReaderScreen({
           <SFSymbol
             name={bookmarkToast === 'added' ? 'bookmark.fill' : 'bookmark'}
             size={14}
-            color={bookmarkToast === 'added' ? theme.bookmarkAccent : theme.foreground}
+            color={bookmarkToast === 'added' ? readerGlass.bookmarkAccent : readerGlass.textPrimary}
           />
-          <span style={{ fontSize: 13, fontWeight: 500, color: theme.foreground }}>
+          <span style={{ fontSize: 13, fontWeight: 500, color: readerGlass.textPrimary }}>
             {bookmarkToast === 'added' ? 'Marque-page ajouté' : 'Marque-page retiré'}
           </span>
           {bookmarkToast === 'added' && (
             <button
               type="button"
+              className="lg-pressable"
               onClick={() => {
                 setBookmarkToast(null);
                 setNavSheetState({ open: true, tab: 'bookmarks' });
               }}
               style={{
                 padding: '3px 10px',
-                borderRadius: 999,
+                borderRadius: GLASS_RADII.pill,
                 border: 'none',
-                backgroundColor: theme.foreground,
-                color: theme.background,
+                backgroundColor: readerGlass.accentButtonBg,
+                color: readerGlass.accentButtonText,
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -935,27 +936,25 @@ export function EPUBReaderScreen({
       >
         {/* Top Floating Card */}
         <div
+          className="lg-glass-reader"
           style={{
             pointerEvents: isHUDVisible ? 'auto' : 'none',
             display: 'flex',
             alignItems: 'center',
             gap: 4,
             padding: '4px 6px',
-            borderRadius: 14,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: theme.isDark
-              ? '0 4px 16px rgba(0, 0, 0, 0.36)'
-              : '0 4px 14px rgba(0, 0, 0, 0.08)',
+            borderRadius: GLASS_RADII.hudCapsule,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
           }}
         >
           <button
             type="button"
+            className="lg-pressable"
             aria-label="Fermer"
             onClick={handleClose}
-            style={hudIconBtnStyle(theme.foreground)}
+            style={hudIconBtnStyle(readerGlass.textPrimary)}
           >
-            <SFSymbol name="chevron.backward" size={19} color={theme.foreground} strokeWidth={2.2} />
+            <SFSymbol name="chevron.backward" size={19} color={readerGlass.textPrimary} strokeWidth={2.2} />
           </button>
 
           <div
@@ -965,7 +964,7 @@ export function EPUBReaderScreen({
               fontFamily: 'var(--font-ios-serif)',
               fontSize: 14.5,
               fontWeight: 500,
-              color: theme.foreground,
+              color: readerGlass.textPrimary,
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -977,60 +976,61 @@ export function EPUBReaderScreen({
           <div style={{ display: 'flex', alignItems: 'center' }}>
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Marque-page"
               aria-pressed={isCurrentBookmarked}
               onClick={handleToggleBookmark}
               style={hudIconBtnStyle(
-                isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground
+                isCurrentBookmarked ? readerGlass.bookmarkAccent : readerGlass.textPrimary
               )}
             >
               <SFSymbol
                 name={isCurrentBookmarked ? 'bookmark.fill' : 'bookmark'}
                 size={18}
-                color={isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground}
+                color={isCurrentBookmarked ? readerGlass.bookmarkAccent : readerGlass.textPrimary}
               />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Sommaire et marque-pages"
               onClick={() => setNavSheetState({ open: true, tab: 'outline' })}
-              style={hudIconBtnStyle(theme.foreground)}
+              style={hudIconBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="list.bullet" size={18} color={theme.foreground} />
+              <SFSymbol name="list.bullet" size={18} color={readerGlass.textPrimary} />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Rechercher dans le livre"
               onClick={() => setIsSearchOpen(true)}
-              style={hudIconBtnStyle(theme.foreground)}
+              style={hudIconBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="magnifyingglass" size={18} color={theme.foreground} />
+              <SFSymbol name="magnifyingglass" size={18} color={readerGlass.textPrimary} />
             </button>
 
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Réglages d'affichage"
               onClick={() => setIsTypographyOpen(true)}
-              style={hudIconBtnStyle(theme.foreground)}
+              style={hudIconBtnStyle(readerGlass.textPrimary)}
             >
-              <SFSymbol name="textformat.size" size={18} color={theme.foreground} />
+              <SFSymbol name="textformat.size" size={18} color={readerGlass.textPrimary} />
             </button>
           </div>
         </div>
 
         {/* Bottom Floating Card */}
         <div
+          className="lg-glass-reader"
           style={{
             pointerEvents: isHUDVisible ? 'auto' : 'none',
-            padding: '10px 14px 12px',
-            borderRadius: 16,
-            backgroundColor: hudSurface,
-            border: `1px solid ${theme.border}`,
-            boxShadow: theme.isDark
-              ? '0 4px 18px rgba(0, 0, 0, 0.38)'
-              : '0 4px 16px rgba(0, 0, 0, 0.08)',
+            padding: '10px 16px 12px',
+            borderRadius: GLASS_RADII.hudCapsule,
+            ...getReaderGlassStyle(readerGlass, 'hud'),
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -1054,7 +1054,9 @@ export function EPUBReaderScreen({
             onBlur={() => setScrubProgress(null)}
             style={
               {
-                '--slider-track': theme.border,
+                '--slider-fill': readerGlass.accentFill,
+                '--slider-track': readerGlass.sliderTrack,
+                '--slider-pct': `${displayedPct}%`,
               } as React.CSSProperties
             }
           />
@@ -1076,21 +1078,21 @@ export function EPUBReaderScreen({
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
-                color: theme.secondary,
+                color: readerGlass.textSecondary,
               }}
             >
-              <span style={{ color: theme.foreground, fontWeight: 500 }}>
+              <span style={{ color: readerGlass.textPrimary, fontWeight: 500 }}>
                 Chapitre {displayedChapterIdx + 1} / {chapterCount}
               </span>
               {displayedChapterTitle && <span> · {displayedChapterTitle}</span>}
             </div>
 
-            <div style={{ flexShrink: 0, color: theme.secondary }}>
+            <div style={{ flexShrink: 0, color: readerGlass.textSecondary }}>
               <span>
                 Page {pageInChapter + 1} / {totalPagesInChapter}
               </span>
               <span> · </span>
-              <span style={{ color: theme.foreground, fontWeight: 600 }}>
+              <span style={{ color: readerGlass.textPrimary, fontWeight: 600 }}>
                 {displayedPct} %
               </span>
             </div>
@@ -1183,7 +1185,7 @@ function hudIconBtnStyle(color: string): React.CSSProperties {
     alignItems: 'center',
     justifyContent: 'center',
     cursor: 'pointer',
-    borderRadius: 10,
+    borderRadius: GLASS_RADII.circleBtn,
     flexShrink: 0,
   };
 }

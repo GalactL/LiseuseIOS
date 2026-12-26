@@ -3,8 +3,8 @@ import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import { GLASS_RADII, getGlassSurfaceStyle } from '../tokens/liquidGlassTokens';
 import type { OfflineCatalogEntry, WebSource } from '../types/models';
 import { isHostAllowed } from '../utils/urlSecurity';
 
@@ -26,7 +26,7 @@ interface SimulatedPage {
  * Exact 1:1 replica of `SandboxedWebBrowserView.swift`:
  * Full-screen cover with ephemeral sandbox chrome, clickable demo books triggering
  * the bottom "Importer dans la liseuse" bar, and an external non-allowed link triggering
- * the sepia "Domaine bloqué : ..." banner.
+ * the blocked-domain banner.
  */
 export function SandboxedWebBrowserSheet({
   source,
@@ -35,6 +35,7 @@ export function SandboxedWebBrowserSheet({
   onBookImported,
 }: SandboxedWebBrowserSheetProps): React.ReactElement {
   const { importSimulatedBook } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const initialHost = useMemo(() => {
     try {
@@ -57,6 +58,13 @@ export function SandboxedWebBrowserSheet({
   const currentPage = history[historyIndex];
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
+  const { border: _navBorder, ...navGlassSurface } = getGlassSurfaceStyle(theme, 'nav');
+  const { border: _elevatedBorder, ...elevatedGlassSurface } = getGlassSurfaceStyle(
+    theme,
+    'elevated'
+  );
+  void _navBorder;
+  void _elevatedBorder;
 
   const navigateToEntry = (entry: OfflineCatalogEntry) => {
     setBlockedDomain(null);
@@ -105,8 +113,9 @@ export function SandboxedWebBrowserSheet({
         position: 'absolute',
         inset: 0,
         zIndex: 55,
-        backgroundColor: EDITORIAL_PALETTE.papier,
-        color: EDITORIAL_PALETTE.encre,
+        backgroundColor: theme.canvasBg,
+        backgroundImage: theme.canvasHalos,
+        color: theme.textPrimary,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
@@ -114,13 +123,14 @@ export function SandboxedWebBrowserSheet({
     >
       {/* Top Bar */}
       <header
+        className="lg-glass-nav"
         style={{
+          ...navGlassSurface,
+          borderBottom: `1px solid ${theme.hairline}`,
           paddingTop: safeAreas.top + 6,
           paddingBottom: 10,
           paddingLeft: 12,
           paddingRight: 10,
-          backgroundColor: EDITORIAL_PALETTE.papier,
-          borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
           display: 'flex',
           alignItems: 'center',
           gap: 8,
@@ -129,14 +139,15 @@ export function SandboxedWebBrowserSheet({
       >
         <button
           type="button"
+          className="lg-pressable"
           onClick={onClose}
           style={{
             border: 'none',
             background: 'transparent',
             padding: '8px 6px',
             fontSize: 15,
-            fontWeight: 500,
-            color: EDITORIAL_PALETTE.encre,
+            fontWeight: 600,
+            color: theme.accentText,
             cursor: 'pointer',
             flexShrink: 0,
           }}
@@ -162,12 +173,12 @@ export function SandboxedWebBrowserSheet({
               maxWidth: '100%',
             }}
           >
-            <SFSymbol name="lock.fill" size={11} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="lock.fill" size={11} color={theme.textPrimary} />
             <span
               style={{
                 fontSize: 13,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.textPrimary,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -179,7 +190,7 @@ export function SandboxedWebBrowserSheet({
           <span
             style={{
               fontSize: 11,
-              color: EDITORIAL_PALETTE.pierre,
+              color: theme.textSecondary,
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -192,11 +203,13 @@ export function SandboxedWebBrowserSheet({
 
         <button
           type="button"
+          className="lg-pressable"
           aria-label="Recharger la page"
           onClick={() => setReloadTick((t) => t + 1)}
           style={{
             width: 38,
             height: 38,
+            borderRadius: GLASS_RADII.circleBtn,
             border: 'none',
             background: 'transparent',
             display: 'flex',
@@ -206,31 +219,32 @@ export function SandboxedWebBrowserSheet({
             flexShrink: 0,
           }}
         >
-          <SFSymbol name="arrow.clockwise" size={17} color={EDITORIAL_PALETTE.encre} />
+          <SFSymbol name="arrow.clockwise" size={17} color={theme.textPrimary} />
         </button>
       </header>
 
-      {/* Blocked Domain Sepia Banner */}
+      {/* Blocked Domain Banner */}
       {blockedDomain && (
         <div
           role="alert"
           style={{
             padding: '10px 14px',
-            backgroundColor: EDITORIAL_PALETTE.sepia,
-            borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+            backgroundColor: theme.destructiveTintBg,
+            borderBottom: `1px solid ${theme.hairline}`,
             display: 'flex',
             alignItems: 'center',
             gap: 9,
             flexShrink: 0,
           }}
         >
-          <SFSymbol name="hand.raised.fill" size={16} color={EDITORIAL_PALETTE.encre} />
-          <div style={{ flex: 1, fontSize: 12.5, lineHeight: 1.35, color: EDITORIAL_PALETTE.encre }}>
+          <SFSymbol name="hand.raised.fill" size={16} color={theme.destructive} />
+          <div style={{ flex: 1, fontSize: 12.5, lineHeight: 1.35, color: theme.textPrimary }}>
             <strong>Domaine bloqué : {blockedDomain}</strong> — navigation limitée aux domaines
             autorisés.
           </div>
           <button
             type="button"
+            className="lg-pressable"
             aria-label="Fermer l'alerte de domaine bloqué"
             onClick={() => setBlockedDomain(null)}
             style={{
@@ -240,7 +254,7 @@ export function SandboxedWebBrowserSheet({
               cursor: 'pointer',
             }}
           >
-            <SFSymbol name="xmark" size={14} color={EDITORIAL_PALETTE.pierre} />
+            <SFSymbol name="xmark" size={14} color={theme.textSecondary} />
           </button>
         </div>
       )}
@@ -253,13 +267,14 @@ export function SandboxedWebBrowserSheet({
           flex: 1,
           minHeight: 0,
           padding: '18px 16px 24px',
-          backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
+          backgroundColor: 'transparent',
         }}
       >
         {currentPage.selectedEntry ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <button
               type="button"
+              className="lg-pressable"
               onClick={() => {
                 setBlockedDomain(null);
                 setHistoryIndex(0);
@@ -272,33 +287,34 @@ export function SandboxedWebBrowserSheet({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                fontSize: 13,
-                color: EDITORIAL_PALETTE.pierre,
+                fontSize: 13.5,
+                fontWeight: 500,
+                color: theme.accentText,
                 cursor: 'pointer',
               }}
             >
-              <SFSymbol name="chevron.backward" size={13} color={EDITORIAL_PALETTE.pierre} />
+              <SFSymbol name="chevron.backward" size={13} color={theme.accentText} />
               <span>Retour au catalogue</span>
             </button>
 
             <div
+              className="lg-glass"
               style={{
                 padding: 16,
-                borderRadius: 12,
-                backgroundColor: EDITORIAL_PALETTE.papier,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderRadius: GLASS_RADII.sectionCard,
+                ...getGlassSurfaceStyle(theme, 'card'),
               }}
             >
               <span
                 style={{
                   display: 'inline-block',
-                  padding: '2px 8px',
-                  borderRadius: 999,
-                  backgroundColor: EDITORIAL_PALETTE.sepia,
+                  padding: '2.5px 9px',
+                  borderRadius: GLASS_RADII.pill,
+                  backgroundColor: theme.accentTintBg,
                   fontSize: 11,
                   fontWeight: 600,
                   fontFamily: 'var(--font-ios-mono)',
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.accentText,
                   marginBottom: 8,
                 }}
               >
@@ -309,15 +325,15 @@ export function SandboxedWebBrowserSheet({
                   margin: '0 0 4px',
                   fontFamily: 'var(--font-ios-serif)',
                   fontSize: 20,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                 }}
               >
                 {currentPage.selectedEntry.title}
               </h2>
-              <div style={{ fontSize: 13.5, color: EDITORIAL_PALETTE.pierre, marginBottom: 10 }}>
+              <div style={{ fontSize: 13.5, color: theme.textSecondary, marginBottom: 10 }}>
                 {currentPage.selectedEntry.author} · {currentPage.selectedEntry.year}
               </div>
-              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5, color: EDITORIAL_PALETTE.encre }}>
+              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5, color: theme.textPrimary }}>
                 {currentPage.selectedEntry.description}
               </p>
               <div
@@ -325,7 +341,7 @@ export function SandboxedWebBrowserSheet({
                   marginTop: 12,
                   fontFamily: 'var(--font-ios-mono)',
                   fontSize: 11,
-                  color: EDITORIAL_PALETTE.pierre,
+                  color: theme.textSecondary,
                   wordBreak: 'break-all',
                 }}
               >
@@ -339,7 +355,7 @@ export function SandboxedWebBrowserSheet({
             <div
               style={{
                 paddingBottom: 12,
-                borderBottom: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderBottom: `1px solid ${theme.hairline}`,
               }}
             >
               <div
@@ -348,7 +364,7 @@ export function SandboxedWebBrowserSheet({
                   fontWeight: 600,
                   textTransform: 'uppercase',
                   letterSpacing: '0.06em',
-                  color: EDITORIAL_PALETTE.pierre,
+                  color: theme.textSecondary,
                 }}
               >
                 Bibliothèque du domaine public (aperçu hors ligne)
@@ -358,12 +374,12 @@ export function SandboxedWebBrowserSheet({
                   margin: '4px 0 4px',
                   fontFamily: 'var(--font-ios-serif)',
                   fontSize: 19,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                 }}
               >
                 {source.name}
               </h2>
-              <p style={{ margin: 0, fontSize: 13, color: EDITORIAL_PALETTE.pierre, lineHeight: 1.45 }}>
+              <p style={{ margin: 0, fontSize: 13, color: theme.textSecondary, lineHeight: 1.45 }}>
                 Touchez un ouvrage ci-dessous pour préparer son téléchargement dans le coffre-fort
                 chiffré.
               </p>
@@ -373,14 +389,14 @@ export function SandboxedWebBrowserSheet({
               <button
                 key={entry.id}
                 type="button"
+                className="lg-glass lg-pressable"
                 onClick={() => navigateToEntry(entry)}
                 style={{
                   width: '100%',
                   textAlign: 'left',
-                  padding: 13,
-                  borderRadius: 10,
-                  backgroundColor: EDITORIAL_PALETTE.papier,
-                  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                  padding: 14,
+                  borderRadius: GLASS_RADII.sectionCard,
+                  ...getGlassSurfaceStyle(theme, 'card'),
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -394,42 +410,45 @@ export function SandboxedWebBrowserSheet({
                       fontFamily: 'var(--font-ios-serif)',
                       fontSize: 15,
                       fontWeight: 600,
-                      color: EDITORIAL_PALETTE.encre,
+                      color: theme.textPrimary,
                     }}
                   >
                     {entry.title}
                   </div>
-                  <div style={{ fontSize: 12.5, color: EDITORIAL_PALETTE.pierre, marginTop: 2 }}>
+                  <div style={{ fontSize: 12.5, color: theme.textSecondary, marginTop: 2 }}>
                     {entry.author} · {entry.format.toUpperCase()}
                   </div>
                 </div>
-                <SFSymbol name="chevron.right" size={14} color={EDITORIAL_PALETTE.pierre} />
+                <SFSymbol name="chevron.right" size={14} color={theme.textSecondary} />
               </button>
             ))}
 
             {/* Simulated non-allowed external link to demonstrate domain blocking */}
             <div
+              className="lg-glass"
               style={{
                 marginTop: 4,
-                padding: 12,
-                borderRadius: 10,
-                border: `1px dashed ${EDITORIAL_PALETTE.bordure}`,
-                backgroundColor: EDITORIAL_PALETTE.papier,
+                padding: 14,
+                borderRadius: GLASS_RADII.sectionCard,
+                ...getGlassSurfaceStyle(theme, 'card'),
+                border: `1px dashed ${theme.hairline}`,
               }}
             >
-              <div style={{ fontSize: 12, color: EDITORIAL_PALETTE.pierre, marginBottom: 6 }}>
+              <div style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 6 }}>
                 Tester le cloisonnement de domaine :
               </div>
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => tryExternalLink('https://tracking.regie-externe.example/promo')}
                 style={{
                   border: 'none',
                   background: 'transparent',
                   padding: 0,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.accentText,
                   textDecoration: 'underline',
                   fontSize: 13,
+                  fontWeight: 500,
                   cursor: 'pointer',
                   textAlign: 'left',
                 }}
@@ -444,10 +463,11 @@ export function SandboxedWebBrowserSheet({
       {/* Download / Import Action Bar when viewing a book link */}
       {currentPage.selectedEntry && (
         <div
+          className="lg-glass-elevated"
           style={{
+            ...elevatedGlassSurface,
+            borderTop: `1px solid ${theme.hairline}`,
             padding: '10px 14px',
-            backgroundColor: EDITORIAL_PALETTE.sepia,
-            borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -460,7 +480,7 @@ export function SandboxedWebBrowserSheet({
               style={{
                 fontSize: 13,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.textPrimary,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -468,19 +488,20 @@ export function SandboxedWebBrowserSheet({
             >
               {currentPage.selectedEntry.title}
             </div>
-            <div style={{ fontSize: 11.5, color: EDITORIAL_PALETTE.pierre }}>
+            <div style={{ fontSize: 11.5, color: theme.textSecondary }}>
               Fichier {currentPage.selectedEntry.format.toUpperCase()} détecté
             </div>
           </div>
           <button
             type="button"
+            className="lg-pressable"
             onClick={handleImportSelected}
             style={{
               padding: '9px 14px',
-              borderRadius: 999,
+              borderRadius: GLASS_RADII.pill,
               border: 'none',
-              backgroundColor: EDITORIAL_PALETTE.encre,
-              color: EDITORIAL_PALETTE.papier,
+              backgroundColor: theme.accentButtonBg,
+              color: theme.accentButtonText,
               fontSize: 13,
               fontWeight: 600,
               cursor: 'pointer',
@@ -494,13 +515,14 @@ export function SandboxedWebBrowserSheet({
 
       {/* Ephemeral Bottom Toolbar */}
       <footer
+        className="lg-glass-nav"
         style={{
+          ...navGlassSurface,
+          borderTop: `1px solid ${theme.hairline}`,
           paddingTop: 8,
           paddingBottom: Math.max(10, safeAreas.bottom > 0 ? safeAreas.bottom - 8 : 10),
           paddingLeft: 14,
           paddingRight: 14,
-          backgroundColor: EDITORIAL_PALETTE.papier,
-          borderTop: `1px solid ${EDITORIAL_PALETTE.bordure}`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -510,12 +532,14 @@ export function SandboxedWebBrowserSheet({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
+            className="lg-pressable"
             aria-label="Page précédente"
             disabled={!canGoBack}
             onClick={() => setHistoryIndex((i) => Math.max(0, i - 1))}
             style={{
               width: 36,
               height: 36,
+              borderRadius: GLASS_RADII.circleBtn,
               border: 'none',
               background: 'transparent',
               opacity: canGoBack ? 1 : 0.35,
@@ -525,16 +549,18 @@ export function SandboxedWebBrowserSheet({
               justifyContent: 'center',
             }}
           >
-            <SFSymbol name="chevron.backward" size={18} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="chevron.backward" size={18} color={theme.textPrimary} />
           </button>
           <button
             type="button"
+            className="lg-pressable"
             aria-label="Page suivante"
             disabled={!canGoForward}
             onClick={() => setHistoryIndex((i) => Math.min(history.length - 1, i + 1))}
             style={{
               width: 36,
               height: 36,
+              borderRadius: GLASS_RADII.circleBtn,
               border: 'none',
               background: 'transparent',
               opacity: canGoForward ? 1 : 0.35,
@@ -544,7 +570,7 @@ export function SandboxedWebBrowserSheet({
               justifyContent: 'center',
             }}
           >
-            <SFSymbol name="chevron.forward" size={18} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="chevron.forward" size={18} color={theme.textPrimary} />
           </button>
         </div>
 
@@ -554,20 +580,22 @@ export function SandboxedWebBrowserSheet({
             alignItems: 'center',
             gap: 5,
             fontSize: 12,
-            color: EDITORIAL_PALETTE.pierre,
+            color: theme.textSecondary,
           }}
         >
-          <SFSymbol name="eye.slash" size={14} color={EDITORIAL_PALETTE.pierre} />
+          <SFSymbol name="eye.slash" size={14} color={theme.textSecondary} />
           <span>Session éphémère</span>
         </div>
 
         <button
           type="button"
+          className="lg-pressable"
           aria-label="Actualiser"
           onClick={() => setReloadTick((t) => t + 1)}
           style={{
             width: 36,
             height: 36,
+            borderRadius: GLASS_RADII.circleBtn,
             border: 'none',
             background: 'transparent',
             cursor: 'pointer',
@@ -576,7 +604,7 @@ export function SandboxedWebBrowserSheet({
             justifyContent: 'center',
           }}
         >
-          <SFSymbol name="arrow.clockwise" size={17} color={EDITORIAL_PALETTE.encre} />
+          <SFSymbol name="arrow.clockwise" size={17} color={theme.textPrimary} />
         </button>
       </footer>
     </div>

@@ -3,8 +3,12 @@ import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
-import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  GLASS_RADII,
+  getGlassSurfaceStyle,
+  type LiquidGlassThemeTokens,
+} from '../tokens/liquidGlassTokens';
 import type { WebSource } from '../types/models';
 import { validateHttpsUrl } from '../utils/urlSecurity';
 import { SandboxedWebBrowserSheet } from './SandboxedWebBrowserSheet';
@@ -38,6 +42,7 @@ export function WebSourcesScreen({
   onOpenAuthorizedSourcesSettings,
 }: WebSourcesScreenProps): React.ReactElement {
   const { state, openBook, importSimulatedBook } = useLiseuseStore();
+  const theme = useAppearanceTheme();
 
   const [directUrl, setDirectUrl] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -115,6 +120,12 @@ export function WebSourcesScreen({
     return state.books.find((b) => b.title === statusBanner.bookTitle) ?? state.books[0] ?? null;
   }, [statusBanner, state.books]);
 
+  const cardStyle = buildCardStyle(theme);
+  const cardTitleStyle = buildCardTitleStyle(theme);
+  const cardDescStyle = buildCardDescStyle(theme);
+  const inputStyle = buildInputStyle(theme);
+  const hasDirectUrl = Boolean(directUrl.trim());
+
   return (
     <div
       style={{
@@ -122,8 +133,8 @@ export function WebSourcesScreen({
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
-        backgroundColor: EDITORIAL_PALETTE.papier,
-        color: EDITORIAL_PALETTE.encre,
+        backgroundColor: 'transparent',
+        color: theme.textPrimary,
         minHeight: 0,
       }}
     >
@@ -134,7 +145,7 @@ export function WebSourcesScreen({
           paddingLeft: 18,
           paddingRight: 18,
           paddingBottom: 10,
-          backgroundColor: EDITORIAL_PALETTE.papier,
+          backgroundColor: 'transparent',
           flexShrink: 0,
         }}
       >
@@ -145,7 +156,7 @@ export function WebSourcesScreen({
             fontWeight: 700,
             letterSpacing: '-0.025em',
             lineHeight: 1.12,
-            color: EDITORIAL_PALETTE.encre,
+            color: theme.textPrimary,
           }}
         >
           Sources
@@ -157,7 +168,10 @@ export function WebSourcesScreen({
         style={{
           flex: 1,
           minHeight: 0,
-          padding: '6px 16px 26px',
+          paddingTop: 6,
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
           gap: 18,
@@ -169,23 +183,25 @@ export function WebSourcesScreen({
             role="status"
             style={{
               padding: 13,
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.sepia,
-              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+              borderRadius: 16,
+              backgroundColor: theme.accentTintBg,
+              border: `1px solid ${
+                theme.mode === 'dark' ? 'rgba(10, 132, 255, 0.38)' : 'rgba(0, 122, 255, 0.28)'
+              }`,
               display: 'flex',
               alignItems: 'center',
               gap: 10,
             }}
           >
-            <SFSymbol name="checkmark.circle.fill" size={20} color={EDITORIAL_PALETTE.encre} />
+            <SFSymbol name="checkmark.circle.fill" size={20} color={theme.accentText} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: EDITORIAL_PALETTE.encre }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>
                 {statusBanner.message}
               </div>
               <div
                 style={{
                   fontSize: 12,
-                  color: EDITORIAL_PALETTE.pierre,
+                  color: theme.textSecondary,
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -197,13 +213,14 @@ export function WebSourcesScreen({
             {latestImportedBook && (
               <button
                 type="button"
+                className="lg-pressable"
                 onClick={() => openBook(latestImportedBook.id)}
                 style={{
                   padding: '6px 12px',
-                  borderRadius: 999,
+                  borderRadius: GLASS_RADII.pill,
                   border: 'none',
-                  backgroundColor: EDITORIAL_PALETTE.encre,
-                  color: EDITORIAL_PALETTE.papier,
+                  backgroundColor: theme.accentButtonBg,
+                  color: theme.accentButtonText,
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -214,6 +231,7 @@ export function WebSourcesScreen({
             )}
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Fermer la confirmation d'import"
               onClick={() => setStatusBanner(null)}
               style={{
@@ -223,7 +241,7 @@ export function WebSourcesScreen({
                 cursor: 'pointer',
               }}
             >
-              <SFSymbol name="xmark" size={14} color={EDITORIAL_PALETTE.pierre} />
+              <SFSymbol name="xmark" size={14} color={theme.textSecondary} />
             </button>
           </div>
         )}
@@ -234,9 +252,11 @@ export function WebSourcesScreen({
             role="alert"
             style={{
               padding: 13,
-              borderRadius: 12,
-              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-              border: '1px solid rgba(28, 27, 24, 0.35)',
+              borderRadius: 16,
+              backgroundColor: theme.destructiveTintBg,
+              border: `1px solid ${
+                theme.mode === 'dark' ? 'rgba(255, 128, 120, 0.34)' : 'rgba(185, 38, 24, 0.24)'
+              }`,
               display: 'flex',
               alignItems: 'flex-start',
               gap: 10,
@@ -245,14 +265,15 @@ export function WebSourcesScreen({
             <SFSymbol
               name="exclamationmark.triangle.fill"
               size={18}
-              color={EDITORIAL_PALETTE.encre}
+              color={theme.destructive}
               style={{ marginTop: 1 }}
             />
-            <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: EDITORIAL_PALETTE.encre }}>
+            <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: theme.textPrimary }}>
               {errorBanner}
             </div>
             <button
               type="button"
+              className="lg-pressable"
               aria-label="Fermer le message d'erreur"
               onClick={() => setErrorBanner(null)}
               style={{
@@ -262,13 +283,13 @@ export function WebSourcesScreen({
                 cursor: 'pointer',
               }}
             >
-              <SFSymbol name="xmark" size={14} color={EDITORIAL_PALETTE.pierre} />
+              <SFSymbol name="xmark" size={14} color={theme.textSecondary} />
             </button>
           </div>
         )}
 
         {/* Card 1: Direct HTTPS URL Import */}
-        <section style={cardStyle}>
+        <section className="lg-glass" style={cardStyle}>
           <h2 style={cardTitleStyle}>Import par lien HTTPS direct</h2>
           <p style={cardDescStyle}>
             Collez l'adresse HTTPS d'un fichier EPUB sans DRM ou PDF pour l'ajouter directement à
@@ -285,20 +306,19 @@ export function WebSourcesScreen({
             />
             <button
               type="submit"
-              disabled={!directUrl.trim()}
+              className="lg-pressable"
+              disabled={!hasDirectUrl}
               style={{
                 minWidth: 82,
                 minHeight: 40,
-                padding: '0 12px',
-                borderRadius: 8,
+                padding: '0 14px',
+                borderRadius: GLASS_RADII.input,
                 border: 'none',
-                backgroundColor: directUrl.trim()
-                  ? EDITORIAL_PALETTE.encre
-                  : 'rgba(110, 106, 99, 0.45)',
-                color: EDITORIAL_PALETTE.papier,
+                backgroundColor: hasDirectUrl ? theme.accentButtonBg : theme.glassSubtleBg,
+                color: hasDirectUrl ? theme.accentButtonText : theme.textSecondary,
                 fontSize: 13.5,
-                fontWeight: 500,
-                cursor: directUrl.trim() ? 'pointer' : 'default',
+                fontWeight: 600,
+                cursor: hasDirectUrl ? 'pointer' : 'default',
                 flexShrink: 0,
               }}
             >
@@ -309,15 +329,15 @@ export function WebSourcesScreen({
 
         {/* Card 2: Internet Archive (Public Domain) */}
         {state.isInternetArchiveEnabled && (
-          <section style={cardStyle}>
+          <section className="lg-glass" style={cardStyle}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h2 style={{ ...cardTitleStyle, margin: 0 }}>Internet Archive</h2>
               <span
                 style={{
                   padding: '2.5px 8px',
-                  borderRadius: 999,
-                  backgroundColor: EDITORIAL_PALETTE.sepia,
-                  color: EDITORIAL_PALETTE.encre,
+                  borderRadius: GLASS_RADII.pill,
+                  backgroundColor: theme.accentTintBg,
+                  color: theme.accentText,
                   fontSize: 11,
                   fontWeight: 600,
                 }}
@@ -332,13 +352,13 @@ export function WebSourcesScreen({
                 alignItems: 'center',
                 gap: 8,
                 padding: '0 10px',
-                borderRadius: 8,
-                backgroundColor: EDITORIAL_PALETTE.papier,
-                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                borderRadius: GLASS_RADII.input,
+                backgroundColor: theme.glassSubtleBg,
+                border: `1px solid ${theme.hairline}`,
                 minHeight: 40,
               }}
             >
-              <SFSymbol name="magnifyingglass" size={15} color={EDITORIAL_PALETTE.pierre} />
+              <SFSymbol name="magnifyingglass" size={15} color={theme.textSecondary} />
               <input
                 type="search"
                 value={searchQuery}
@@ -352,18 +372,19 @@ export function WebSourcesScreen({
                   outline: 'none',
                   background: 'transparent',
                   fontSize: 14,
-                  color: EDITORIAL_PALETTE.encre,
+                  color: theme.textPrimary,
                   fontFamily: 'var(--font-ios-sans)',
                 }}
               />
               {searchQuery && (
                 <button
                   type="button"
+                  className="lg-pressable"
                   aria-label="Effacer la recherche"
                   onClick={() => setSearchQuery('')}
                   style={{ border: 'none', background: 'transparent', padding: 2, cursor: 'pointer' }}
                 >
-                  <SFSymbol name="xmark.circle.fill" size={15} color={EDITORIAL_PALETTE.pierre} />
+                  <SFSymbol name="xmark.circle.fill" size={15} color={theme.textSecondary} />
                 </button>
               )}
             </div>
@@ -376,20 +397,21 @@ export function WebSourcesScreen({
                 gap: 10,
               }}
             >
-              <span style={{ fontSize: 14, color: EDITORIAL_PALETTE.encre }}>
+              <span style={{ fontSize: 14, color: theme.textPrimary }}>
                 Fonds francophone
               </span>
               <IOSToggle
                 checked={frenchOnly}
                 onChange={setFrenchOnly}
                 ariaLabel="Fonds francophone"
+                activeColor={theme.accentFill}
               />
             </div>
 
             {/* Offline Catalog Search Results */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {filteredCatalog.length === 0 ? (
-                <div style={{ fontSize: 13, color: EDITORIAL_PALETTE.pierre, padding: '6px 0' }}>
+                <div style={{ fontSize: 13, color: theme.textSecondary, padding: '6px 0' }}>
                   Aucun ouvrage ne correspond à « {searchQuery} » dans le catalogue hors ligne.
                 </div>
               ) : (
@@ -398,9 +420,9 @@ export function WebSourcesScreen({
                     key={entry.id}
                     style={{
                       padding: '10px 12px',
-                      borderRadius: 10,
-                      backgroundColor: EDITORIAL_PALETTE.papier,
-                      border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                      borderRadius: GLASS_RADII.innerRow,
+                      backgroundColor: theme.glassSubtleBg,
+                      border: `1px solid ${theme.hairline}`,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -413,24 +435,25 @@ export function WebSourcesScreen({
                           fontFamily: 'var(--font-ios-serif)',
                           fontSize: 14.5,
                           fontWeight: 600,
-                          color: EDITORIAL_PALETTE.encre,
+                          color: theme.textPrimary,
                         }}
                       >
                         {entry.title}
                       </div>
-                      <div style={{ fontSize: 12, color: EDITORIAL_PALETTE.pierre, marginTop: 2 }}>
+                      <div style={{ fontSize: 12, color: theme.textSecondary, marginTop: 2 }}>
                         {entry.author} · {entry.year} · {entry.format.toUpperCase()}
                       </div>
                     </div>
                     <button
                       type="button"
+                      className="lg-pressable"
                       onClick={() => handleCatalogImport(entry.id, entry.title)}
                       style={{
                         padding: '6px 12px',
-                        borderRadius: 999,
+                        borderRadius: GLASS_RADII.pill,
                         border: 'none',
-                        backgroundColor: EDITORIAL_PALETTE.encre,
-                        color: EDITORIAL_PALETTE.papier,
+                        backgroundColor: theme.accentButtonBg,
+                        color: theme.accentButtonText,
                         fontSize: 12,
                         fontWeight: 600,
                         cursor: 'pointer',
@@ -447,7 +470,7 @@ export function WebSourcesScreen({
         )}
 
         {/* Card 3: Authorized Sources */}
-        <section style={cardStyle}>
+        <section className="lg-glass" style={cardStyle}>
           <div
             style={{
               display: 'flex',
@@ -459,6 +482,7 @@ export function WebSourcesScreen({
             <h2 style={{ ...cardTitleStyle, margin: 0 }}>Sites autorisés</h2>
             <button
               type="button"
+              className="lg-pressable"
               onClick={onOpenAuthorizedSourcesSettings}
               style={{
                 border: 'none',
@@ -466,7 +490,7 @@ export function WebSourcesScreen({
                 padding: '4px 6px',
                 fontSize: 13.5,
                 fontWeight: 600,
-                color: EDITORIAL_PALETTE.encre,
+                color: theme.accentText,
                 cursor: 'pointer',
               }}
             >
@@ -485,27 +509,28 @@ export function WebSourcesScreen({
                 <button
                   key={source.id}
                   type="button"
+                  className="lg-pressable"
                   onClick={() => setActiveBrowserSource(source)}
                   style={{
                     width: '100%',
                     textAlign: 'left',
                     padding: '11px 12px',
-                    borderRadius: 10,
-                    backgroundColor: EDITORIAL_PALETTE.papier,
-                    border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                    borderRadius: GLASS_RADII.innerRow,
+                    backgroundColor: theme.glassSubtleBg,
+                    border: `1px solid ${theme.hairline}`,
                     display: 'flex',
                     alignItems: 'center',
                     gap: 10,
                     cursor: 'pointer',
                   }}
                 >
-                  <SFSymbol name="lock.shield" size={18} color={EDITORIAL_PALETTE.encre} />
+                  <SFSymbol name="lock.shield" size={18} color={theme.accentText} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
                         fontSize: 14,
                         fontWeight: 600,
-                        color: EDITORIAL_PALETTE.encre,
+                        color: theme.textPrimary,
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -516,7 +541,7 @@ export function WebSourcesScreen({
                     <div
                       style={{
                         fontSize: 11.5,
-                        color: EDITORIAL_PALETTE.pierre,
+                        color: theme.textSecondary,
                         whiteSpace: 'nowrap',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -526,7 +551,7 @@ export function WebSourcesScreen({
                       {source.allowedHosts.join(', ')}
                     </div>
                   </div>
-                  <SFSymbol name="chevron.right" size={14} color={EDITORIAL_PALETTE.pierre} />
+                  <SFSymbol name="chevron.right" size={14} color={theme.textSecondary} />
                 </button>
               ))}
             </div>
@@ -552,39 +577,46 @@ export function WebSourcesScreen({
   );
 }
 
-const cardStyle: React.CSSProperties = {
-  padding: 16,
-  borderRadius: 12,
-  backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
-  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 12,
-};
+function buildCardStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+  return {
+    padding: 16,
+    borderRadius: GLASS_RADII.card,
+    ...getGlassSurfaceStyle(theme, 'card'),
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+  };
+}
 
-const cardTitleStyle: React.CSSProperties = {
-  margin: '0 0 2px',
-  fontFamily: 'var(--font-ios-serif)',
-  fontSize: 17,
-  fontWeight: 600,
-  color: EDITORIAL_PALETTE.encre,
-};
+function buildCardTitleStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+  return {
+    margin: '0 0 2px',
+    fontFamily: 'var(--font-ios-serif)',
+    fontSize: 17,
+    fontWeight: 600,
+    color: theme.textPrimary,
+  };
+}
 
-const cardDescStyle: React.CSSProperties = {
-  margin: 0,
-  fontSize: 13.5,
-  lineHeight: 1.45,
-  color: EDITORIAL_PALETTE.pierre,
-};
+function buildCardDescStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+  return {
+    margin: 0,
+    fontSize: 13.5,
+    lineHeight: 1.45,
+    color: theme.textSecondary,
+  };
+}
 
-const inputStyle: React.CSSProperties = {
-  flex: 1,
-  minWidth: 0,
-  padding: '9px 11px',
-  borderRadius: 8,
-  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
-  backgroundColor: EDITORIAL_PALETTE.papier,
-  color: EDITORIAL_PALETTE.encre,
-  fontSize: 14,
-  fontFamily: 'var(--font-ios-sans)',
-};
+function buildInputStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+  return {
+    flex: 1,
+    minWidth: 0,
+    padding: '9px 11px',
+    borderRadius: GLASS_RADII.input,
+    border: `1px solid ${theme.hairline}`,
+    backgroundColor: theme.glassSubtleBg,
+    color: theme.textPrimary,
+    fontSize: 14,
+    fontFamily: 'var(--font-ios-sans)',
+  };
+}
