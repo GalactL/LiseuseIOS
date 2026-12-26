@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 
 /// Full-screen PDF rendering canvas wrapping `PDFKit.PDFView` with smooth horizontal
-/// pagination, slide/curl transitions, iPad landscape two-page spread, pinch & double-tap
-/// zoom that never locks page turning, and smart white-margin auto-crop.
+/// pagination, slide/curl transitions, iPad landscape two-page spread, pinch-to-zoom with
+/// programmatic reset, double-tap HUD toggle, and smart white-margin auto-crop.
 struct PDFPageCanvasView: UIViewRepresentable {
     let state: PDFReaderState
     let document: PDFDocument?
@@ -14,6 +14,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
     let transitionStyle: PageTransitionStyle
     let spreadMode: PDFSpreadMode
     let searchHighlight: PDFSearchHighlightRequest?
+    let zoomResetTrigger: Int
 
     @MainActor
     init(state: PDFReaderState, spreadMode: PDFSpreadMode) {
@@ -25,6 +26,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
         self.transitionStyle = state.transitionStyle
         self.spreadMode = spreadMode
         self.searchHighlight = state.pendingSearchHighlight
+        self.zoomResetTrigger = state.zoomResetTrigger
     }
 
     func makeCoordinator() -> Coordinator {
@@ -48,7 +50,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             autoCropMargins: autoCropMargins,
             transitionStyle: transitionStyle,
             spreadMode: spreadMode,
-            searchHighlight: searchHighlight
+            searchHighlight: searchHighlight,
+            zoomResetTrigger: zoomResetTrigger
         )
 
         return container
@@ -63,7 +66,8 @@ struct PDFPageCanvasView: UIViewRepresentable {
             autoCropMargins: autoCropMargins,
             transitionStyle: transitionStyle,
             spreadMode: spreadMode,
-            searchHighlight: searchHighlight
+            searchHighlight: searchHighlight,
+            zoomResetTrigger: zoomResetTrigger
         )
     }
 
@@ -217,6 +221,7 @@ extension PDFPageCanvasView {
         private var isApplyingProgrammaticChange: Bool = false
         private var navigationGeneration: UInt64 = 0
         private var wasZoomed: Bool = false
+        private var lastAppliedZoomResetTrigger: Int
         private var lastAppliedHighlightID: UUID? = nil
         private var highlightClearTask: Task<Void, Never>? = nil
 
@@ -224,6 +229,7 @@ extension PDFPageCanvasView {
 
         init(state: PDFReaderState) {
             self.state = state
+            self.lastAppliedZoomResetTrigger = state.zoomResetTrigger
             super.init()
         }
 
@@ -276,7 +282,8 @@ extension PDFPageCanvasView {
             autoCropMargins: Bool,
             transitionStyle: PageTransitionStyle,
             spreadMode: PDFSpreadMode,
-            searchHighlight: PDFSearchHighlightRequest?
+            searchHighlight: PDFSearchHighlightRequest?,
+            zoomResetTrigger: Int
         ) {
             guard let pdfView, let containerView else {
                 return
@@ -290,6 +297,7 @@ extension PDFPageCanvasView {
             let autoCropChanged = currentAutoCropEnabled != autoCropMargins
 
             if documentChanged {
+                lastAppliedZoomResetTrigger = zoomResetTrigger
                 highlightClearTask?.cancel()
                 highlightClearTask = nil
                 lastAppliedHighlightID = nil
@@ -372,7 +380,10 @@ extension PDFPageCanvasView {
                 )
             }
 
-            if needsRefit {
+            if zoomResetTrigger != lastAppliedZoomResetTrigger {
+                lastAppliedZoomResetTrigger = zoomResetTrigger
+                resetZoomToFit(in: pdfView)
+            } else if needsRefit {
                 refitScale(in: pdfView, force: true)
             }
 
@@ -525,85 +536,10 @@ extension PDFPageCanvasView {
         }
 
         @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-            guard recognizer.state == .ended,
-                  let pdfView,
-                  let currentPage = pdfView.currentPage else {
+            guard recognizer.state == .ended else {
                 return
             }
-
-            state.onUserActivity?()
-
-            let fitScale = pdfView.scaleFactorForSizeToFit
-            guard fitScale.isFinite, fitScale > 0 else {
-                return
-            }
-
-            let maxScale = max(fitScale * 4.0, 4.0)
-            pdfView.minScaleFactor = fitScale
-            pdfView.maxScaleFactor = maxScale
-
-            let isCurrentlyZoomed = pdfView.scaleFactor > fitScale * 1.05
-            let tapPointInView = recognizer.location(in: pdfView)
-            let tapPointInPage = pdfView.convert(tapPointInView, to: currentPage)
-
-            if isCurrentlyZoomed {
-                UIView.animate(
-                    withDuration: 0.24,
-                    delay: 0,
-                    options: [.curveEaseInOut, .beginFromCurrentState]
-                ) {
-                    pdfView.scaleFactor = fitScale
-                    pdfView.autoScales = true
-                } completion: { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, let pdfView = self.pdfView else {
-                            return
-                        }
-                        self.wasZoomed = false
-                        self.state.isZoomed = false
-                        self.updateScaleLimits(in: pdfView)
-                    }
-                }
-            } else {
-                let targetScale = min(fitScale * 2.2, maxScale)
-                let visibleWidth = pdfView.bounds.width / targetScale
-                let visibleHeight = pdfView.bounds.height / targetScale
-                let pageBounds = currentPage.bounds(for: pdfView.displayBox)
-
-                var targetRect = CGRect(
-                    x: tapPointInPage.x - visibleWidth * 0.5,
-                    y: tapPointInPage.y - visibleHeight * 0.5,
-                    width: visibleWidth,
-                    height: visibleHeight
-                )
-                targetRect.origin.x = min(
-                    max(targetRect.origin.x, pageBounds.minX),
-                    max(pageBounds.minX, pageBounds.maxX - targetRect.width)
-                )
-                targetRect.origin.y = min(
-                    max(targetRect.origin.y, pageBounds.minY),
-                    max(pageBounds.minY, pageBounds.maxY - targetRect.height)
-                )
-
-                let finalTargetRect = targetRect
-
-                UIView.animate(
-                    withDuration: 0.24,
-                    delay: 0,
-                    options: [.curveEaseInOut, .beginFromCurrentState]
-                ) {
-                    pdfView.autoScales = false
-                    pdfView.scaleFactor = targetScale
-                    pdfView.go(to: finalTargetRect, on: currentPage)
-                } completion: { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, let pdfView = self.pdfView else {
-                            return
-                        }
-                        self.syncZoomState(for: pdfView)
-                    }
-                }
-            }
+            state.handleDoubleTap()
         }
 
         func gestureRecognizer(
@@ -619,7 +555,13 @@ extension PDFPageCanvasView {
                 || otherGestureRecognizer is UILongPressGestureRecognizer {
                 return false
             }
-            return otherGestureRecognizer is UITapGestureRecognizer
+            if let otherTap = otherGestureRecognizer as? UITapGestureRecognizer {
+                if gestureRecognizer === doubleTapRecognizer && otherTap.numberOfTapsRequired >= 2 {
+                    return false
+                }
+                return true
+            }
+            return false
         }
 
         // MARK: - Notifications
@@ -834,6 +776,52 @@ extension PDFPageCanvasView {
                 if state.isZoomed {
                     state.isZoomed = false
                 }
+                if state.zoomScaleRatio != 1.0 {
+                    state.zoomScaleRatio = 1.0
+                }
+            }
+        }
+
+        private func resetZoomToFit(in pdfView: PDFView) {
+            let fitScale = pdfView.scaleFactorForSizeToFit
+            guard fitScale.isFinite, fitScale > 0 else {
+                wasZoomed = false
+                state.isZoomed = false
+                state.zoomScaleRatio = 1.0
+                return
+            }
+
+            pdfView.minScaleFactor = fitScale
+            pdfView.maxScaleFactor = max(fitScale * 4.0, 4.0)
+
+            let applyFit = {
+                pdfView.scaleFactor = fitScale
+                pdfView.autoScales = true
+            }
+
+            if UIAccessibility.isReduceMotionEnabled {
+                applyFit()
+                wasZoomed = false
+                state.isZoomed = false
+                state.zoomScaleRatio = 1.0
+            } else {
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.curveEaseInOut, .beginFromCurrentState]
+                ) {
+                    applyFit()
+                } completion: { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, let pdfView = self.pdfView else {
+                            return
+                        }
+                        self.wasZoomed = false
+                        self.state.isZoomed = false
+                        self.state.zoomScaleRatio = 1.0
+                        self.updateScaleLimits(in: pdfView)
+                    }
+                }
             }
         }
 
@@ -843,7 +831,9 @@ extension PDFPageCanvasView {
                 return
             }
 
-            let zoomed = pdfView.scaleFactor > fitScale * 1.03
+            let rawRatio = Double(pdfView.scaleFactor / fitScale)
+            let ratio = rawRatio.isFinite ? max(1.0, rawRatio) : 1.0
+            let zoomed = ratio > 1.05
             if wasZoomed && !zoomed {
                 // Returning from zoom to fit scale: snap cleanly and re-enable autoScales
                 // so horizontal page-turn swipes and edge taps work immediately.
@@ -852,6 +842,11 @@ extension PDFPageCanvasView {
             }
             wasZoomed = zoomed
 
+            let resolvedRatio = zoomed ? ratio : 1.0
+            if (!zoomed && state.zoomScaleRatio != 1.0)
+                || abs(state.zoomScaleRatio - resolvedRatio) > 0.005 {
+                state.zoomScaleRatio = resolvedRatio
+            }
             if state.isZoomed != zoomed {
                 state.isZoomed = zoomed
             }

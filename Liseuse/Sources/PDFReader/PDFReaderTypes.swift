@@ -32,6 +32,32 @@ enum PDFTouchZone: Equatable, Hashable, Sendable {
     }
 }
 
+enum ReaderTapAction: Equatable, Hashable, Sendable {
+    case previousPage
+    case nextPage
+    case toggleHUD
+    case none
+}
+
+extension PDFTouchZone {
+    static func resolveSingleTapAction(
+        tapX: CGFloat,
+        containerWidth: CGFloat,
+        isZoomed: Bool
+    ) -> ReaderTapAction {
+        guard !isZoomed else { return .none }
+        switch resolve(tapX: tapX, containerWidth: containerWidth) {
+        case .previousPage: return .previousPage
+        case .nextPage: return .nextPage
+        case .toggleHUD: return .none
+        }
+    }
+
+    static func resolveDoubleTapAction() -> ReaderTapAction {
+        .toggleHUD
+    }
+}
+
 enum PDFSpreadMode: Equatable, Hashable, Sendable {
     case singlePage
     case twoUp

@@ -15,8 +15,8 @@ struct PDFSearchHighlightRequest: Equatable, Sendable {
 @Observable
 final class PDFReaderState {
     let bookID: UUID
-    let bookTitle: String
-    let bookAuthor: String?
+    var bookTitle: String
+    var bookAuthor: String?
 
     private(set) var session: DecryptedPDFSession?
     private(set) var pageCount: Int
@@ -30,6 +30,9 @@ final class PDFReaderState {
 
     var isHUDVisible: Bool = false
     var isZoomed: Bool = false
+    var zoomScaleRatio: Double = 1.0
+    var zoomResetTrigger: Int = 0
+    var didDeleteCurrentBook: Bool = false
     var brightness: Double = 0.5
     var isAdjustingBrightness: Bool = false
     var pendingSearchHighlight: PDFSearchHighlightRequest? = nil
@@ -44,15 +47,18 @@ final class PDFReaderState {
         _ pageIndex: Int,
         _ theme: ReadingTheme,
         _ autoCropMargins: Bool,
-        _ openedAt: Date
+        _ openedAt: Date,
+        _ didAdvancePosition: Bool
     ) -> Void
     private let persistPreferencesClosure: @MainActor (
+        _ theme: ReadingTheme,
         _ transitionStyle: PageTransitionStyle,
         _ twoUpInLandscape: Bool
     ) -> Void
     private let nowProvider: @MainActor () -> Date
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
+    @ObservationIgnored private var lastPersistedPageIndex: Int
 
     var document: PDFDocument? {
         session?.document
@@ -60,6 +66,13 @@ final class PDFReaderState {
 
     var metrics: PDFReadingMetrics {
         PDFReadingMetrics(currentPageIndex: currentPageIndex, pageCount: pageCount)
+    }
+
+    var zoomPercentage: Int {
+        guard zoomScaleRatio.isFinite else {
+            return 100
+        }
+        return max(100, Int((zoomScaleRatio * 100.0).rounded()))
     }
 
     var canGoToPreviousPage: Bool {
@@ -92,17 +105,19 @@ final class PDFReaderState {
                 }
                 return try store.openPDFSession(for: bookID)
             },
-            persistBookState: { [weak store] bookID, pageIndex, theme, autoCropMargins, openedAt in
+            persistBookState: { [weak store] bookID, pageIndex, theme, autoCropMargins, openedAt, didAdvancePosition in
                 store?.savePDFReadingState(
                     bookID: bookID,
                     currentPageIndex: pageIndex,
                     preferredTheme: theme,
                     autoCropMargins: autoCropMargins,
-                    openedAt: openedAt
+                    openedAt: openedAt,
+                    didAdvancePosition: didAdvancePosition
                 )
             },
-            persistPreferences: { [weak store] transitionStyle, twoUpInLandscape in
+            persistPreferences: { [weak store] theme, transitionStyle, twoUpInLandscape in
                 store?.updateReaderPreferences { preferences in
+                    preferences.theme = theme
                     preferences.pageTransition = transitionStyle
                     preferences.twoPageSpreadOnPadLandscape = twoUpInLandscape
                 }
@@ -128,20 +143,24 @@ final class PDFReaderState {
             _ pageIndex: Int,
             _ theme: ReadingTheme,
             _ autoCropMargins: Bool,
-            _ openedAt: Date
+            _ openedAt: Date,
+            _ didAdvancePosition: Bool
         ) -> Void,
         persistPreferences: @escaping @MainActor (
+            _ theme: ReadingTheme,
             _ transitionStyle: PageTransitionStyle,
             _ twoUpInLandscape: Bool
         ) -> Void,
         nowProvider: @escaping @MainActor () -> Date = { Date() }
     ) {
         let safePageCount = max(0, pageCount)
+        let clampedInitialPage = Self.clampedPageIndex(initialPageIndex, pageCount: safePageCount)
         self.bookID = bookID
         self.bookTitle = bookTitle
         self.bookAuthor = bookAuthor
         self.pageCount = safePageCount
-        self.currentPageIndex = Self.clampedPageIndex(initialPageIndex, pageCount: safePageCount)
+        self.currentPageIndex = clampedInitialPage
+        self.lastPersistedPageIndex = clampedInitialPage
         self.theme = theme
         self.autoCropMargins = autoCropMargins
         self.transitionStyle = transitionStyle
@@ -151,6 +170,21 @@ final class PDFReaderState {
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
         self.nowProvider = nowProvider
+    }
+
+    func syncMetadata(from book: Book) {
+        guard book.id == bookID else {
+            return
+        }
+        bookTitle = book.title
+        bookAuthor = book.author
+    }
+
+    func requestZoomReset() {
+        onUserActivity?()
+        zoomResetTrigger &+= 1
+        isZoomed = false
+        zoomScaleRatio = 1.0
     }
 
     // MARK: - Session Lifecycle
@@ -175,10 +209,11 @@ final class PDFReaderState {
             session = openedSession
             pageCount = max(1, pdfDocument.pageCount)
             currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
+            lastPersistedPageIndex = currentPageIndex
             outlineItems = PDFOutlineExtractor.extract(from: pdfDocument)
             hasOpenedSession = true
             errorMessage = nil
-            persistCurrentBookState()
+            persistCurrentBookState(didAdvancePosition: false)
         } catch {
             session = nil
             outlineItems = []
@@ -189,8 +224,8 @@ final class PDFReaderState {
 
     func closeSession() {
         isClosedByUser = true
-        if hasOpenedSession || session != nil {
-            persistCurrentBookState()
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+            persistCurrentBookState(didAdvancePosition: false)
         }
         session?.close()
         session = nil
@@ -238,12 +273,16 @@ final class PDFReaderState {
             return
         }
         let clamped = Self.clampedPageIndex(index, pageCount: pageCount)
-        guard clamped != currentPageIndex else {
-            return
+        let didChangeCurrentPage = clamped != currentPageIndex
+        let didAdvanceFromPersisted = clamped != lastPersistedPageIndex
+
+        if didChangeCurrentPage {
+            currentPageIndex = clamped
         }
-        currentPageIndex = clamped
-        if persist {
-            persistCurrentBookState()
+
+        if persist && (didChangeCurrentPage || didAdvanceFromPersisted) {
+            lastPersistedPageIndex = clamped
+            persistCurrentBookState(didAdvancePosition: true)
         }
     }
 
@@ -297,27 +336,29 @@ final class PDFReaderState {
 
     func handleTap(at x: CGFloat, containerWidth: CGFloat, step: Int = 1) {
         onUserActivity?()
-        let zone = PDFTouchZone.resolve(tapX: x, containerWidth: containerWidth)
-        if isZoomed {
-            if zone == .toggleHUD {
-                toggleHUD()
-            }
-            return
-        }
-
-        switch zone {
+        switch PDFTouchZone.resolveSingleTapAction(
+            tapX: x,
+            containerWidth: containerWidth,
+            isZoomed: isZoomed
+        ) {
         case .previousPage:
             if isHUDVisible {
                 isHUDVisible = false
             }
             previousPage(step: step)
-        case .toggleHUD:
-            toggleHUD()
         case .nextPage:
             if isHUDVisible {
                 isHUDVisible = false
             }
             nextPage(step: step)
+        case .toggleHUD, .none:
+            break
+        }
+    }
+
+    func handleDoubleTap() {
+        if PDFTouchZone.resolveDoubleTapAction() == .toggleHUD {
+            toggleHUD()
         }
     }
 
@@ -331,43 +372,50 @@ final class PDFReaderState {
     func setTheme(_ newTheme: ReadingTheme) {
         onUserActivity?()
         theme = newTheme
-        persistCurrentBookState()
+        persistCurrentBookState(didAdvancePosition: false)
+        persistCurrentPreferences()
     }
 
     func toggleAutoCropMargins() {
         onUserActivity?()
         autoCropMargins.toggle()
-        persistCurrentBookState()
+        persistCurrentBookState(didAdvancePosition: false)
     }
 
     func setTransitionStyle(_ style: PageTransitionStyle) {
+        onUserActivity?()
         transitionStyle = style
         persistCurrentPreferences()
     }
 
     func setPrefersTwoUpInLandscape(_ enabled: Bool) {
+        onUserActivity?()
         prefersTwoUpInLandscape = enabled
         persistCurrentPreferences()
     }
 
     func persistReadingState() {
-        persistCurrentBookState()
+        persistCurrentBookState(didAdvancePosition: false)
     }
 
     // MARK: - Private Helpers
 
-    private func persistCurrentBookState() {
+    private func persistCurrentBookState(didAdvancePosition: Bool) {
+        guard !didDeleteCurrentBook else {
+            return
+        }
         persistBookStateClosure(
             bookID,
             currentPageIndex,
             theme,
             autoCropMargins,
-            nowProvider()
+            nowProvider(),
+            didAdvancePosition
         )
     }
 
     private func persistCurrentPreferences() {
-        persistPreferencesClosure(transitionStyle, prefersTwoUpInLandscape)
+        persistPreferencesClosure(theme, transitionStyle, prefersTwoUpInLandscape)
     }
 
     private static func clampedPageIndex(_ index: Int, pageCount: Int) -> Int {

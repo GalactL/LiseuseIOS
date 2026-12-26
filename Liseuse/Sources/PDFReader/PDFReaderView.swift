@@ -2,8 +2,9 @@ import PDFKit
 import SwiftUI
 import UIKit
 
-/// Full-screen immersive Kindle-style PDF reader view managing decrypted session lifecycle,
-/// reading themes, left-edge vertical brightness gestures, floating HUD, and display settings.
+/// Full-screen immersive Liquid Glass PDF reader view managing decrypted session lifecycle,
+/// reading themes, eye protection overlay, left-edge vertical brightness gestures,
+/// double-tap floating HUD, pinch-to-zoom reset pill, book actions, and display settings.
 struct PDFReaderView: View {
     private let store: LibraryStore
 
@@ -12,6 +13,7 @@ struct PDFReaderView: View {
     @State private var isDisplaySettingsPresented: Bool = false
     @State private var activeNavigationTab: ReaderNavigationTab? = nil
     @State private var isSearchPresented: Bool = false
+    @State private var actionMenuBook: Book? = nil
     @State private var pdfPageTextCache: [Int: String] = [:]
     @State private var searchCacheGeneration: Int = 0
     @State private var bookmarkFeedbackMessage: String? = nil
@@ -20,9 +22,11 @@ struct PDFReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
 
+    @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(book: Book, store: LibraryStore) {
         self.store = store
@@ -41,39 +45,19 @@ struct PDFReaderView: View {
         readerState.theme
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
+    private var zoomResetBottomPadding: CGFloat {
+        readerState.isHUDVisible ? 132 : 28
     }
 
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
+    private var bookmarkToastBottomPadding: CGFloat {
+        if readerState.isHUDVisible {
+            return readerState.isZoomed ? 186 : 132
         }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
+        return readerState.isZoomed ? 82 : 32
     }
 
     var body: some View {
@@ -134,28 +118,67 @@ struct PDFReaderView: View {
                         sessionTracker.registerActivity()
                         dismissBookmarkToast()
                         isSearchPresented = true
+                    },
+                    onOpenBookActions: {
+                        sessionTracker.registerActivity()
+                        dismissBookmarkToast()
+                        if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                            actionMenuBook = liveBook
+                        }
                     }
                 )
                 .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+
+                if readerState.isZoomed && readerState.document != nil {
+                    VStack {
+                        Spacer(minLength: 0)
+                        zoomResetPill
+                            .padding(.bottom, zoomResetBottomPadding)
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
 
                 if let feedbackMessage = bookmarkFeedbackMessage {
                     VStack {
                         Spacer(minLength: 0)
                         bookmarkFeedbackToast(message: feedbackMessage)
-                            .padding(.bottom, readerState.isHUDVisible ? 116 : 32)
+                            .padding(.bottom, bookmarkToastBottomPadding)
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
-            .animation(.easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isZoomed)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
         }
+        .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
         .statusBarHidden(!readerState.isHUDVisible)
         .persistentSystemOverlays(readerState.isHUDVisible ? .automatic : .hidden)
         .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .bookActionsHost(
+            presentedBook: $actionMenuBook,
+            store: store,
+            mode: .reader,
+            readerTheme: readerState.theme,
+            onDidRename: { updatedBook in
+                readerState.syncMetadata(from: updatedBook)
+            },
+            onDidDelete: {
+                readerState.didDeleteCurrentBook = true
+                isDismissing = true
+                dismissBookmarkToast()
+                searchCacheGeneration &+= 1
+                pdfPageTextCache.removeAll()
+                readerState.onUserActivity = nil
+                readerState.closeSession()
+                dismiss()
+            }
+        )
         .sheet(isPresented: $isDisplaySettingsPresented) {
             PDFDisplaySettingsSheet(state: readerState)
-                .presentationDetents([.medium])
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(item: $activeNavigationTab) { tab in
@@ -184,6 +207,7 @@ struct PDFReaderView: View {
                     store.deleteBookmark(id: bookmarkID)
                 }
             )
+            .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -229,6 +253,7 @@ struct PDFReaderView: View {
                     }
                 }
             )
+            .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -249,22 +274,28 @@ struct PDFReaderView: View {
             dismissBookmarkToast()
             searchCacheGeneration &+= 1
             pdfPageTextCache.removeAll()
-            sessionTracker.stopAndFlush()
             readerState.onUserActivity = nil
-            readerState.closeSession()
+            if !readerState.didDeleteCurrentBook {
+                sessionTracker.stopAndFlush()
+                readerState.closeSession()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                sessionTracker.handleScenePhaseInactiveOrBackground()
-                readerState.persistReadingState()
+                if !readerState.didDeleteCurrentBook {
+                    sessionTracker.handleScenePhaseInactiveOrBackground()
+                    readerState.persistReadingState()
+                }
             case .background:
-                sessionTracker.handleScenePhaseInactiveOrBackground()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
-                readerState.persistReadingState()
+                if !readerState.didDeleteCurrentBook {
+                    sessionTracker.handleScenePhaseInactiveOrBackground()
+                    readerState.persistReadingState()
+                }
             case .active:
-                if !isDismissing {
+                if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActive()
                     sessionTracker.handleScenePhaseActive()
                 }
@@ -284,7 +315,10 @@ struct PDFReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture {
+                .onTapGesture(count: 2) {
+                    readerState.handleDoubleTap()
+                }
+                .onTapGesture(count: 1) {
                     let step = spreadMode == .twoUp ? 2 : 1
                     readerState.handleTap(
                         at: 1,
@@ -367,34 +401,61 @@ struct PDFReaderView: View {
         }
     }
 
+    // MARK: - Floating Liquid Glass Indicators
+
+    private var zoomResetPill: some View {
+        Button {
+            sessionTracker.registerActivity()
+            readerState.requestZoomReset()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.accentText)
+                    .accessibilityHidden(true)
+
+                Text("\(readerState.zoomPercentage) %")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(glass.textPrimary)
+
+                Text("·")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.textSecondary)
+                    .accessibilityHidden(true)
+
+                Text("Réinitialiser")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.accentText)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 40)
+            .readerGlassCapsule(.hud, palette: glass)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Zoom \(readerState.zoomPercentage) pour cent, réinitialiser le zoom")
+    }
+
     private var brightnessIndicatorPill: some View {
         let percentage = Int((min(max(readerState.brightness, 0.0), 1.0) * 100.0).rounded())
 
         return HStack(spacing: 10) {
             Image(systemName: "sun.max.fill")
                 .font(.subheadline)
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.accentText)
 
             ProgressView(value: min(max(readerState.brightness, 0.0), 1.0))
-                .tint(primaryColor)
+                .tint(glass.accentFill)
                 .frame(width: 96)
 
             Text("\(percentage) %")
                 .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
                 .frame(minWidth: 36, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(cardBackgroundColor.opacity(0.96))
-        )
-        .overlay(
-            Capsule()
-                .stroke(borderColor, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .nuit ? 0.35 : 0.1), radius: 10, x: 0, y: 4)
+        .readerGlassCapsule(.hud, palette: glass)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Luminosité \(percentage) pour cent")
@@ -405,10 +466,10 @@ struct PDFReaderView: View {
     private var loadingView: some View {
         VStack(spacing: 12) {
             ProgressView()
-                .tint(primaryColor)
+                .tint(glass.accentFill)
             Text("Ouverture du document…")
                 .font(.subheadline)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.textSecondary)
         }
         .padding(24)
     }
@@ -417,16 +478,16 @@ struct PDFReaderView: View {
         VStack(alignment: .leading, spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.title2)
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
                 .accessibilityHidden(true)
 
             Text("Impossible d'ouvrir ce PDF")
                 .font(.system(.title3, design: .serif).weight(.medium))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
 
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
@@ -434,13 +495,13 @@ struct PDFReaderView: View {
                     readerState.open()
                 } label: {
                     Text("Réessayer")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(theme.backgroundColor)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(glass.accentButtonText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(primaryColor)
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .fill(glass.accentButtonBg)
                         )
                 }
                 .buttonStyle(.plain)
@@ -448,26 +509,23 @@ struct PDFReaderView: View {
                 Button(action: closeReader) {
                     Text("Fermer")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(borderColor, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .fill(glass.cardTint)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                .strokeBorder(glass.hairline, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(22)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(cardBackgroundColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
-        )
+        .readerGlassSurface(.sheet, cornerRadius: LiquidGlassRadii.sheet, palette: glass)
         .padding(.horizontal, 24)
         .frame(maxWidth: 460)
     }
@@ -514,12 +572,12 @@ struct PDFReaderView: View {
         HStack(spacing: 12) {
             Image(systemName: bookmarkFeedbackShowsViewAction ? "bookmark.fill" : "bookmark.slash")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(bookmarkFeedbackShowsViewAction ? glass.bookmarkAccent : glass.textSecondary)
                 .accessibilityHidden(true)
 
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
 
             if bookmarkFeedbackShowsViewAction {
                 Button {
@@ -529,12 +587,12 @@ struct PDFReaderView: View {
                 } label: {
                     Text("Voir")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(theme.backgroundColor)
-                        .padding(.horizontal, 10)
+                        .foregroundStyle(glass.accentButtonText)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 5)
                         .background(
-                            Capsule()
-                                .fill(primaryColor)
+                            Capsule(style: .continuous)
+                                .fill(glass.accentButtonBg)
                         )
                 }
                 .buttonStyle(.plain)
@@ -543,15 +601,7 @@ struct PDFReaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(cardBackgroundColor.opacity(0.96))
-        )
-        .overlay(
-            Capsule()
-                .stroke(borderColor, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(theme == .nuit ? 0.35 : 0.1), radius: 10, x: 0, y: 4)
+        .readerGlassCapsule(.hud, palette: glass)
         .padding(.horizontal, 20)
     }
 
@@ -560,9 +610,11 @@ struct PDFReaderView: View {
         dismissBookmarkToast()
         searchCacheGeneration &+= 1
         pdfPageTextCache.removeAll()
-        sessionTracker.stopAndFlush()
         readerState.onUserActivity = nil
-        readerState.closeSession()
+        if !readerState.didDeleteCurrentBook {
+            sessionTracker.stopAndFlush()
+            readerState.closeSession()
+        }
         dismiss()
     }
 
