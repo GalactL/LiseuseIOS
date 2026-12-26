@@ -4,7 +4,7 @@ import XCTest
 
 final class LibraryModelsTests: XCTestCase {
     func testReadingStatusCasesRawValuesAndFrenchDisplayNames() throws {
-        XCTAssertEqual(ReadingStatus.allCases, [.toRead, .reading, .finished])
+        XCTAssertEqual(ReadingStatus.allCases, [.toRead, .reading, .paused, .finished])
 
         XCTAssertEqual(ReadingStatus.toRead.rawValue, "toRead")
         XCTAssertEqual(ReadingStatus.toRead.id, "toRead")
@@ -13,6 +13,10 @@ final class LibraryModelsTests: XCTestCase {
         XCTAssertEqual(ReadingStatus.reading.rawValue, "reading")
         XCTAssertEqual(ReadingStatus.reading.id, "reading")
         XCTAssertEqual(ReadingStatus.reading.displayName, "En cours")
+
+        XCTAssertEqual(ReadingStatus.paused.rawValue, "paused")
+        XCTAssertEqual(ReadingStatus.paused.id, "paused")
+        XCTAssertEqual(ReadingStatus.paused.displayName, "En pause")
 
         XCTAssertEqual(ReadingStatus.finished.rawValue, "finished")
         XCTAssertEqual(ReadingStatus.finished.id, "finished")

@@ -83,6 +83,53 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertEqual(PDFTouchZone.resolve(tapX: .infinity, containerWidth: width), .toggleHUD)
     }
 
+    func testSingleAndDoubleTapActionResolution() {
+        let width: CGFloat = 400
+
+        // Unzoomed single-tap: left/right turn pages, center is strictly a no-op
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 40, containerWidth: width, isZoomed: false),
+            .previousPage
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 100, containerWidth: width, isZoomed: false),
+            .none
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: false),
+            .none
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 300, containerWidth: width, isZoomed: false),
+            .none
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 360, containerWidth: width, isZoomed: false),
+            .nextPage
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 50, containerWidth: 0, isZoomed: false),
+            .none
+        )
+
+        // Zoomed single-tap: all zones are no-ops
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 20, containerWidth: width, isZoomed: true),
+            .none
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: true),
+            .none
+        )
+        XCTAssertEqual(
+            PDFTouchZone.resolveSingleTapAction(tapX: 380, containerWidth: width, isZoomed: true),
+            .none
+        )
+
+        // Double-tap always toggles HUD
+        XCTAssertEqual(PDFTouchZone.resolveDoubleTapAction(), .toggleHUD)
+    }
+
     // MARK: - 2. Spread Mode
 
     func testSpreadModeDependsOnDeviceOrientationAndPreference() {
@@ -282,11 +329,16 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertNotNil(readerState.document)
         XCTAssertEqual(readerState.pageCount, 4)
         XCTAssertEqual(readerState.currentPageIndex, 0)
+        // Opening without advancing page preserves .toRead status
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .toRead)
+
+        // Navigate to page 2 of 4 -> transitions to .reading; customize theme, crop, and reader preferences
+        readerState.goToPage(2)
         XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .reading)
 
-        // Navigate to page 2 of 4, customize theme, crop, and reader preferences
-        readerState.goToPage(2)
         readerState.setTheme(.nuit)
+        XCTAssertEqual(store.readerPreferences.theme, .nuit)
+
         readerState.toggleAutoCropMargins()
         readerState.setTransitionStyle(.curl)
         readerState.setPrefersTwoUpInLandscape(false)
@@ -296,6 +348,7 @@ final class PDFReaderCoreTests: XCTestCase {
 
         // Reload fresh LibraryStore backed by the exact same encrypted vault
         let reloadedStore = makeStore(keyStore: keyStore)
+        XCTAssertEqual(reloadedStore.readerPreferences.theme, .nuit)
         XCTAssertEqual(reloadedStore.readerPreferences.pageTransition, .curl)
         XCTAssertFalse(reloadedStore.readerPreferences.twoPageSpreadOnPadLandscape)
 
@@ -324,6 +377,43 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertEqual(reloadedStore.books.first { $0.id == importedBook.id }?.status, .finished)
 
         resumedState.closeSession()
+    }
+
+    @MainActor
+    func testPDFReaderPreservesPausedStatusUntilPositionAdvances() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 5, title: "Livre en pause")
+        let importedBook = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        store.setStatus(.paused, for: importedBook.id)
+        let pausedBook = try XCTUnwrap(store.books.first { $0.id == importedBook.id })
+        XCTAssertEqual(pausedBook.status, .paused)
+
+        // Opening, changing display settings, and closing without turning pages keeps .paused
+        let state = PDFReaderState(book: pausedBook, store: store)
+        state.open()
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .paused)
+
+        state.setTheme(.sepia)
+        state.toggleAutoCropMargins()
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .paused)
+
+        state.closeSession()
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .paused)
+
+        // Re-open and scrub with live preview (persist: false) then commit (persist: true)
+        let reopenedBook = try XCTUnwrap(store.books.first { $0.id == importedBook.id })
+        let secondState = PDFReaderState(book: reopenedBook, store: store)
+        secondState.open()
+        secondState.goToPage(2, persist: false)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .paused)
+
+        secondState.goToPage(2, persist: true)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.currentPageIndex, 2)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .reading)
+
+        secondState.closeSession()
     }
 
     // MARK: - 6. Security Lifecycle: closeSession() & Background Ephemeral Purge Recovery
@@ -421,7 +511,7 @@ final class PDFReaderCoreTests: XCTestCase {
         )
     }
 
-    // MARK: - 7. Zoomed Tap Behavior & Error Handling
+    // MARK: - 7. Double-Tap HUD, Zoomed Tap Behavior, Deletion Safety & Metadata Sync
 
     @MainActor
     func testZoomedTapBehaviorBlocksPageTurnsButStillTogglesHUD() throws {
@@ -436,7 +526,18 @@ final class PDFReaderCoreTests: XCTestCase {
         state.goToPage(2)
         XCTAssertFalse(state.isHUDVisible)
 
-        // While zoomed, left/right taps must not turn pages; center tap still toggles HUD
+        // Single-tap center is a strict no-op when unzoomed
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Double-tap toggles HUD when unzoomed
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
+        state.handleDoubleTap()
+        XCTAssertFalse(state.isHUDVisible)
+
+        // While zoomed, all single-taps (left, center, right) are no-ops
         state.isZoomed = true
         state.handleTap(at: 20, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -448,15 +549,24 @@ final class PDFReaderCoreTests: XCTestCase {
 
         state.handleTap(at: 200, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
-        XCTAssertTrue(state.isHUDVisible)
-
-        state.handleTap(at: 200, containerWidth: 400)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Once unzoomed, left/right taps resume turning pages
+        // Double-tap still toggles HUD while zoomed
+        state.handleDoubleTap()
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
+
+        state.handleDoubleTap()
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Once unzoomed, left/right single-taps turn pages and auto-hide HUD if visible
         state.isZoomed = false
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
+
         state.handleTap(at: 380, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 3)
+        XCTAssertFalse(state.isHUDVisible)
 
         state.handleTap(at: 20, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -472,6 +582,105 @@ final class PDFReaderCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDidDeleteCurrentBookSkipsPersistenceOnCloseSession() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Livre à supprimer")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        var persistCallCount = 0
+        let spyState = PDFReaderState(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            pageCount: book.pageCount,
+            openSession: { bookID in
+                try store.openPDFSession(for: bookID)
+            },
+            persistBookState: { _, _, _, _, _, _ in
+                persistCallCount += 1
+            },
+            persistPreferences: { _, _, _ in }
+        )
+
+        spyState.open()
+        XCTAssertEqual(persistCallCount, 1)
+
+        spyState.didDeleteCurrentBook = true
+        spyState.persistReadingState()
+        spyState.closeSession()
+        XCTAssertEqual(persistCallCount, 1)
+        XCTAssertNil(spyState.session)
+
+        // Verify with live LibraryStore that deleting an open book and closing triggers no store error
+        let liveState = PDFReaderState(book: book, store: store)
+        liveState.open()
+        store.deleteBook(id: book.id)
+        XCTAssertNil(store.errorMessage)
+
+        liveState.didDeleteCurrentBook = true
+        liveState.closeSession()
+        XCTAssertNil(store.errorMessage)
+        XCTAssertTrue(store.books.isEmpty)
+    }
+
+    @MainActor
+    func testSyncMetadataAndZoomResetBehavior() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Titre Initial", author: "Auteur Initial")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        let state = PDFReaderState(book: book, store: store)
+        XCTAssertEqual(state.bookTitle, "Titre Initial")
+        XCTAssertEqual(state.bookAuthor, "Auteur Initial")
+
+        // Rename matching book and sync metadata
+        var renamedBook = book
+        renamedBook.title = "Titre Renommé"
+        renamedBook.author = "Nouvel Auteur"
+        state.syncMetadata(from: renamedBook)
+        XCTAssertEqual(state.bookTitle, "Titre Renommé")
+        XCTAssertEqual(state.bookAuthor, "Nouvel Auteur")
+
+        // Unrelated book ID is ignored
+        let otherBook = Book(
+            title: "Autre Livre",
+            author: "Autre Auteur",
+            sha256: "deadbeef",
+            fileSizeBytes: 128,
+            format: .pdf,
+            pageCount: 2
+        )
+        state.syncMetadata(from: otherBook)
+        XCTAssertEqual(state.bookTitle, "Titre Renommé")
+        XCTAssertEqual(state.bookAuthor, "Nouvel Auteur")
+
+        // Zoom percentage & programmatic zoom reset
+        XCTAssertEqual(state.zoomScaleRatio, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(state.zoomPercentage, 100)
+        XCTAssertEqual(state.zoomResetTrigger, 0)
+
+        state.zoomScaleRatio = 1.85
+        state.isZoomed = true
+        XCTAssertEqual(state.zoomPercentage, 185)
+
+        state.zoomScaleRatio = 0.5
+        XCTAssertEqual(state.zoomPercentage, 100)
+
+        state.zoomScaleRatio = .nan
+        XCTAssertEqual(state.zoomPercentage, 100)
+
+        state.zoomScaleRatio = 2.2
+        state.isZoomed = true
+        state.requestZoomReset()
+        XCTAssertEqual(state.zoomResetTrigger, 1)
+        XCTAssertFalse(state.isZoomed)
+        XCTAssertEqual(state.zoomScaleRatio, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(state.zoomPercentage, 100)
+    }
+
+    @MainActor
     func testOpenFailureSetsFrenchErrorMessageWithoutPersisting() {
         var didPersist = false
         let state = PDFReaderState(
@@ -481,10 +690,10 @@ final class PDFReaderCoreTests: XCTestCase {
             openSession: { _ in
                 throw VaultError.corruptedEncryptedData
             },
-            persistBookState: { _, _, _, _, _ in
+            persistBookState: { _, _, _, _, _, _ in
                 didPersist = true
             },
-            persistPreferences: { _, _ in }
+            persistPreferences: { _, _, _ in }
         )
 
         state.open()

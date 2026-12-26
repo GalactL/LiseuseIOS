@@ -6,21 +6,31 @@ struct BookCoverView: View {
     let thumbnailData: Data?
     var isCompact: Bool = false
     var showBadges: Bool = true
+    var showFormatBadge: Bool = false
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(
         book: Book,
         thumbnailData: Data?,
         isCompact: Bool = false,
-        showBadges: Bool = true
+        showBadges: Bool = true,
+        showFormatBadge: Bool = false
     ) {
         self.book = book
         self.thumbnailData = thumbnailData
         self.isCompact = isCompact
         self.showBadges = showBadges
+        self.showFormatBadge = showFormatBadge
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore?.palette ?? .light
     }
 
     private var cornerRadius: CGFloat {
-        isCompact ? 6 : 8
+        isCompact ? LiquidGlassRadii.coverCompact : LiquidGlassRadii.cover
     }
 
     private var decodedImage: UIImage? {
@@ -31,10 +41,15 @@ struct BookCoverView: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
         Color.clear
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .overlay {
                 coverContent
+            }
+            .overlay {
+                spineSheenOverlay
             }
             .overlay(alignment: .topTrailing) {
                 if showBadges && book.isFavorite {
@@ -43,21 +58,27 @@ struct BookCoverView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if showBadges {
+                if showBadges && showFormatBadge {
                     formatBadge
                         .padding(isCompact ? 4 : 8)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
+            .clipShape(shape)
+            .overlay {
+                shape
+                    .strokeBorder(palette.glassOuterRim, lineWidth: 0.75)
+            }
+            .shadow(
+                color: palette.shadowColor.opacity(palette.isDark ? 0.70 : 0.85),
+                radius: isCompact ? 3 : 5,
+                x: 0,
+                y: isCompact ? 1.5 : 3
             )
             .shadow(
-                color: EditorialPalette.encre.opacity(0.08),
-                radius: isCompact ? 3 : 6,
+                color: palette.shadowColor.opacity(palette.isDark ? 0.55 : 0.60),
+                radius: isCompact ? 6 : 14,
                 x: 0,
-                y: isCompact ? 1 : 3
+                y: isCompact ? 3 : 8
             )
             .accessibilityHidden(true)
     }
@@ -73,16 +94,30 @@ struct BookCoverView: View {
         }
     }
 
+    private var spineSheenOverlay: some View {
+        LinearGradient(
+            stops: [
+                .init(color: Color.white.opacity(palette.isDark ? 0.14 : 0.24), location: 0.0),
+                .init(color: Color.black.opacity(palette.isDark ? 0.24 : 0.08), location: 0.035),
+                .init(color: Color.white.opacity(palette.isDark ? 0.08 : 0.12), location: 0.065),
+                .init(color: .clear, location: 0.15)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        .allowsHitTesting(false)
+    }
+
     private var typographicFallbackCover: some View {
         ZStack(alignment: .leading) {
             LinearGradient(
-                colors: [EditorialPalette.papier, EditorialPalette.sepia],
+                colors: [palette.coverFallbackTop, palette.coverFallbackBottom],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
             Rectangle()
-                .fill(EditorialPalette.encre.opacity(0.12))
+                .fill(palette.hairline)
                 .frame(width: 1)
                 .padding(.leading, isCompact ? 5 : 10)
 
@@ -95,14 +130,14 @@ struct BookCoverView: View {
                         )
                         .weight(.medium)
                     )
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
                     .lineLimit(isCompact ? 3 : 4)
                     .multilineTextAlignment(.leading)
 
                 if !isCompact, let author = book.author, !author.isEmpty {
                     Text(author)
                         .font(.caption2)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -112,34 +147,57 @@ struct BookCoverView: View {
             .padding(.top, isCompact ? 6 : 14)
             .padding(.leading, isCompact ? 10 : 18)
             .padding(.trailing, isCompact ? 6 : 12)
-            .padding(.bottom, isCompact ? 6 : 28)
+            .padding(.bottom, isCompact ? 6 : 24)
         }
+    }
+
+    private var favoriteBadge: some View {
+        Image(systemName: "star.fill")
+            .font(.system(size: isCompact ? 9 : 11.5, weight: .semibold))
+            .foregroundStyle(palette.favoriteStar)
+            .shadow(
+                color: palette.favoriteStarStroke.opacity(palette.isDark ? 0.35 : 0.50),
+                radius: 1.5,
+                x: 0,
+                y: 0.5
+            )
+            .frame(width: isCompact ? 20 : 26, height: isCompact ? 20 : 26)
+            .background {
+                if reduceTransparency {
+                    Circle().fill(palette.reducedTransparencyNavBg)
+                } else {
+                    ZStack {
+                        Circle().fill(.ultraThinMaterial)
+                        Circle().fill(palette.coverBadgeBg)
+                    }
+                }
+            }
+            .overlay {
+                Circle()
+                    .strokeBorder(palette.coverBadgeBorder, lineWidth: 0.8)
+            }
+            .shadow(color: palette.shadowColor.opacity(0.65), radius: 4, x: 0, y: 2)
     }
 
     private var formatBadge: some View {
         Text(book.format.displayName)
             .font(.system(.caption2, design: .monospaced).weight(.semibold))
-            .foregroundStyle(EditorialPalette.papier)
+            .foregroundStyle(palette.coverBadgeText)
             .padding(.horizontal, isCompact ? 5 : 7)
             .padding(.vertical, isCompact ? 2 : 3)
-            .background(
+            .background {
+                if reduceTransparency {
+                    Capsule().fill(palette.reducedTransparencyNavBg)
+                } else {
+                    ZStack {
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(palette.coverBadgeBg)
+                    }
+                }
+            }
+            .overlay {
                 Capsule()
-                    .fill(EditorialPalette.encre.opacity(0.9))
-            )
-    }
-
-    private var favoriteBadge: some View {
-        Image(systemName: "star.fill")
-            .font(.system(size: isCompact ? 9 : 11, weight: .semibold))
-            .foregroundStyle(EditorialPalette.encre)
-            .padding(isCompact ? 4 : 6)
-            .background(
-                Circle()
-                    .fill(EditorialPalette.papier.opacity(0.94))
-            )
-            .overlay(
-                Circle()
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
-            )
+                    .strokeBorder(palette.coverBadgeBorder, lineWidth: 0.75)
+            }
     }
 }

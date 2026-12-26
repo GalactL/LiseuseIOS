@@ -4,6 +4,9 @@ struct AuthorizedSourcesSettingsView: View {
     @Bindable var store: WebSourcesStore
     private let presentsSettingsErrorAlert: Bool
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
     @State private var sourceToDelete: WebSource? = nil
@@ -14,6 +17,14 @@ struct AuthorizedSourcesSettingsView: View {
     ) {
         self._store = Bindable(wrappedValue: store)
         self.presentsSettingsErrorAlert = presentsSettingsErrorAlert
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
+    }
+
+    private var rowBackground: Color {
+        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -46,16 +57,16 @@ struct AuthorizedSourcesSettingsView: View {
 
     var body: some View {
         List {
-            Section("Vos sites autorisés") {
+            Section {
                 if store.webSources.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Aucun site autorisé")
                             .font(.system(.headline, design: .serif).weight(.medium))
-                            .foregroundStyle(EditorialPalette.encre)
+                            .foregroundStyle(palette.textPrimary)
 
                         Text("Ajoutez une bibliothèque HTTPS de confiance avec le bouton « + » ou activez une source francophone recommandée ci-dessous.")
                             .font(.subheadline)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.vertical, 6)
@@ -65,8 +76,12 @@ struct AuthorizedSourcesSettingsView: View {
                         authorizedSourceRow(for: source)
                     }
                 }
+            } header: {
+                Text("Vos sites autorisés")
+                    .foregroundStyle(palette.textSecondary)
             }
-            .listRowBackground(EditorialPalette.surfaceElevee)
+            .listRowBackground(rowBackground)
+            .listRowSeparatorTint(palette.hairline)
 
             Section {
                 ForEach(RecommendedFrenchSources.all) { preset in
@@ -74,18 +89,25 @@ struct AuthorizedSourcesSettingsView: View {
                 }
             } header: {
                 Text("Sources francophones recommandées")
+                    .foregroundStyle(palette.textSecondary)
             } footer: {
                 Text("Ces bibliothèques publiques et libres de droits s'ouvrent dans un navigateur cloisonné strictement limité aux domaines indiqués.")
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
             }
-            .listRowBackground(EditorialPalette.surfaceElevee)
+            .listRowBackground(rowBackground)
+            .listRowSeparatorTint(palette.hairline)
         }
         .scrollContentBackground(.hidden)
-        .background(EditorialPalette.papier)
+        .background {
+            LiquidGlassCanvasBackground(palette: palette)
+        }
+        .contentMargins(
+            .bottom,
+            LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22),
+            for: .scrollContent
+        )
         .navigationTitle("Sites autorisés")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-        .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -93,6 +115,7 @@ struct AuthorizedSourcesSettingsView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .tint(palette.accentFill)
                 .disabled(store.isKeyMismatch)
                 .accessibilityLabel("Ajouter un site autorisé")
                 .accessibilityHint("Configurer une nouvelle source HTTPS autorisée")
@@ -150,40 +173,40 @@ struct AuthorizedSourcesSettingsView: View {
                     HStack(spacing: 8) {
                         Text(source.name)
                             .font(.body.weight(.medium))
-                            .foregroundStyle(EditorialPalette.encre)
+                            .foregroundStyle(palette.textPrimary)
 
                         if !source.isEnabled {
                             Text("Désactivé")
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(EditorialPalette.pierre)
-                                .padding(.horizontal, 6)
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(EditorialPalette.papier)
+                                        .fill(palette.glassSubtleBg)
                                 )
                                 .overlay(
                                     Capsule()
-                                        .stroke(EditorialPalette.bordure, lineWidth: 1)
+                                        .stroke(palette.hairline, lineWidth: 0.75)
                                 )
                         }
                     }
 
                     Text(source.baseURLString)
                         .font(.caption)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
 
                     Text("Domaines : \(source.allowedHosts.joined(separator: ", "))")
                         .font(.caption2)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
@@ -203,7 +226,7 @@ struct AuthorizedSourcesSettingsView: View {
             } label: {
                 Label("Modifier", systemImage: "pencil")
             }
-            .tint(EditorialPalette.pierre)
+            .tint(palette.accentFill)
         }
     }
 
@@ -214,16 +237,16 @@ struct AuthorizedSourcesSettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(preset.name)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(preset.shortDescription)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(preset.allowedHosts.joined(separator: ", "))
                     .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -231,7 +254,7 @@ struct AuthorizedSourcesSettingsView: View {
             if isAdded {
                 Label("Ajoutée", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.accentText)
                     .padding(.top, 2)
                     .accessibilityLabel("\(preset.name) déjà ajoutée")
             } else {
@@ -240,12 +263,12 @@ struct AuthorizedSourcesSettingsView: View {
                 } label: {
                     Text("Ajouter")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorialPalette.papier)
+                        .foregroundStyle(palette.accentButtonText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(
                             Capsule()
-                                .fill(EditorialPalette.encre)
+                                .fill(palette.accentButtonBg)
                         )
                 }
                 .buttonStyle(.plain)
@@ -265,7 +288,11 @@ private enum WebSourceEditorMode {
 private struct WebSourceEditorSheet: View {
     private let mode: WebSourceEditorMode
     let store: WebSourcesStore
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var name: String
     @State private var baseURLString: String
@@ -289,6 +316,14 @@ private struct WebSourceEditorSheet: View {
             self._allowedHostsInput = State(initialValue: source.allowedHosts.joined(separator: ", "))
             self._isEnabled = State(initialValue: source.isEnabled)
         }
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
+    }
+
+    private var rowBackground: Color {
+        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var navigationTitle: String {
@@ -341,19 +376,23 @@ private struct WebSourceEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Site HTTPS") {
+                Section {
                     TextField("Nom du site", text: $name)
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                         .accessibilityLabel("Nom du site autorisé")
 
                     TextField("URL de base (https://...)", text: $baseURLString)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                         .accessibilityLabel("URL de base en HTTPS")
+                } header: {
+                    Text("Site HTTPS")
+                        .foregroundStyle(palette.textSecondary)
                 }
-                .listRowBackground(EditorialPalette.surfaceElevee)
+                .listRowBackground(rowBackground)
+                .listRowSeparatorTint(palette.hairline)
 
                 Section {
                     TextField(
@@ -364,23 +403,29 @@ private struct WebSourceEditorSheet: View {
                     .lineLimit(2...4)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
                     .accessibilityLabel("Domaines autorisés")
                 } header: {
                     Text("Domaines autorisés")
+                        .foregroundStyle(palette.textSecondary)
                 } footer: {
                     Text("Séparez plusieurs domaines par des virgules ou des retours à la ligne. Si vous laissez ce champ vide, seul le domaine de l'URL de base sera autorisé.")
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                 }
-                .listRowBackground(EditorialPalette.surfaceElevee)
+                .listRowBackground(rowBackground)
+                .listRowSeparatorTint(palette.hairline)
 
                 if editingSource != nil {
-                    Section("Visibilité") {
+                    Section {
                         Toggle("Activé", isOn: $isEnabled)
-                            .foregroundStyle(EditorialPalette.encre)
-                            .tint(EditorialPalette.encre)
+                            .foregroundStyle(palette.textPrimary)
+                            .tint(palette.accentFill)
+                    } header: {
+                        Text("Visibilité")
+                            .foregroundStyle(palette.textSecondary)
                     }
-                    .listRowBackground(EditorialPalette.surfaceElevee)
+                    .listRowBackground(rowBackground)
+                    .listRowSeparatorTint(palette.hairline)
                 }
 
                 if let activeError = validationError ?? liveValidationHint {
@@ -388,17 +433,17 @@ private struct WebSourceEditorSheet: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(palette.destructive)
                                 .padding(.top, 2)
                                 .accessibilityHidden(true)
 
                             Text(activeError)
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(palette.destructive)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .listRowBackground(EditorialPalette.surfaceElevee)
+                    .listRowBackground(palette.destructiveTintBg)
                 }
 
                 if let existing = editingSource {
@@ -407,19 +452,20 @@ private struct WebSourceEditorSheet: View {
                             isDeleteDialogPresented = true
                         } label: {
                             Text("Supprimer ce site autorisé")
+                                .foregroundStyle(palette.destructive)
                                 .frame(maxWidth: .infinity, alignment: .center)
                         }
                         .accessibilityHint("Supprime \(existing.name) de vos sites autorisés")
                     }
-                    .listRowBackground(EditorialPalette.surfaceElevee)
+                    .listRowBackground(rowBackground)
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(EditorialPalette.papier)
+            .background {
+                LiquidGlassCanvasBackground(palette: palette)
+            }
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -458,8 +504,9 @@ private struct WebSourceEditorSheet: View {
                 Text("Ce site sera retiré de vos sources autorisées. Les livres déjà importés restent dans votre bibliothèque.")
             }
         }
-        .tint(EditorialPalette.encre)
-        .preferredColorScheme(.light)
+        .tint(palette.accentFill)
+        .preferredColorScheme(appearanceStore.colorScheme)
+        .eyeProtectionOverlay(eyeProtection, isDarkSurface: appearanceStore.mode == .dark)
     }
 
     private func save() {

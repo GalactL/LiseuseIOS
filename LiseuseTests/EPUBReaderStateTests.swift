@@ -155,10 +155,12 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertNotNil(state.session)
         XCTAssertEqual(state.chapterCount, 3)
         XCTAssertEqual(state.currentChapterIndex, 0)
-        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .reading)
+        // Opening without advancing position preserves existing status (.toRead)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .toRead)
 
-        // Navigate to chapter 1 at progress 0.45 and customize theme + typography
+        // Navigate to chapter 1 at progress 0.45 -> advances position & flips status to .reading
         state.goToChapter(1, progressFraction: 0.45)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .reading)
         state.setTheme(.nuit)
         state.setFontFamily(.dyslexic)
         state.setFontSizePoints(22.0)
@@ -366,12 +368,205 @@ final class EPUBReaderStateTests: XCTestCase {
             bookTitle: "EPUB Corrompu",
             chapterCount: 2,
             openSession: { _ in throw VaultError.corruptedEncryptedData },
-            persistBookState: { _, _, _, _, _ in didPersist = true },
+            persistBookState: { _, _, _, _, _, _ in didPersist = true },
             persistPreferences: { _, _, _, _, _ in }
         )
         failingState.open()
         XCTAssertNil(failingState.session)
         XCTAssertEqual(failingState.errorMessage, VaultError.corruptedEncryptedData.localizedDescription)
         XCTAssertFalse(didPersist)
+    }
+
+    // MARK: - 6. Status Preservation, Metadata Sync, Open-Book Deletion Safety & Pinch State
+
+    @MainActor
+    func testOpeningPausedOrToReadBookPreservesStatusUntilPositionAdvances() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Statut Préservé", chapterCount: 3),
+                fileExtension: "epub"
+            )
+        )
+
+        // Mark book as paused at chapter 1
+        store.updateProgress(for: book.id, chapterIndex: 1, chapterProgress: 0.30)
+        store.setStatus(.paused, for: book.id)
+        let pausedBook = try XCTUnwrap(store.books.first { $0.id == book.id })
+        XCTAssertEqual(pausedBook.status, .paused)
+
+        // Opening, receiving initial layout report, changing theme, and closing MUST keep .paused
+        let state = EPUBReaderState(book: pausedBook, store: store)
+        state.open()
+        state.updateChapterPagination(
+            pageIndex: 1,
+            pageCount: 4,
+            progressFraction: 0.33,
+            persist: false,
+            didAdvancePosition: false
+        )
+        state.setTheme(.sepia)
+        state.closeSession()
+
+        XCTAssertEqual(store.books.first { $0.id == book.id }?.status, .paused)
+
+        // Reopening and actually navigating advances position -> flips status to .reading
+        let reopened = EPUBReaderState(book: try XCTUnwrap(store.books.first { $0.id == book.id }), store: store)
+        reopened.open()
+        XCTAssertEqual(store.books.first { $0.id == book.id }?.status, .paused)
+
+        reopened.goToNextChapter()
+        XCTAssertEqual(store.books.first { $0.id == book.id }?.status, .reading)
+
+        reopened.updateChapterPagination(
+            pageIndex: 3,
+            pageCount: 4,
+            progressFraction: 1.0,
+            persist: true,
+            didAdvancePosition: true
+        )
+        XCTAssertEqual(store.books.first { $0.id == book.id }?.status, .finished)
+        reopened.closeSession()
+    }
+
+    @MainActor
+    func testSyncMetadataUpdatesTitleAndAuthorAndIgnoresMismatchedBook() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Titre Initial", author: "Auteur Initial", chapterCount: 2),
+                fileExtension: "epub"
+            )
+        )
+
+        let state = EPUBReaderState(book: book, store: store)
+        XCTAssertEqual(state.bookTitle, "Titre Initial")
+        XCTAssertEqual(state.bookAuthor, "Auteur Initial")
+
+        var renamed = book
+        renamed.title = "Nouveau Titre"
+        renamed.author = "Nouvel Auteur"
+        state.syncMetadata(from: renamed)
+        XCTAssertEqual(state.bookTitle, "Nouveau Titre")
+        XCTAssertEqual(state.bookAuthor, "Nouvel Auteur")
+
+        let unrelatedBook = Book(
+            id: UUID(),
+            title: "Autre Livre",
+            author: "Autre Auteur",
+            sha256: "abc",
+            fileSizeBytes: 128,
+            format: .epub,
+            pageCount: 1
+        )
+        state.syncMetadata(from: unrelatedBook)
+        XCTAssertEqual(state.bookTitle, "Nouveau Titre")
+        XCTAssertEqual(state.bookAuthor, "Nouvel Auteur")
+    }
+
+    @MainActor
+    func testDidDeleteCurrentBookSkipsPersistenceOnCloseSession() throws {
+        let epubData = EPUBTestFixture.makeEPUB(title: "À Supprimer", chapterCount: 2)
+        let bookID = UUID()
+        var persistCallCount = 0
+
+        let state = EPUBReaderState(
+            bookID: bookID,
+            bookTitle: "À Supprimer",
+            chapterCount: 2,
+            openSession: { id in try DecryptedEPUBSession(bookID: id, data: epubData) },
+            persistBookState: { _, _, _, _, _, _ in persistCallCount += 1 },
+            persistPreferences: { _, _, _, _, _ in }
+        )
+
+        state.open()
+        XCTAssertEqual(persistCallCount, 1)
+
+        state.didDeleteCurrentBook = true
+        state.persistReadingState()
+        state.handleScenePhaseBackground()
+        state.closeSession()
+
+        // No additional persistence calls occurred after deletion flag was set
+        XCTAssertEqual(persistCallCount, 1)
+        XCTAssertNil(state.session)
+    }
+
+    @MainActor
+    func testPinchFontResizeStateTransitionsAndDoubleTapEdgeTapBehavior() throws {
+        let suiteName = "com.galactl.liseuse.tests.epub-state-pinch-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let epubData = EPUBTestFixture.makeEPUB(title: "Gestes EPUB", chapterCount: 3)
+        var persistedFontSizes: [Double] = []
+
+        let state = EPUBReaderState(
+            bookID: UUID(),
+            bookTitle: "Gestes EPUB",
+            chapterCount: 3,
+            fontSizePoints: 18.0,
+            userDefaults: defaults,
+            openSession: { id in try DecryptedEPUBSession(bookID: id, data: epubData) },
+            persistBookState: { _, _, _, _, _, _ in },
+            persistPreferences: { _, _, fontSizePoints, _, _ in
+                persistedFontSizes.append(fontSizePoints)
+            }
+        )
+
+        state.open()
+        XCTAssertTrue(state.isPinchFontResizeEnabled)
+        XCTAssertFalse(state.isPinchingFontSize)
+        XCTAssertNil(state.pinchPreviewFontSizePoints)
+
+        state.setPinchFontResizeEnabled(false)
+        XCTAssertFalse(state.isPinchFontResizeEnabled)
+        XCTAssertFalse(EPUBPinchFontResizePolicy.isEnabled(in: defaults))
+
+        state.setPinchFontResizeEnabled(true)
+        XCTAssertTrue(state.isPinchFontResizeEnabled)
+
+        // Pinch gesture live preview -> final commit persists to preferences
+        state.beginPinchFontResize()
+        XCTAssertTrue(state.isPinchingFontSize)
+        XCTAssertEqual(state.pinchPreviewFontSizePoints ?? -1, 18.0, accuracy: 0.001)
+        XCTAssertTrue(persistedFontSizes.isEmpty)
+
+        state.updatePinchFontResize(to: 21.5)
+        XCTAssertEqual(state.fontSizePoints, 21.5, accuracy: 0.001)
+        XCTAssertEqual(state.pinchPreviewFontSizePoints ?? -1, 21.5, accuracy: 0.001)
+        XCTAssertTrue(persistedFontSizes.isEmpty)
+
+        state.endPinchFontResize()
+        XCTAssertFalse(state.isPinchingFontSize)
+        XCTAssertNil(state.pinchPreviewFontSizePoints)
+        XCTAssertEqual(state.fontSizePoints, 21.5, accuracy: 0.001)
+        XCTAssertEqual(persistedFontSizes, [21.5])
+
+        // Double tap toggles HUD; single center tap is strict no-op; edge taps turn page & hide HUD
+        XCTAssertFalse(state.isHUDVisible)
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
+
+        let handledCenter = state.handleEdgeTap(zone: .toggleHUD)
+        XCTAssertFalse(handledCenter)
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentChapterIndex, 0)
+
+        let handledNext = state.handleEdgeTap(zone: .nextPage)
+        XCTAssertTrue(handledNext)
+        XCTAssertFalse(state.isHUDVisible)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
+        let handledPrev = state.handleEdgeTap(zone: .previousPage)
+        XCTAssertTrue(handledPrev)
+        XCTAssertFalse(state.isHUDVisible)
+        XCTAssertEqual(state.currentChapterIndex, 0)
+
+        state.closeSession()
     }
 }

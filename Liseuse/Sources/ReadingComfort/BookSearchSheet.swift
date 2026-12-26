@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Asynchronous, cancellable full-text search sheet for both PDF and EPUB books,
-/// themed to match the active `ReadingTheme` and strictly preserving local privacy.
+/// Liquid Glass asynchronous, cancellable full-text search sheet for both PDF and EPUB books,
+/// themed to match the active `ReadingTheme` and Eye Protection overlay while preserving local privacy.
 struct BookSearchSheet: View {
     let theme: ReadingTheme
     let performSearch: @MainActor (_ query: String) async throws -> [BookSearchResult]
     let onSelectResult: @MainActor (BookSearchResult) -> Void
+    let appliesEyeProtectionOverlay: Bool
 
     @State private var query: String = ""
     @State private var results: [BookSearchResult] = []
@@ -15,50 +16,22 @@ struct BookSearchSheet: View {
 
     @FocusState private var isSearchFieldFocused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(
         theme: ReadingTheme,
         performSearch: @escaping @MainActor (_ query: String) async throws -> [BookSearchResult],
-        onSelectResult: @escaping @MainActor (BookSearchResult) -> Void
+        onSelectResult: @escaping @MainActor (BookSearchResult) -> Void,
+        appliesEyeProtectionOverlay: Bool = true
     ) {
         self.theme = theme
         self.performSearch = performSearch
         self.onSelectResult = onSelectResult
+        self.appliesEyeProtectionOverlay = appliesEyeProtectionOverlay
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
-    }
-
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
-        }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
     private var matchHighlightBackground: Color {
@@ -75,47 +48,60 @@ struct BookSearchSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                theme.backgroundColor
-                    .ignoresSafeArea()
+        applyingEyeProtection {
+            NavigationStack {
+                ZStack {
+                    theme.backgroundColor
+                        .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    searchInputBar
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 12)
+                    VStack(spacing: 0) {
+                        searchInputBar
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, 12)
 
-                    Divider()
-                        .overlay(borderColor)
+                        Divider()
+                            .overlay(glass.hairline)
 
-                    contentArea
-                }
-            }
-            .navigationTitle("Rechercher")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(theme == .nuit ? .dark : .light, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fermer") {
-                        dismiss()
+                        contentArea
                     }
-                    .foregroundStyle(primaryColor)
+                }
+                .navigationTitle("Rechercher")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+                .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Fermer") {
+                            dismiss()
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(glass.accentText)
+                    }
                 }
             }
+            .tint(glass.accentFill)
+            .preferredColorScheme(glass.colorScheme)
+            .onAppear {
+                isSearchFieldFocused = true
+            }
+            .onChange(of: query) { _, newValue in
+                scheduleSearch(for: newValue, immediate: false)
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
+            }
         }
-        .tint(primaryColor)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
-        .onAppear {
-            isSearchFieldFocused = true
-        }
-        .onChange(of: query) { _, newValue in
-            scheduleSearch(for: newValue, immediate: false)
-        }
-        .onDisappear {
-            searchTask?.cancel()
-            searchTask = nil
+    }
+
+    @ViewBuilder
+    private func applyingEyeProtection<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if appliesEyeProtectionOverlay, let eyeProtection {
+            content()
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+        } else {
+            content()
         }
     }
 
@@ -125,12 +111,12 @@ struct BookSearchSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.accentText)
                 .accessibilityHidden(true)
 
             TextField("Rechercher dans le livre…", text: $query)
                 .font(.body)
-                .foregroundStyle(primaryColor)
+                .foregroundStyle(glass.textPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
                 .submitLabel(.search)
@@ -147,7 +133,7 @@ struct BookSearchSheet: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)
-                        .foregroundStyle(secondaryColor)
+                        .foregroundStyle(glass.textSecondary)
                         .frame(width: 32, height: 32)
                         .contentShape(Rectangle())
                 }
@@ -157,14 +143,7 @@ struct BookSearchSheet: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 44)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(cardBackgroundColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
-        )
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.input, palette: glass)
     }
 
     // MARK: - Content States
@@ -181,10 +160,10 @@ struct BookSearchSheet: View {
             VStack(spacing: 12) {
                 Spacer(minLength: 24)
                 ProgressView()
-                    .tint(primaryColor)
+                    .tint(glass.accentFill)
                 Text("Recherche en cours…")
                     .font(.subheadline)
-                    .foregroundStyle(secondaryColor)
+                    .foregroundStyle(glass.textSecondary)
                 Spacer(minLength: 24)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,17 +181,18 @@ struct BookSearchSheet: View {
 
     private var resultsList: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(resultsCountHeader)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(secondaryColor)
+                        .tracking(0.6)
+                        .foregroundStyle(glass.textSecondary)
                         .textCase(.uppercase)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 4)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
 
                 ForEach(results) { result in
                     Button {
@@ -224,30 +204,23 @@ struct BookSearchSheet: View {
                         searchResultRow(result)
                     }
                     .buttonStyle(.plain)
-
-                    Divider()
-                        .overlay(borderColor.opacity(0.75))
-                        .padding(.leading, 16)
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
     private func searchResultRow(_ result: BookSearchResult) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(result.locationLabel)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(primaryColor)
-                .padding(.horizontal, 8)
+                .foregroundStyle(glass.accentText)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .background(
-                    Capsule()
-                        .fill(cardBackgroundColor)
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(borderColor, lineWidth: 1)
+                    Capsule(style: .continuous)
+                        .fill(glass.accentFill.opacity(glass.isDark ? 0.18 : 0.11))
                 )
 
             Text(highlightedExcerpt(for: result))
@@ -256,24 +229,24 @@ struct BookSearchSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(14)
         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
     private func highlightedExcerpt(for result: BookSearchResult) -> AttributedString {
         var full = AttributedString(result.excerptBefore)
-        full.foregroundColor = secondaryColor
+        full.foregroundColor = glass.textSecondary
 
         var match = AttributedString(result.matchedText)
-        match.foregroundColor = primaryColor
+        match.foregroundColor = glass.textPrimary
         match.backgroundColor = matchHighlightBackground
         match.inlinePresentationIntent = .stronglyEmphasized
 
         var after = AttributedString(result.excerptAfter)
-        after.foregroundColor = secondaryColor
+        after.foregroundColor = glass.textSecondary
 
         full.append(match)
         full.append(after)
@@ -291,30 +264,23 @@ struct BookSearchSheet: View {
             VStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(secondaryColor)
+                    .foregroundStyle(glass.accentText)
                     .accessibilityHidden(true)
 
                 Text(title)
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(primaryColor)
+                    .foregroundStyle(glass.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text(description)
                     .font(.subheadline)
-                    .foregroundStyle(secondaryColor)
+                    .foregroundStyle(glass.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(24)
             .frame(maxWidth: 420)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(cardBackgroundColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
-            )
+            .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
             .padding(.horizontal, 20)
             .accessibilityElement(children: .combine)
 

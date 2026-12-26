@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// Compact display-settings sheet for the PDF reader (reading themes, smart white-margin
-/// auto-crop, page-turn transition style, and iPad landscape two-page spread).
+/// Liquid Glass display-settings sheet for the PDF reader (reading themes, smart white-margin
+/// auto-crop, page-turn transition style, eye protection, and iPad landscape two-page spread).
 struct PDFDisplaySettingsSheet: View {
     let state: PDFReaderState
 
+    @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -17,39 +18,8 @@ struct PDFDisplaySettingsSheet: View {
         state.theme
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
-    }
-
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
-        }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
     private var showsTwoUpToggle: Bool {
@@ -96,6 +66,7 @@ struct PDFDisplaySettingsSheet: View {
                         themeSection
                         autoCropSection
                         transitionSection
+                        eyeProtectionSection
                         if showsTwoUpToggle {
                             twoUpSection
                         }
@@ -113,11 +84,11 @@ struct PDFDisplaySettingsSheet: View {
                     Button("Fermer") {
                         dismiss()
                     }
-                    .foregroundStyle(primaryColor)
+                    .foregroundStyle(glass.accentText)
                 }
             }
         }
-        .tint(primaryColor)
+        .tint(glass.accentFill)
         .preferredColorScheme(theme == .nuit ? .dark : .light)
     }
 
@@ -133,6 +104,8 @@ struct PDFDisplaySettingsSheet: View {
                 }
             }
         }
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private func themeSwatch(for candidateTheme: ReadingTheme) -> some View {
@@ -147,7 +120,7 @@ struct PDFDisplaySettingsSheet: View {
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(candidateTheme.foregroundColor)
+                            .foregroundStyle(glass.accentFill)
                     } else {
                         Color.clear
                             .frame(width: 14, height: 14)
@@ -167,13 +140,13 @@ struct PDFDisplaySettingsSheet: View {
             }
             .frame(maxWidth: .infinity, minHeight: 78)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(candidateTheme.backgroundColor)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(
-                        isSelected ? primaryColor : borderColor,
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? glass.accentFill : glass.hairline,
                         lineWidth: isSelected ? 2 : 1
                     )
             )
@@ -189,19 +162,19 @@ struct PDFDisplaySettingsSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Recadrage automatique des marges")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text("Réduit automatiquement les bordures blanches pour agrandir le texte")
                         .font(.caption)
-                        .foregroundStyle(secondaryColor)
+                        .foregroundStyle(glass.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(primaryColor)
+            .tint(glass.accentFill)
         }
-        .padding(14)
-        .background(cardContainer)
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private var transitionSection: some View {
@@ -216,8 +189,22 @@ struct PDFDisplaySettingsSheet: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding(14)
-        .background(cardContainer)
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+    }
+
+    private var eyeProtectionSection: some View {
+        EyeProtectionControlSection(
+            controller: eyeProtection,
+            primaryColor: glass.textPrimary,
+            secondaryColor: glass.textSecondary,
+            accentColor: glass.accentFill,
+            accentTextColor: glass.accentText,
+            hairlineColor: glass.hairline,
+            showsHeader: true
+        )
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private var twoUpSection: some View {
@@ -226,34 +213,26 @@ struct PDFDisplaySettingsSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Double page (iPad paysage)")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(primaryColor)
+                        .foregroundStyle(glass.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text("Affiche deux pages côte à côte en orientation paysage")
                         .font(.caption)
-                        .foregroundStyle(secondaryColor)
+                        .foregroundStyle(glass.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(primaryColor)
+            .tint(glass.accentFill)
         }
-        .padding(14)
-        .background(cardContainer)
+        .padding(16)
+        .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(secondaryColor)
+            .tracking(0.6)
+            .foregroundStyle(glass.textSecondary)
             .textCase(.uppercase)
-    }
-
-    private var cardContainer: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(cardBackgroundColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
-            )
     }
 }

@@ -434,7 +434,7 @@ final class ReadingComfortCoreTests: XCTestCase {
         XCTAssertEqual(package.outline[1].title, "Livre Second")
         XCTAssertEqual(package.outline[1].destination, .epubChapter(chapterIndex: 1, fragment: nil))
 
-        // EPUB without any TOC returns empty outline
+        // EPUB without Nav/NCX automatically generates a navigable spine fallback outline
         let noTOCEPUB = makeEPUBWithCustomChapters(
             version: "3.0",
             title: "Sans Sommaire",
@@ -443,7 +443,70 @@ final class ReadingComfortCoreTests: XCTestCase {
             ]
         )
         let (noTOCPackage, _) = try EPUBPackageParser.parse(data: noTOCEPUB)
-        XCTAssertTrue(noTOCPackage.outline.isEmpty)
+        XCTAssertEqual(noTOCPackage.outline.count, 1)
+        XCTAssertEqual(noTOCPackage.outline[0].id, "epub-spine.0")
+        XCTAssertEqual(noTOCPackage.outline[0].title, "Chapitre 1")
+        XCTAssertEqual(noTOCPackage.outline[0].level, 0)
+        XCTAssertEqual(
+            noTOCPackage.outline[0].destination,
+            .epubChapter(chapterIndex: 0, fragment: nil)
+        )
+        XCTAssertTrue(noTOCPackage.outline[0].children.isEmpty)
+    }
+
+    func testEPUBWithoutTOCGeneratesMultiChapterSpineFallbackWithTitleExtraction() throws {
+        let epubData = makeEPUBWithCustomChapters(
+            version: "3.0",
+            title: "Recueil Sans TOC",
+            chapters: [
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head><title>  L&rsquo;Aurore   d&rsquo;&eacute;t&eacute;  </title></head>
+                  <body><p>Premier chapitre</p></body>
+                </html>
+                """,
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head><title>chapter2.xhtml</title></head>
+                  <body><p>Deuxième chapitre avec nom de fichier générique</p></body>
+                </html>
+                """,
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head><title>chapter3</title></head>
+                  <body><p>Troisième chapitre avec stem générique</p></body>
+                </html>
+                """,
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <body><p>Quatrième chapitre sans balise title</p></body>
+                </html>
+                """
+            ]
+        )
+
+        let (package, _) = try EPUBPackageParser.parse(data: epubData)
+        XCTAssertEqual(package.outline.count, 4)
+
+        let expectedTitles = [
+            "L’Aurore d’été",
+            "Chapitre 2",
+            "Chapitre 3",
+            "Chapitre 4"
+        ]
+        for (index, expectedTitle) in expectedTitles.enumerated() {
+            let item = package.outline[index]
+            XCTAssertEqual(item.id, "epub-spine.\(index)")
+            XCTAssertEqual(item.title, expectedTitle)
+            XCTAssertEqual(item.level, 0)
+            XCTAssertEqual(item.destination, .epubChapter(chapterIndex: index, fragment: nil))
+            XCTAssertNil(item.pageNumberDisplay)
+            XCTAssertTrue(item.children.isEmpty)
+        }
     }
 
     // MARK: - 4. Async PDF Search & Cancellation

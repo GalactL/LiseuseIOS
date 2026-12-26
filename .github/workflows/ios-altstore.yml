@@ -298,6 +298,17 @@ jobs:
               f"AltStore Classic compliance failure: found .appex bundles: {appex_dirs}"
           )
 
+          all_ipa_paths = [p.relative_to(verify_dir).as_posix() for p in verify_dir.rglob("*")]
+          forbidden_matches = [
+              rel for rel in all_ipa_paths
+              if "LiseuseUITests" in rel
+              or "tour-du-monde-80-jours-public-domain.epub" in rel
+              or "/Fixtures" in f"/{rel}"
+          ]
+          assert not forbidden_matches, (
+              f"Release IPA must not contain UI test bundles or demo fixtures: {forbidden_matches}"
+          )
+
           print(
               f"AltStore Classic .ipa compliance verification passed "
               f"(version={short_ver}, build={build_ver}, minOS={min_os_version})."
@@ -309,6 +320,503 @@ jobs:
         with:
           name: Liseuse-ipa
           path: dist/Liseuse.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Capture real iOS Simulator screenshots (LiseuseUITests)
+        run: |
+          set -euo pipefail
+          rm -rf build/LiseuseScreenshots.xcresult /tmp/liseuse-screenshots dist/screenshots
+          mkdir -p /tmp/liseuse-screenshots dist/screenshots/images
+          chmod 777 /tmp/liseuse-screenshots
+
+          xcrun simctl boot "${SIMULATOR_UDID}" 2>/dev/null || true
+          xcrun simctl bootstatus "${SIMULATOR_UDID}" -b
+          xcrun simctl status_bar "${SIMULATOR_UDID}" override \
+            --time "09:41" \
+            --batteryState charged \
+            --batteryLevel 100 \
+            --wifiBars 3 \
+            --cellularMode active \
+            --cellularBars 4 || true
+
+          cleanup_status_bar() {
+            xcrun simctl status_bar "${SIMULATOR_UDID}" clear 2>/dev/null || true
+          }
+          trap cleanup_status_bar EXIT
+
+          TEST_RUNNER_LISEUSE_SCREENSHOT_OUTPUT_DIR="/tmp/liseuse-screenshots" \
+          xcodebuild test \
+            -project Liseuse.xcodeproj \
+            -scheme LiseuseScreenshots \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath build/UITestDerivedData \
+            -resultBundlePath build/LiseuseScreenshots.xcresult
+
+          python3 - <<'PY'
+          import json
+          import shutil
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          expected_files = [
+              "01-bibliotheque-remplie.png",
+              "02-bibliotheque-vide.png",
+              "03-lecteur-epub-papier.png",
+              "04-lecteur-epub-hud.png",
+              "05-lecteur-epub-typographie.png",
+              "06-lecteur-epub-sepia.png",
+              "07-lecteur-epub-nuit.png",
+              "08-lecteur-pdf-papier-hud.png",
+              "09-sources.png",
+              "10-statistiques.png",
+              "11-reglages.png",
+              "12-sites-autorises.png",
+          ]
+
+          tmp_dir = Path("/tmp/liseuse-screenshots")
+          out_dir = Path("dist/screenshots/images")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          for src in sorted(tmp_dir.glob("*.png")):
+              shutil.copy2(src, out_dir / src.name)
+
+          missing = [name for name in expected_files if not (out_dir / name).is_file()]
+          xcresult_path = Path("build/LiseuseScreenshots.xcresult")
+
+          if missing and xcresult_path.exists():
+              print(f"Extracting {len(missing)} screenshot(s) from {xcresult_path} attachments...")
+              with tempfile.TemporaryDirectory() as export_tmp:
+                  export_dir = Path(export_tmp)
+                  subprocess.run(
+                      [
+                          "xcrun",
+                          "xcresulttool",
+                          "export",
+                          "attachments",
+                          "--path",
+                          str(xcresult_path),
+                          "--output-path",
+                          str(export_dir),
+                      ],
+                      check=True,
+                  )
+                  manifest_path = export_dir / "manifest.json"
+                  if manifest_path.is_file():
+                      manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                      entries = manifest if isinstance(manifest, list) else [manifest]
+                      for entry in entries:
+                          attachments = entry.get("attachments", []) if isinstance(entry, dict) else []
+                          for att in attachments:
+                              if not isinstance(att, dict):
+                                  continue
+                              exported = att.get("exportedFileName")
+                              suggested = att.get("suggestedHumanReadableName", "")
+                              if not exported:
+                                  continue
+                              src_file = export_dir / exported
+                              if not src_file.is_file():
+                                  continue
+                              for target_name in expected_files:
+                                  stem = Path(target_name).stem
+                                  if target_name in suggested or stem in suggested or target_name == exported:
+                                      dest_file = out_dir / target_name
+                                      if not dest_file.is_file():
+                                          shutil.copy2(src_file, dest_file)
+                                      break
+
+          png_magic = b"\x89PNG\r\n\x1a\n"
+          still_missing = []
+          for name in expected_files:
+              target = out_dir / name
+              if not target.is_file() or target.stat().st_size == 0:
+                  still_missing.append(name)
+                  continue
+              with target.open("rb") as f:
+                  header = f.read(8)
+              assert header == png_magic, f"Invalid PNG header in {target}: {header!r}"
+
+          assert not still_missing, (
+              f"Missing expected iOS screenshots in {out_dir}: {still_missing}. "
+              f"Found: {sorted(p.name for p in out_dir.glob('*'))}"
+          )
+          print(f"Verified all {len(expected_files)} real iOS Simulator PNG screenshots in {out_dir}.")
+          PY
+
+      - name: Generate French screenshot gallery (index.html)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import html
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          out_root = Path("dist/screenshots")
+          images_dir = out_root / "images"
+
+          categories = [
+              (
+                  "Bibliothèque",
+                  "Écran d'accueil local chiffré — état peuplé et état initial vide.",
+                  [
+                      ("01-bibliotheque-remplie.png", "Bibliothèque remplie", "Carte « Reprendre la lecture », filtres, étagères et couvertures locales."),
+                      ("02-bibliotheque-vide.png", "Bibliothèque vide", "État initial épuré invitant à importer un EPUB sans DRM ou un PDF."),
+                  ],
+              ),
+              (
+                  "Lecteur EPUB",
+                  "Lecture hors-ligne sur « Le Tour du monde en quatre-vingts jours » (Jules Verne, domaine public).",
+                  [
+                      ("03-lecteur-epub-papier.png", "EPUB — Thème Papier", "Lecture plein écran sans interface superflue (HUD masqué)."),
+                      ("04-lecteur-epub-hud.png", "EPUB — Interface flottante (HUD)", "Barre supérieure discrète, sommaire, recherche, marque-page et progression."),
+                      ("05-lecteur-epub-typographie.png", "EPUB — Réglages d'affichage", "Choix du thème, de la police, de la taille du texte et de l'interligne."),
+                      ("06-lecteur-epub-sepia.png", "EPUB — Thème Sépia", "Teinte papier chaud conçue pour les séances prolongées."),
+                      ("07-lecteur-epub-nuit.png", "EPUB — Thème Nuit", "Contraste doux sur fond sombre pour la lecture nocturne."),
+                  ],
+              ),
+              (
+                  "Lecteur PDF",
+                  "Rendu PDF local chiffré avec recadrage intelligent des marges.",
+                  [
+                      ("08-lecteur-pdf-papier-hud.png", "PDF — Thème Papier & HUD", "« Fables choisies » avec navigation par pages et bouton de recadrage."),
+                  ],
+              ),
+              (
+                  "Autres écrans",
+                  "Sources du domaine public, statistiques locales et réglages de confidentialité.",
+                  [
+                      ("09-sources.png", "Sources", "Import par lien HTTPS direct, Internet Archive et sites autorisés."),
+                      ("10-statistiques.png", "Statistiques", "Temps de lecture quotidien, série consécutive et suivi par ouvrage."),
+                      ("11-reglages.png", "Réglages", "Préférences locales, sites autorisés et garanties de confidentialité."),
+                      ("12-sites-autorises.png", "Sites autorisés", "Domaines HTTPS configurés et bibliothèques francophones recommandées."),
+                  ],
+              ),
+          ]
+
+          flat_items = []
+          sections_html = []
+          for category_title, category_desc, items in categories:
+              cards_html = []
+              for filename, title, caption in items:
+                  img_path = images_dir / filename
+                  assert img_path.is_file(), f"Missing screenshot for gallery: {img_path}"
+                  idx = len(flat_items)
+                  flat_items.append({
+                      "src": f"images/{filename}",
+                      "title": title,
+                      "caption": caption,
+                      "category": category_title,
+                      "filename": filename,
+                  })
+                  cards_html.append(f"""
+                  <figure class="card" data-index="{idx}" tabindex="0" role="button" aria-label="Agrandir {html.escape(title)}">
+                    <div class="device-frame">
+                      <img src="images/{html.escape(filename)}" alt="{html.escape(title)}" loading="lazy" />
+                    </div>
+                    <figcaption>
+                      <div class="card-title">{html.escape(title)}</div>
+                      <p class="card-caption">{html.escape(caption)}</p>
+                      <div class="card-file">{html.escape(filename)}</div>
+                    </figcaption>
+                  </figure>
+                  """)
+
+              sections_html.append(f"""
+              <section class="gallery-section">
+                <div class="section-header">
+                  <h2>{html.escape(category_title)}</h2>
+                  <p>{html.escape(category_desc)}</p>
+                </div>
+                <div class="cards-grid">
+                  {''.join(cards_html)}
+                </div>
+              </section>
+              """)
+
+          generated_at = datetime.now(timezone.utc).strftime("%d/%m/%Y à %H:%M UTC")
+          short_sha = os.environ.get("GITHUB_SHA", "")[:7] or "local"
+          items_json = json.dumps(flat_items, ensure_ascii=False)
+
+          page_html = f"""<!DOCTYPE html>
+          <html lang="fr">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>Liseuse — Aperçu visuel iOS 18</title>
+            <style>
+              :root {{
+                --papier: #FAF8F4;
+                --surface: #FFFFFF;
+                --sepia: #F4ECD8;
+                --encre: #1C1B18;
+                --pierre: #6E6A63;
+                --bordure: #E5E0D5;
+              }}
+              * {{ box-sizing: border-box; }}
+              body {{
+                margin: 0;
+                background: var(--papier);
+                color: var(--encre);
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                line-height: 1.5;
+              }}
+              header.hero {{
+                max-width: 1200px;
+                margin: 0 auto;
+                padding: 40px 24px 24px;
+                border-bottom: 1px solid var(--bordure);
+              }}
+              .eyebrow {{
+                font-size: 12px;
+                letter-spacing: 0.12em;
+                text-transform: uppercase;
+                color: var(--pierre);
+                font-weight: 600;
+              }}
+              h1 {{
+                margin: 8px 0 8px;
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 32px;
+                font-weight: 600;
+              }}
+              .hero-meta {{
+                color: var(--pierre);
+                font-size: 14px;
+                margin: 0;
+              }}
+              main {{
+                max-width: 1200px;
+                margin: 0 auto;
+                padding: 28px 24px 64px;
+              }}
+              .gallery-section {{
+                margin-bottom: 48px;
+              }}
+              .section-header h2 {{
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 24px;
+                font-weight: 600;
+                margin: 0 0 4px;
+              }}
+              .section-header p {{
+                margin: 0 0 20px;
+                color: var(--pierre);
+                font-size: 14px;
+              }}
+              .cards-grid {{
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+                gap: 22px;
+              }}
+              .card {{
+                margin: 0;
+                background: var(--surface);
+                border: 1px solid var(--bordure);
+                border-radius: 16px;
+                padding: 16px;
+                cursor: pointer;
+                transition: transform 0.15s ease, box-shadow 0.15s ease;
+                display: flex;
+                flex-direction: column;
+                gap: 12px;
+              }}
+              .card:hover, .card:focus-visible {{
+                transform: translateY(-2px);
+                box-shadow: 0 10px 24px rgba(28, 27, 24, 0.08);
+                outline: 2px solid var(--encre);
+                outline-offset: 2px;
+              }}
+              .device-frame {{
+                background: var(--papier);
+                border: 1px solid var(--bordure);
+                border-radius: 18px;
+                overflow: hidden;
+                aspect-ratio: 9 / 19.5;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+              }}
+              .device-frame img {{
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+                display: block;
+              }}
+              .card-title {{
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 16px;
+                font-weight: 600;
+                margin-bottom: 4px;
+              }}
+              .card-caption {{
+                margin: 0 0 8px;
+                font-size: 13px;
+                color: var(--pierre);
+              }}
+              .card-file {{
+                font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+                font-size: 11px;
+                color: var(--pierre);
+                background: var(--sepia);
+                display: inline-block;
+                padding: 2px 8px;
+                border-radius: 999px;
+              }}
+              .lightbox {{
+                position: fixed;
+                inset: 0;
+                background: rgba(20, 20, 19, 0.88);
+                display: none;
+                align-items: center;
+                justify-content: center;
+                padding: 24px;
+                z-index: 1000;
+              }}
+              .lightbox.open {{ display: flex; }}
+              .lightbox-dialog {{
+                max-width: 92vw;
+                max-height: 92vh;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 12px;
+              }}
+              .lightbox-bar {{
+                width: 100%;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 16px;
+                color: #FAF8F4;
+              }}
+              .lightbox-title {{
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 18px;
+              }}
+              .lightbox-controls {{
+                display: flex;
+                gap: 8px;
+              }}
+              .lightbox-btn {{
+                background: rgba(250, 248, 244, 0.14);
+                color: #FAF8F4;
+                border: 1px solid rgba(250, 248, 244, 0.28);
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-size: 14px;
+                cursor: pointer;
+              }}
+              .lightbox-btn:hover {{
+                background: rgba(250, 248, 244, 0.24);
+              }}
+              .lightbox-img {{
+                max-width: 88vw;
+                max-height: 78vh;
+                border-radius: 16px;
+                box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+                background: #141413;
+              }}
+              .lightbox-caption {{
+                color: #E5E0D5;
+                font-size: 14px;
+                text-align: center;
+                max-width: 700px;
+              }}
+            </style>
+          </head>
+          <body>
+            <header class="hero">
+              <div class="eyebrow">Liseuse · Simulateur iOS 18 réel</div>
+              <h1>Galerie visuelle de l’application</h1>
+              <p class="hero-meta">
+                12 captures générées automatiquement en mode isolé (#if DEBUG) · Commit {html.escape(short_sha)} · {html.escape(generated_at)}
+              </p>
+            </header>
+
+            <main>
+              {''.join(sections_html)}
+            </main>
+
+            <div class="lightbox" id="lightbox" aria-hidden="true">
+              <div class="lightbox-dialog">
+                <div class="lightbox-bar">
+                  <div class="lightbox-title" id="lb-title"></div>
+                  <div class="lightbox-controls">
+                    <button type="button" class="lightbox-btn" id="lb-prev">← Précédent</button>
+                    <button type="button" class="lightbox-btn" id="lb-next">Suivant →</button>
+                    <button type="button" class="lightbox-btn" id="lb-close">Fermer (Échap)</button>
+                  </div>
+                </div>
+                <img class="lightbox-img" id="lb-img" alt="" />
+                <div class="lightbox-caption" id="lb-caption"></div>
+              </div>
+            </div>
+
+            <script>
+              const items = {items_json};
+              const lightbox = document.getElementById('lightbox');
+              const lbImg = document.getElementById('lb-img');
+              const lbTitle = document.getElementById('lb-title');
+              const lbCaption = document.getElementById('lb-caption');
+              let currentIndex = 0;
+
+              function showItem(index) {{
+                currentIndex = (index + items.length) % items.length;
+                const item = items[currentIndex];
+                lbImg.src = item.src;
+                lbImg.alt = item.title;
+                lbTitle.textContent = (currentIndex + 1) + ' / ' + items.length + ' — ' + item.title;
+                lbCaption.textContent = item.category + ' · ' + item.caption + ' (' + item.filename + ')';
+                lightbox.classList.add('open');
+                lightbox.setAttribute('aria-hidden', 'false');
+              }}
+
+              function closeLightbox() {{
+                lightbox.classList.remove('open');
+                lightbox.setAttribute('aria-hidden', 'true');
+              }}
+
+              document.querySelectorAll('.card').forEach((card) => {{
+                const open = () => showItem(Number(card.dataset.index));
+                card.addEventListener('click', open);
+                card.addEventListener('keydown', (e) => {{
+                  if (e.key === 'Enter' || e.key === ' ') {{
+                    e.preventDefault();
+                    open();
+                  }}
+                }});
+              }});
+
+              document.getElementById('lb-prev').addEventListener('click', () => showItem(currentIndex - 1));
+              document.getElementById('lb-next').addEventListener('click', () => showItem(currentIndex + 1));
+              document.getElementById('lb-close').addEventListener('click', closeLightbox);
+              lightbox.addEventListener('click', (e) => {{
+                if (e.target === lightbox) closeLightbox();
+              }});
+              document.addEventListener('keydown', (e) => {{
+                if (!lightbox.classList.contains('open')) return;
+                if (e.key === 'Escape') closeLightbox();
+                if (e.key === 'ArrowLeft') showItem(currentIndex - 1);
+                if (e.key === 'ArrowRight') showItem(currentIndex + 1);
+              }});
+            </script>
+          </body>
+          </html>
+          """
+
+          index_path = out_root / "index.html"
+          index_path.write_text(page_html, encoding="utf-8")
+          print(f"Generated French visual gallery at {index_path} ({len(flat_items)} screenshots).")
+          PY
+
+      - name: Upload Liseuse-ios-screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Liseuse-ios-screenshots
+          path: dist/screenshots
           retention-days: 30
           if-no-files-found: error
 

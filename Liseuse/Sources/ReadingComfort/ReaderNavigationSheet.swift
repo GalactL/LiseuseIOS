@@ -16,8 +16,8 @@ enum ReaderNavigationTab: String, CaseIterable, Identifiable, Hashable, Sendable
     }
 }
 
-/// Kindle-style unified sheet for table of contents ("Sommaire") and saved bookmarks
-/// ("Marque-pages"), themed to match the active reading surface.
+/// Liquid Glass unified sheet for table of contents ("Sommaire") and saved bookmarks
+/// ("Marque-pages"), themed to match the active reading surface and Eye Protection overlay.
 struct ReaderNavigationSheet: View {
     let theme: ReadingTheme
     let bookFormat: BookFormat
@@ -28,9 +28,11 @@ struct ReaderNavigationSheet: View {
     let onSelectOutline: (ReaderOutlineDestination) -> Void
     let onSelectBookmark: (Bookmark) -> Void
     let onDeleteBookmark: (UUID) -> Void
+    let appliesEyeProtectionOverlay: Bool
 
     @State private var selectedTab: ReaderNavigationTab
     @Environment(\.dismiss) private var dismiss
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(
         theme: ReadingTheme,
@@ -42,7 +44,8 @@ struct ReaderNavigationSheet: View {
         currentEPUBChapterIndex: Int? = nil,
         onSelectOutline: @escaping (ReaderOutlineDestination) -> Void,
         onSelectBookmark: @escaping (Bookmark) -> Void,
-        onDeleteBookmark: @escaping (UUID) -> Void
+        onDeleteBookmark: @escaping (UUID) -> Void,
+        appliesEyeProtectionOverlay: Bool = true
     ) {
         self.theme = theme
         self.bookFormat = bookFormat
@@ -54,61 +57,15 @@ struct ReaderNavigationSheet: View {
         self.onSelectOutline = onSelectOutline
         self.onSelectBookmark = onSelectBookmark
         self.onDeleteBookmark = onDeleteBookmark
+        self.appliesEyeProtectionOverlay = appliesEyeProtectionOverlay
     }
 
-    private var primaryColor: Color {
-        theme.foregroundColor
-    }
-
-    private var secondaryColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return EditorialPalette.pierre
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.68)
-        }
-    }
-
-    private var cardBackgroundColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.surfaceElevee
-        case .sepia:
-            return Color(hex: 0xFAF3E3)
-        case .nuit:
-            return Color(hex: 0x1E1E1C)
-        }
+    private var glass: ReaderGlassPalette {
+        ReaderGlassPalette.forTheme(theme)
     }
 
     private var activeRowTintColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.encre.opacity(0.06)
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.07)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.09)
-        }
-    }
-
-    private var borderColor: Color {
-        switch theme {
-        case .papier:
-            return EditorialPalette.bordure
-        case .sepia:
-            return EditorialPalette.encre.opacity(0.14)
-        case .nuit:
-            return EditorialPalette.encreNuit.opacity(0.14)
-        }
-    }
-
-    private var accentHighlightColor: Color {
-        switch theme {
-        case .papier, .sepia:
-            return Color(hex: 0x9A6B16)
-        case .nuit:
-            return Color(hex: 0xE5B84B)
-        }
+        glass.accentFill.opacity(glass.isDark ? 0.18 : 0.11)
     }
 
     private var flattenedOutline: [ReaderOutlineItem] {
@@ -157,49 +114,62 @@ struct ReaderNavigationSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                theme.backgroundColor
-                    .ignoresSafeArea()
+        applyingEyeProtection {
+            NavigationStack {
+                ZStack {
+                    theme.backgroundColor
+                        .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    Picker("Section de navigation", selection: $selectedTab) {
-                        Text(ReaderNavigationTab.outline.title)
-                            .tag(ReaderNavigationTab.outline)
-                        Text(bookmarksTabLabel)
-                            .tag(ReaderNavigationTab.bookmarks)
+                    VStack(spacing: 0) {
+                        Picker("Section de navigation", selection: $selectedTab) {
+                            Text(ReaderNavigationTab.outline.title)
+                                .tag(ReaderNavigationTab.outline)
+                            Text(bookmarksTabLabel)
+                                .tag(ReaderNavigationTab.bookmarks)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 12)
+
+                        Divider()
+                            .overlay(glass.hairline)
+
+                        switch selectedTab {
+                        case .outline:
+                            outlineContent
+                        case .bookmarks:
+                            bookmarksContent
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 12)
-
-                    Divider()
-                        .overlay(borderColor)
-
-                    switch selectedTab {
-                    case .outline:
-                        outlineContent
-                    case .bookmarks:
-                        bookmarksContent
+                }
+                .navigationTitle("Navigation")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+                .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Fermer") {
+                            dismiss()
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(glass.accentText)
                     }
                 }
             }
-            .navigationTitle("Navigation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(theme == .nuit ? .dark : .light, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fermer") {
-                        dismiss()
-                    }
-                    .foregroundStyle(primaryColor)
-                }
-            }
+            .tint(glass.accentFill)
+            .preferredColorScheme(glass.colorScheme)
         }
-        .tint(primaryColor)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private func applyingEyeProtection<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if appliesEyeProtectionOverlay, let eyeProtection {
+            content()
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+        } else {
+            content()
+        }
     }
 
     // MARK: - Sommaire Tab
@@ -222,11 +192,13 @@ struct ReaderNavigationSheet: View {
                         outlineRow(item: item, isActive: item.id == activeID)
 
                         Divider()
-                            .overlay(borderColor.opacity(0.75))
+                            .overlay(glass.hairline.opacity(0.75))
                             .padding(.leading, 16 + CGFloat(min(item.level, 5)) * 16)
                     }
                 }
-                .padding(.vertical, 6)
+                .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
         }
     }
@@ -270,8 +242,8 @@ struct ReaderNavigationSheet: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             if isActive {
                 Circle()
-                    .fill(accentHighlightColor)
-                    .frame(width: 6, height: 6)
+                    .fill(glass.accentFill)
+                    .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
             }
 
@@ -283,8 +255,8 @@ struct ReaderNavigationSheet: View {
 
             if let page = item.pageNumberDisplay {
                 Text("p. \(page)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(isActive ? primaryColor : secondaryColor)
+                    .font(.caption.monospacedDigit().weight(isActive ? .semibold : .regular))
+                    .foregroundStyle(isActive ? glass.accentText : glass.textSecondary)
                     .fixedSize()
             }
         }
@@ -305,12 +277,15 @@ struct ReaderNavigationSheet: View {
 
     private func outlineTextColor(for level: Int, isActive: Bool, isInteractive: Bool) -> Color {
         if !isInteractive {
-            return secondaryColor
+            return glass.textSecondary
         }
-        if isActive || level == 0 {
-            return primaryColor
+        if isActive {
+            return glass.accentText
         }
-        return primaryColor.opacity(0.86)
+        if level == 0 {
+            return glass.textPrimary
+        }
+        return glass.textPrimary.opacity(0.86)
     }
 
     private func outlineAccessibilityLabel(for item: ReaderOutlineItem, isActive: Bool) -> String {
@@ -342,13 +317,15 @@ struct ReaderNavigationSheet: View {
                         dismiss()
                     } label: {
                         bookmarkRowContent(bookmark)
+                            .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(theme.backgroundColor)
-                    .listRowSeparatorTint(borderColor)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(role: .destructive) {
                             onDeleteBookmark(bookmark.id)
@@ -369,12 +346,12 @@ struct ReaderNavigationSheet: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "bookmark.fill")
                     .font(.caption)
-                    .foregroundStyle(accentHighlightColor)
+                    .foregroundStyle(glass.bookmarkAccent)
                     .accessibilityHidden(true)
 
                 Text(bookmarkLocationHeader(for: bookmark))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(primaryColor)
+                    .foregroundStyle(glass.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -382,8 +359,8 @@ struct ReaderNavigationSheet: View {
 
                 if let percentage = bookmarkChapterPercentage(for: bookmark) {
                     Text(percentage)
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(secondaryColor)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(glass.accentText)
                         .fixedSize()
                 }
             }
@@ -391,16 +368,15 @@ struct ReaderNavigationSheet: View {
             if let excerpt = bookmark.excerpt, !excerpt.isEmpty {
                 Text("« \(excerpt) »")
                     .font(.system(.subheadline, design: .serif).italic())
-                    .foregroundStyle(primaryColor.opacity(0.86))
+                    .foregroundStyle(glass.textPrimary.opacity(0.86))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(formattedBookmarkDate(bookmark.createdAt))
                 .font(.caption)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(glass.textSecondary)
         }
-        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 
@@ -447,30 +423,23 @@ struct ReaderNavigationSheet: View {
             VStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(secondaryColor)
+                    .foregroundStyle(glass.accentText)
                     .accessibilityHidden(true)
 
                 Text(title)
                     .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(primaryColor)
+                    .foregroundStyle(glass.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text(description)
                     .font(.subheadline)
-                    .foregroundStyle(secondaryColor)
+                    .foregroundStyle(glass.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(24)
             .frame(maxWidth: 420)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(cardBackgroundColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
-            )
+            .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
             .padding(.horizontal, 20)
             .accessibilityElement(children: .combine)
 

@@ -43,6 +43,24 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Liseuse.app/Liseuse"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  LiseuseUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: LiseuseUITests
+        excludes:
+          - Fixtures/**
+      - path: LiseuseUITests/Fixtures/tour-du-monde-80-jours-public-domain.epub
+        buildPhase: resources
+    dependencies:
+      - target: Liseuse
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.galactl.liseuse.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Liseuse
+        CODE_SIGN_STYLE: Automatic
 schemes:
   Liseuse:
     build:
@@ -52,3 +70,11 @@ schemes:
     test:
       targets:
         - LiseuseTests
+  LiseuseScreenshots:
+    build:
+      targets:
+        Liseuse: all
+        LiseuseUITests: [test]
+    test:
+      targets:
+        - LiseuseUITests

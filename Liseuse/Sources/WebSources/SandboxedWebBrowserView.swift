@@ -222,7 +222,11 @@ private final class SandboxedBrowserController {
 struct SandboxedWebBrowserView: View {
     let source: WebSource
     let store: WebSourcesStore
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(EyeProtectionController.self) private var eyeProtection
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var controller: SandboxedBrowserController
 
@@ -236,13 +240,17 @@ struct SandboxedWebBrowserView: View {
         self._controller = State(initialValue: SandboxedBrowserController(initialHost: initialHost))
     }
 
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if controller.isLoading {
                     ProgressView(value: max(0.05, controller.estimatedProgress))
                         .progressViewStyle(.linear)
-                        .tint(EditorialPalette.encre)
+                        .tint(palette.accentFill)
                         .accessibilityLabel("Chargement de la page")
                 }
 
@@ -252,7 +260,8 @@ struct SandboxedWebBrowserView: View {
 
                 SandboxedWKWebViewRepresentable(
                     source: source,
-                    controller: controller
+                    controller: controller,
+                    canvasColor: UIColor(palette.canvasBg)
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -264,10 +273,10 @@ struct SandboxedWebBrowserView: View {
 
                 bottomNavigationBar
             }
-            .background(EditorialPalette.papier.ignoresSafeArea())
+            .background {
+                LiquidGlassCanvasBackground(palette: palette)
+            }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Fermer") {
@@ -281,18 +290,18 @@ struct SandboxedWebBrowserView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "lock.fill")
                                 .font(.caption2)
-                                .foregroundStyle(EditorialPalette.encre)
+                                .foregroundStyle(palette.accentText)
                                 .accessibilityHidden(true)
 
                             Text(controller.currentHost)
                                 .font(.subheadline.weight(.medium))
-                                .foregroundStyle(EditorialPalette.encre)
+                                .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
                         }
 
                         Text(source.name)
                             .font(.caption2)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
@@ -309,15 +318,16 @@ struct SandboxedWebBrowserView: View {
                 }
             }
         }
-        .tint(EditorialPalette.encre)
-        .preferredColorScheme(.light)
+        .tint(palette.accentFill)
+        .preferredColorScheme(appearanceStore.colorScheme)
+        .eyeProtectionOverlay(eyeProtection, isDarkSurface: appearanceStore.mode == .dark)
     }
 
     private func blockedDomainBanner(message: String, host: String?) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "hand.raised.fill")
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.destructive)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
 
@@ -325,16 +335,16 @@ struct SandboxedWebBrowserView: View {
                 if let host, !host.isEmpty {
                     Text("Domaine bloqué : \(host)")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                 } else {
                     Text("Navigation bloquée par sécurité")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                 }
 
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -344,7 +354,7 @@ struct SandboxedWebBrowserView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .frame(minWidth: 32, minHeight: 32)
             }
             .buttonStyle(.plain)
@@ -352,9 +362,20 @@ struct SandboxedWebBrowserView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(EditorialPalette.sepia)
+        .background {
+            if reduceTransparency {
+                palette.reducedTransparencyCardBg
+            } else {
+                ZStack {
+                    Rectangle().fill(.thinMaterial)
+                    palette.destructiveTintBg
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
-            Divider().overlay(EditorialPalette.bordure)
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
         }
     }
 
@@ -363,17 +384,17 @@ struct SandboxedWebBrowserView: View {
             HStack(alignment: .center, spacing: 10) {
                 Text(pending.format.displayName)
                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.accentText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
                         Capsule()
-                            .fill(EditorialPalette.sepia)
+                            .fill(palette.accentTintBg)
                     )
 
                 Text(pending.displayFileName)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -382,7 +403,7 @@ struct SandboxedWebBrowserView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .frame(minWidth: 32, minHeight: 32)
                 }
                 .buttonStyle(.plain)
@@ -393,7 +414,7 @@ struct SandboxedWebBrowserView: View {
             if let importError = controller.importErrorMessage {
                 Text(importError)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(palette.destructive)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -405,7 +426,7 @@ struct SandboxedWebBrowserView: View {
                 HStack(spacing: 8) {
                     if controller.isImportingPendingBook {
                         ProgressView()
-                            .tint(EditorialPalette.papier)
+                            .tint(palette.accentButtonText)
                             .scaleEffect(0.85)
                     } else {
                         Image(systemName: "arrow.down.doc")
@@ -417,14 +438,14 @@ struct SandboxedWebBrowserView: View {
                             ? "Import en cours…"
                             : "Importer dans la liseuse"
                     )
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                 }
-                .foregroundStyle(EditorialPalette.papier)
+                .foregroundStyle(palette.accentButtonText)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(EditorialPalette.encre)
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                        .fill(palette.accentButtonBg)
                 )
             }
             .buttonStyle(.plain)
@@ -433,26 +454,30 @@ struct SandboxedWebBrowserView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(EditorialPalette.surfaceElevee)
+        .background {
+            barSurfaceBackground(tint: palette.glassElevatedTint, reduced: palette.reducedTransparencyCardBg)
+        }
         .overlay(alignment: .top) {
-            Divider().overlay(EditorialPalette.bordure)
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
         }
     }
 
     private func importedSuccessBar(for book: Book) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.accentFill)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Livre ajouté à votre bibliothèque")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(book.title)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,22 +487,26 @@ struct SandboxedWebBrowserView: View {
                 store.openImportedBook(book)
             } label: {
                 Text("Ouvrir dans la bibliothèque")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(EditorialPalette.papier)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accentButtonText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(
                         Capsule()
-                            .fill(EditorialPalette.encre)
+                            .fill(palette.accentButtonBg)
                     )
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(EditorialPalette.surfaceElevee)
+        .background {
+            barSurfaceBackground(tint: palette.glassElevatedTint, reduced: palette.reducedTransparencyCardBg)
+        }
         .overlay(alignment: .top) {
-            Divider().overlay(EditorialPalette.bordure)
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
         }
     }
 
@@ -505,7 +534,7 @@ struct SandboxedWebBrowserView: View {
 
             Label("Session éphémère", systemImage: "eye.slash")
                 .font(.caption)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .accessibilityLabel("Navigation cloisonnée éphémère sans cookies conservés")
 
             Spacer()
@@ -520,9 +549,25 @@ struct SandboxedWebBrowserView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
-        .background(EditorialPalette.papier)
+        .background {
+            barSurfaceBackground(tint: palette.glassNavTint, reduced: palette.reducedTransparencyNavBg)
+        }
         .overlay(alignment: .top) {
-            Divider().overlay(EditorialPalette.bordure)
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private func barSurfaceBackground(tint: Color, reduced: Color) -> some View {
+        if reduceTransparency {
+            reduced
+        } else {
+            ZStack {
+                Rectangle().fill(.regularMaterial)
+                tint
+            }
         }
     }
 
@@ -556,10 +601,12 @@ struct SandboxedWebBrowserView: View {
 private struct SandboxedWKWebViewRepresentable: UIViewRepresentable {
     let source: WebSource
     let controller: SandboxedBrowserController
+    let canvasColor: UIColor
 
-    init(source: WebSource, controller: SandboxedBrowserController) {
+    init(source: WebSource, controller: SandboxedBrowserController, canvasColor: UIColor) {
         self.source = source
         self.controller = controller
+        self.canvasColor = canvasColor
     }
 
     func makeCoordinator() -> Coordinator {
@@ -579,7 +626,7 @@ private struct SandboxedWKWebViewRepresentable: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        webView.backgroundColor = UIColor(EditorialPalette.papier)
+        webView.backgroundColor = canvasColor
 
         controller.webView = webView
         context.coordinator.observe(webView: webView)
@@ -612,6 +659,7 @@ private struct SandboxedWKWebViewRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.allowedHosts = source.allowedHosts
+        uiView.backgroundColor = canvasColor
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {

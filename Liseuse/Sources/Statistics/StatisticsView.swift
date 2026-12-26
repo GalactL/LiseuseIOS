@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// Local-only reading statistics tab rendered in Liseuse's warm editorial style.
+/// Local-only reading statistics tab rendered in Liseuse's iOS Liquid Glass style.
 /// All metrics are computed on-device from `LibraryStore.readingSessions`.
 struct StatisticsView: View {
     let store: LibraryStore
     let onOpenBook: ((Book) -> Void)?
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -18,6 +20,10 @@ struct StatisticsView: View {
         self.onOpenBook = onOpenBook
     }
 
+    private var palette: LiquidGlassPalette {
+        appearanceStore.palette
+    }
+
     private var summary: ReadingStatisticsSummary {
         ReadingStatisticsCalculator.summarize(
             sessions: store.readingSessions,
@@ -29,8 +35,7 @@ struct StatisticsView: View {
         let currentSummary = summary
 
         ZStack {
-            EditorialPalette.papier
-                .ignoresSafeArea()
+            LiquidGlassCanvasBackground(palette: palette)
 
             if currentSummary.isEmpty {
                 emptyStateView
@@ -39,8 +44,6 @@ struct StatisticsView: View {
             }
         }
         .navigationTitle(AppSection.statistiques.title)
-        .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-        .toolbarColorScheme(.light, for: .navigationBar)
     }
 
     // MARK: - Empty State
@@ -51,34 +54,28 @@ struct StatisticsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: AppSection.statistiques.systemImage)
                         .font(.system(size: 28, weight: .regular))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.accentText)
                         .accessibilityHidden(true)
 
                     Text("Aucune séance enregistrée")
                         .font(.system(.title3, design: .serif).weight(.medium))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
 
                     Text("Votre temps de lecture quotidien et vos séries apparaîtront ici, stockés uniquement sur votre appareil.")
                         .font(.body)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(EditorialPalette.surfaceElevee)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(EditorialPalette.bordure, lineWidth: 1)
-                )
+                .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.card, palette: palette)
                 .accessibilityElement(children: .combine)
 
                 localPrivacyFooter
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 24)
+            .padding(.top, 24)
+            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
@@ -103,7 +100,8 @@ struct StatisticsView: View {
                 localPrivacyFooter
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 20)
+            .padding(.top, 20)
+            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
@@ -113,8 +111,10 @@ struct StatisticsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Vue d'ensemble")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(EditorialPalette.pierre)
+                .tracking(0.5)
+                .foregroundStyle(palette.textSecondary)
                 .textCase(.uppercase)
+                .padding(.horizontal, 4)
 
             LazyVGrid(columns: metricColumns, spacing: 12) {
                 metricCard(
@@ -158,12 +158,12 @@ struct StatisticsView: View {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.accentText)
                     .accessibilityHidden(true)
 
                 Text(title)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
@@ -171,26 +171,19 @@ struct StatisticsView: View {
             Text(value)
                 .font(.system(.title2, design: .serif).weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
 
             Text(caption)
                 .font(.caption)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, minHeight: 102, alignment: .topLeading)
         .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(EditorialPalette.surfaceElevee)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(EditorialPalette.bordure, lineWidth: 1)
-        )
+        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.card, palette: palette)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title) : \(value), \(caption)")
     }
@@ -204,8 +197,10 @@ struct StatisticsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Temps passé par livre")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(EditorialPalette.pierre)
+                .tracking(0.5)
+                .foregroundStyle(palette.textSecondary)
                 .textCase(.uppercase)
+                .padding(.horizontal, 4)
 
             VStack(spacing: 0) {
                 ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
@@ -225,20 +220,14 @@ struct StatisticsView: View {
                     }
 
                     if index < stats.count - 1 {
-                        Divider()
-                            .overlay(EditorialPalette.bordure)
+                        Rectangle()
+                            .fill(palette.hairline)
+                            .frame(height: 0.5)
                             .padding(.leading, 16)
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(EditorialPalette.surfaceElevee)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
-            )
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }
     }
 
@@ -275,15 +264,15 @@ struct StatisticsView: View {
             GeometryReader { barGeometry in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(EditorialPalette.bordure.opacity(0.65))
-                        .frame(height: 3)
+                        .fill(palette.glassSubtleBg)
+                        .frame(height: 4)
 
                     Capsule()
-                        .fill(EditorialPalette.encre.opacity(0.75))
-                        .frame(width: max(4, barGeometry.size.width * ratio), height: 3)
+                        .fill(palette.accentFill)
+                        .frame(width: max(4, barGeometry.size.width * ratio), height: 4)
                 }
             }
-            .frame(height: 3)
+            .frame(height: 4)
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 16)
@@ -298,14 +287,14 @@ struct StatisticsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(stat.title)
                 .font(.system(.body, design: .serif).weight(.medium))
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let author = stat.author, !author.isEmpty {
                 Text(author)
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -320,27 +309,23 @@ struct StatisticsView: View {
         HStack(spacing: 8) {
             Text(format.displayName)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.accentText)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background(
                     Capsule()
-                        .fill(EditorialPalette.papier)
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(EditorialPalette.bordure, lineWidth: 1)
+                        .fill(palette.accentTintBg)
                 )
 
             Text(formattedDuration)
                 .font(.subheadline.monospacedDigit().weight(.semibold))
-                .foregroundStyle(EditorialPalette.encre)
+                .foregroundStyle(palette.textPrimary)
                 .fixedSize()
 
             if isInteractive {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(EditorialPalette.pierre.opacity(0.7))
+                    .foregroundStyle(palette.textSecondary.opacity(0.75))
                     .accessibilityHidden(true)
             }
         }
@@ -366,13 +351,13 @@ struct StatisticsView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "lock.fill")
                 .font(.caption)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
 
             Text("Toutes vos statistiques sont enregistrées uniquement dans le coffre chiffré de cet appareil.")
                 .font(.caption)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 4)

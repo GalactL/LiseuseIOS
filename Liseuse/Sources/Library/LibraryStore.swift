@@ -31,6 +31,12 @@ struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
     }
 }
 
+enum BatchShelfSelectionState: Equatable, Hashable, Sendable {
+    case none
+    case partial
+    case all
+}
+
 @MainActor
 @Observable
 final class LibraryStore {
@@ -89,24 +95,28 @@ final class LibraryStore {
     // MARK: - Computed Properties
 
     var continueReadingBook: Book? {
-        let openedBooks = books.filter { $0.lastOpenedAt != nil }
-        if let mostRecentOpened = openedBooks.sorted(by: { lhs, rhs in
-            let lhsDate = lhs.lastOpenedAt ?? .distantPast
-            let rhsDate = rhs.lastOpenedAt ?? .distantPast
-            if lhsDate != rhsDate {
-                return lhsDate > rhsDate
-            }
-            if lhs.addedAt != rhs.addedAt {
-                return lhs.addedAt > rhs.addedAt
-            }
-            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-        }).first {
-            return mostRecentOpened
+        if let activeReading = books
+            .filter({ $0.status == .reading })
+            .sorted(by: { lhs, rhs in
+                let lhsDate = lhs.lastOpenedAt ?? lhs.addedAt
+                let rhsDate = rhs.lastOpenedAt ?? rhs.addedAt
+                if lhsDate != rhsDate {
+                    return lhsDate > rhsDate
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            })
+            .first {
+            return activeReading
         }
 
         return books
-            .filter { $0.status == .reading }
+            .filter { $0.lastOpenedAt != nil && $0.status != .paused && $0.status != .finished }
             .sorted { lhs, rhs in
+                let lhsDate = lhs.lastOpenedAt ?? .distantPast
+                let rhsDate = rhs.lastOpenedAt ?? .distantPast
+                if lhsDate != rhsDate {
+                    return lhsDate > rhsDate
+                }
                 if lhs.addedAt != rhs.addedAt {
                     return lhs.addedAt > rhs.addedAt
                 }
@@ -342,6 +352,38 @@ final class LibraryStore {
         }
     }
 
+    func syncReadingThemes(for mode: AppAppearanceMode) {
+        guard let vault else {
+            errorMessage = isKeyMismatch
+                ? VaultError.keyMismatch.localizedDescription
+                : VaultError.ioFailure.localizedDescription
+            return
+        }
+        do {
+            var catalog = try vault.loadCatalog()
+            catalog.readerPreferences.theme = AppThemeSyncPolicy.syncedDefaultReaderTheme(
+                for: mode,
+                current: catalog.readerPreferences.theme
+            )
+            for index in catalog.books.indices {
+                catalog.books[index].preferredTheme = AppThemeSyncPolicy.syncedReadingTheme(
+                    for: mode,
+                    current: catalog.books[index].preferredTheme
+                )
+            }
+            try vault.saveCatalog(catalog)
+            errorMessage = nil
+            reload()
+        } catch VaultError.keyMismatch {
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.warning("Key mismatch encountered while syncing reading themes")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to sync reading themes", code: "sync_reading_themes")
+        }
+    }
+
     // MARK: - PDF Reader Session & Persistence
 
     func openPDFSession(for bookID: UUID) throws -> DecryptedPDFSession {
@@ -356,7 +398,8 @@ final class LibraryStore {
         currentPageIndex: Int,
         preferredTheme: ReadingTheme,
         autoCropMargins: Bool,
-        openedAt: Date = Date()
+        openedAt: Date = Date(),
+        didAdvancePosition: Bool = false
     ) {
         mutateBook(id: bookID) { book in
             let clampedPage = min(max(currentPageIndex, 0), max(0, book.pageCount - 1))
@@ -364,11 +407,13 @@ final class LibraryStore {
             book.preferredTheme = preferredTheme
             book.autoCropMargins = autoCropMargins
             book.lastOpenedAt = openedAt
-            book.status = PDFReadingMetrics.automaticStatus(
-                currentPageIndex: clampedPage,
-                pageCount: book.pageCount,
-                hasBeenOpened: true
-            )
+            if didAdvancePosition {
+                book.status = PDFReadingMetrics.automaticStatus(
+                    currentPageIndex: clampedPage,
+                    pageCount: book.pageCount,
+                    hasBeenOpened: true
+                )
+            }
         }
     }
 
@@ -387,7 +432,8 @@ final class LibraryStore {
         currentChapterIndex: Int,
         chapterProgressFraction: Double,
         preferredTheme: ReadingTheme,
-        openedAt: Date = Date()
+        openedAt: Date = Date(),
+        didAdvancePosition: Bool = false
     ) {
         mutateBook(id: bookID) { book in
             let clampedChapter = min(max(currentChapterIndex, 0), max(0, book.pageCount - 1))
@@ -398,12 +444,14 @@ final class LibraryStore {
             book.chapterProgressFraction = clampedFraction
             book.preferredTheme = preferredTheme
             book.lastOpenedAt = openedAt
-            book.status = EPUBReadingMetrics.automaticStatus(
-                chapterIndex: clampedChapter,
-                chapterCount: book.pageCount,
-                chapterProgressFraction: clampedFraction,
-                hasBeenOpened: true
-            )
+            if didAdvancePosition {
+                book.status = EPUBReadingMetrics.automaticStatus(
+                    chapterIndex: clampedChapter,
+                    chapterCount: book.pageCount,
+                    chapterProgressFraction: clampedFraction,
+                    hasBeenOpened: true
+                )
+            }
         }
     }
 
@@ -450,6 +498,43 @@ final class LibraryStore {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to delete book", code: "delete_book")
         }
+    }
+
+    func deleteBooks(ids: Set<UUID>) {
+        guard !ids.isEmpty, let vault else {
+            return
+        }
+
+        let existingIDs = Set(books.map(\.id))
+        let matchingIDs = books.map(\.id).filter { ids.contains($0) && existingIDs.contains($0) }
+        guard !matchingIDs.isEmpty else {
+            return
+        }
+
+        var lastError: Error?
+        for id in matchingIDs {
+            do {
+                try vault.deleteBook(id: id)
+                thumbnailCache.removeValue(forKey: id)
+                if selectedBookToOpen?.id == id {
+                    selectedBookToOpen = nil
+                }
+                if pendingDuplicate?.existingBook.id == id {
+                    pendingDuplicate = nil
+                }
+            } catch {
+                lastError = error
+                VaultLogger.error("Failed to delete book in batch", code: "delete_books")
+            }
+        }
+
+        if let lastError {
+            errorMessage = Self.localizedMessage(for: lastError)
+        } else {
+            errorMessage = nil
+            VaultLogger.info("Deleted books batch from encrypted vault")
+        }
+        reload()
     }
 
     // MARK: - Bookmarks & Reading Sessions
@@ -734,6 +819,76 @@ final class LibraryStore {
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to update shelves for book", code: "toggle_shelf")
+        }
+    }
+
+    func setShelves(_ shelfIDs: [UUID], forBook bookID: UUID) {
+        guard let vault else {
+            return
+        }
+        do {
+            _ = try vault.setShelves(shelfIDs, forBook: bookID)
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to set shelves for book", code: "set_shelves")
+        }
+    }
+
+    static func batchShelfState(shelfID: UUID, books: [Book]) -> BatchShelfSelectionState {
+        guard !books.isEmpty else {
+            return .none
+        }
+        let matchingCount = books.reduce(into: 0) { count, book in
+            if book.shelfIDs.contains(shelfID) {
+                count += 1
+            }
+        }
+        if matchingCount == 0 {
+            return .none
+        }
+        if matchingCount == books.count {
+            return .all
+        }
+        return .partial
+    }
+
+    func applyBatchShelfChanges(
+        bookIDs: Set<UUID>,
+        addShelfIDs: Set<UUID>,
+        removeShelfIDs: Set<UUID>
+    ) {
+        guard !bookIDs.isEmpty,
+              !addShelfIDs.isEmpty || !removeShelfIDs.isEmpty,
+              let vault else {
+            return
+        }
+
+        do {
+            var catalog = try vault.loadCatalog()
+            let validOrderedAddIDs = catalog.shelves
+                .map(\.id)
+                .filter { addShelfIDs.contains($0) && !removeShelfIDs.contains($0) }
+
+            for index in catalog.books.indices where bookIDs.contains(catalog.books[index].id) {
+                var updatedShelfIDs = catalog.books[index].shelfIDs.filter { !removeShelfIDs.contains($0) }
+                for shelfID in validOrderedAddIDs where !updatedShelfIDs.contains(shelfID) {
+                    updatedShelfIDs.append(shelfID)
+                }
+                catalog.books[index].shelfIDs = updatedShelfIDs
+            }
+
+            try vault.saveCatalog(catalog)
+            errorMessage = nil
+            reload()
+        } catch VaultError.keyMismatch {
+            isKeyMismatch = true
+            errorMessage = VaultError.keyMismatch.localizedDescription
+            VaultLogger.warning("Key mismatch encountered while applying batch shelf changes")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to apply batch shelf changes", code: "apply_batch_shelves")
         }
     }
 
