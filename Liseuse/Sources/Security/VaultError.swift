@@ -6,6 +6,11 @@ enum VaultError: Error, LocalizedError, Equatable, Sendable {
     case corruptedPDF
     case passwordProtectedPDF
     case emptyPDFPages
+    case invalidEPUBArchive
+    case corruptedEPUB
+    case drmProtectedEPUB
+    case emptyEPUBSpine
+    case unsupportedFileFormat
     case duplicateBook(existingID: UUID, sha256: String)
     case keyMismatch
     case corruptedEncryptedData
@@ -27,6 +32,16 @@ enum VaultError: Error, LocalizedError, Equatable, Sendable {
             return "Ce PDF est protégé par un mot de passe et ne peut pas être importé."
         case .emptyPDFPages:
             return "Ce document PDF ne contient aucune page."
+        case .invalidEPUBArchive:
+            return "Ce fichier n'est pas une archive EPUB valide."
+        case .corruptedEPUB:
+            return "Ce livre EPUB est corrompu ou incomplet."
+        case .drmProtectedEPUB:
+            return "Ce livre EPUB est protégé par un verrou anti-copie (DRM) et ne peut pas être importé."
+        case .emptyEPUBSpine:
+            return "Ce livre EPUB ne contient aucun chapitre lisible."
+        case .unsupportedFileFormat:
+            return "Ce format de fichier n'est pas pris en charge. Importez un fichier EPUB (sans DRM) ou PDF."
         case .duplicateBook:
             return "Ce document PDF est déjà présent dans votre bibliothèque."
         case .keyMismatch:
