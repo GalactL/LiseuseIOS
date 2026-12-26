@@ -6,6 +6,8 @@ struct LiseuseApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryStore: LibraryStore
     @State private var selectedSection: AppSection = .bibliotheque
+    @State private var appearanceStore = AppAppearanceStore()
+    @State private var eyeProtection = EyeProtectionController()
     #if DEBUG
     @State private var screenshotWebSourcesStore: WebSourcesStore?
     private let screenshotVaultRootDirectory: URL?
@@ -33,19 +35,35 @@ struct LiseuseApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
-                .preferredColorScheme(.light)
+                .preferredColorScheme(appearanceStore.colorScheme)
+                .environment(appearanceStore)
+                .environment(eyeProtection)
+                .eyeProtectionOverlay(
+                    eyeProtection,
+                    isDarkSurface: appearanceStore.mode == .dark
+                )
+                .onAppear {
+                    eyeProtection.startPeriodicEvaluation()
+                }
                 .onOpenURL { url in
                     selectedSection = .bibliotheque
                     libraryStore.importFile(at: url)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .background {
+                    switch newPhase {
+                    case .active:
+                        eyeProtection.startPeriodicEvaluation()
+                    case .background:
+                        eyeProtection.stopPeriodicEvaluation()
                         purgeActiveVaultEphemeralFiles()
+                    default:
+                        break
                     }
                 }
                 .onReceive(
                     NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
                 ) { _ in
+                    eyeProtection.stopPeriodicEvaluation()
                     purgeActiveVaultEphemeralFiles()
                 }
         }

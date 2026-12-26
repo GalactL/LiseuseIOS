@@ -1,15 +1,27 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Bindable var store: LibraryStore
+    @Binding private var isSelectionModeActive: Bool
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isImporterPresented: Bool = false
     @State private var isShelvesSheetPresented: Bool = false
     @State private var isResetVaultDialogPresented: Bool = false
-    @State private var bookToEdit: Book? = nil
-    @State private var bookToDelete: Book? = nil
+    @State private var actionMenuBook: Book? = nil
+    @State private var isSelectionMode: Bool = false
+    @State private var selectedBookIDs: Set<UUID> = []
+    @State private var isBatchMoveSheetPresented: Bool = false
+    @State private var shouldOpenShelvesAfterBatchMove: Bool = false
+    @State private var isBatchDeleteDialogPresented: Bool = false
     @State private var activeZoomSourceID: String? = nil
+    @State private var safeAreaBottom: CGFloat = 0
+    @State private var lastLongPressAt: Date = .distantPast
 
     @Namespace private var readerZoomNamespace
 
@@ -17,8 +29,16 @@ struct LibraryView: View {
         GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)
     ]
 
-    init(store: LibraryStore) {
+    init(
+        store: LibraryStore,
+        isSelectionModeActive: Binding<Bool> = .constant(false)
+    ) {
         self._store = Bindable(wrappedValue: store)
+        self._isSelectionModeActive = isSelectionModeActive
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore?.palette ?? .light
     }
 
     private var isDuplicateAlertPresented: Binding<Bool> {
@@ -38,23 +58,13 @@ struct LibraryView: View {
                 store.errorMessage != nil
                     && !store.isKeyMismatch
                     && !isShelvesSheetPresented
-                    && bookToEdit == nil
+                    && !isBatchMoveSheetPresented
+                    && actionMenuBook == nil
                     && store.selectedBookToOpen == nil
             },
             set: { isPresented in
                 if !isPresented {
                     store.errorMessage = nil
-                }
-            }
-        )
-    }
-
-    private var isDeleteBookDialogPresented: Binding<Bool> {
-        Binding(
-            get: { bookToDelete != nil },
-            set: { isPresented in
-                if !isPresented {
-                    bookToDelete = nil
                 }
             }
         )
@@ -72,10 +82,33 @@ struct LibraryView: View {
         )
     }
 
+    private var filteredBookIDs: Set<UUID> {
+        Set(store.filteredBooks.map(\.id))
+    }
+
+    private var areAllFilteredBooksSelected: Bool {
+        let filteredIDs = filteredBookIDs
+        return !filteredIDs.isEmpty && filteredIDs.isSubset(of: selectedBookIDs)
+    }
+
+    private var selectedBooks: [Book] {
+        store.books.filter { selectedBookIDs.contains($0.id) }
+    }
+
+    private var selectionCountText: String {
+        switch selectedBookIDs.count {
+        case 0:
+            return "0 livre sélectionné"
+        case 1:
+            return "1 livre sélectionné"
+        default:
+            return "\(selectedBookIDs.count) livres sélectionnés"
+        }
+    }
+
     var body: some View {
         ZStack {
-            EditorialPalette.papier
-                .ignoresSafeArea()
+            LiquidGlassCanvasBackground(palette: palette)
 
             if store.isKeyMismatch {
                 keyMismatchRecoveryView
@@ -84,48 +117,150 @@ struct LibraryView: View {
             } else {
                 populatedLibraryView
             }
+
+            if isSelectionMode && !store.books.isEmpty && !store.isKeyMismatch {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    floatingSelectionBar
+                        .padding(.horizontal, 16)
+                        .padding(
+                            .bottom,
+                            LiquidGlassLayout.tabBarBottomOffset(safeAreaBottom: safeAreaBottom)
+                        )
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .move(edge: .bottom).combined(with: .opacity)
+                )
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        safeAreaBottom = proxy.safeAreaInsets.bottom
+                    }
+                    .onChange(of: proxy.safeAreaInsets.bottom) { _, newValue in
+                        safeAreaBottom = newValue
+                    }
+            }
+            .allowsHitTesting(false)
         }
         .navigationTitle(AppSection.bibliotheque.title)
-        .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-        .toolbarColorScheme(.light, for: .navigationBar)
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    isShelvesSheetPresented = true
-                } label: {
-                    Image(systemName: "folder")
+            if isSelectionMode {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        toggleSelectAllFilteredBooks()
+                    } label: {
+                        Text(areAllFilteredBooksSelected ? "Tout désélectionner" : "Tout sélectionner")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.accentText)
+                    }
+                    .disabled(store.filteredBooks.isEmpty)
                 }
-                .disabled(store.isKeyMismatch)
-                .accessibilityLabel("Gérer les étagères")
-                .accessibilityHint("Créer, renommer ou supprimer vos étagères")
 
-                Button {
-                    toggleDisplayMode()
-                } label: {
-                    Image(
-                        systemName: store.displayMode == .grid
-                            ? "list.bullet"
-                            : "square.grid.2x2"
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        exitSelectionMode()
+                    } label: {
+                        Text("Terminer")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.accentButtonText)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(palette.accentButtonBg)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !store.books.isEmpty && !store.isKeyMismatch {
+                        Button {
+                            enterSelectionMode()
+                        } label: {
+                            glassToolbarCircleIcon(
+                                systemName: "checkmark.circle",
+                                tint: palette.textPrimary
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Sélectionner des livres")
+                        .accessibilityHint("Activer la sélection multiple pour déplacer ou supprimer plusieurs livres")
+                    }
+
+                    Button {
+                        isShelvesSheetPresented = true
+                    } label: {
+                        glassToolbarCircleIcon(
+                            systemName: "folder",
+                            tint: palette.textPrimary
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isKeyMismatch)
+                    .accessibilityLabel("Gérer les étagères")
+                    .accessibilityHint("Créer, renommer ou supprimer vos étagères")
+
+                    Button {
+                        toggleDisplayMode()
+                    } label: {
+                        glassToolbarCircleIcon(
+                            systemName: store.displayMode == .grid
+                                ? "list.bullet"
+                                : "square.grid.2x2",
+                            tint: palette.textPrimary
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isKeyMismatch)
+                    .accessibilityLabel("Changer l'affichage")
+                    .accessibilityValue(store.displayMode == .grid ? "Grille" : "Liste")
+                    .accessibilityHint(
+                        store.displayMode == .grid
+                            ? "Passer en affichage liste"
+                            : "Passer en affichage grille"
                     )
-                }
-                .disabled(store.isKeyMismatch)
-                .accessibilityLabel("Changer l'affichage")
-                .accessibilityValue(store.displayMode == .grid ? "Grille" : "Liste")
-                .accessibilityHint(
-                    store.displayMode == .grid
-                        ? "Passer en affichage liste"
-                        : "Passer en affichage grille"
-                )
 
-                Button {
-                    isImporterPresented = true
-                } label: {
-                    Image(systemName: "plus")
+                    Button {
+                        isImporterPresented = true
+                    } label: {
+                        glassToolbarCircleIcon(
+                            systemName: "plus",
+                            tint: palette.accentText,
+                            weight: .semibold
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isKeyMismatch)
+                    .accessibilityLabel("Importer un livre")
+                    .accessibilityHint("Choisir un livre EPUB sans DRM ou un document PDF")
                 }
-                .disabled(store.isKeyMismatch)
-                .accessibilityLabel("Importer un livre")
-                .accessibilityHint("Choisir un livre EPUB sans DRM ou un document PDF")
             }
+        }
+        .animation(
+            reduceMotion
+                ? .easeInOut(duration: 0.18)
+                : .spring(response: 0.32, dampingFraction: 0.85),
+            value: isSelectionMode
+        )
+        .onChange(of: store.books.isEmpty) { _, isEmpty in
+            if isEmpty && isSelectionMode {
+                exitSelectionMode()
+            }
+        }
+        .onChange(of: store.books) { _, updatedBooks in
+            let validIDs = Set(updatedBooks.map(\.id))
+            selectedBookIDs.formIntersection(validIDs)
+        }
+        .onChange(of: isSelectionMode) { _, active in
+            isSelectionModeActive = active
         }
         .fileImporter(
             isPresented: $isImporterPresented,
@@ -144,9 +279,35 @@ struct LibraryView: View {
         .sheet(isPresented: $isShelvesSheetPresented) {
             ShelvesManagementSheet(store: store)
         }
-        .sheet(item: $bookToEdit) { book in
-            BookEditSheet(book: liveBook(for: book), store: store)
+        .sheet(
+            isPresented: $isBatchMoveSheetPresented,
+            onDismiss: {
+                if shouldOpenShelvesAfterBatchMove {
+                    shouldOpenShelvesAfterBatchMove = false
+                    isShelvesSheetPresented = true
+                }
+            }
+        ) {
+            BatchMoveShelvesSheet(
+                books: selectedBooks,
+                store: store,
+                onRequestCreateShelf: {
+                    shouldOpenShelvesAfterBatchMove = true
+                    isBatchMoveSheetPresented = false
+                }
+            )
         }
+        .bookActionsHost(
+            presentedBook: $actionMenuBook,
+            store: store,
+            mode: .library,
+            onOpenBook: { book in
+                openBook(book, sourceID: defaultTransitionID(for: book))
+            },
+            onOpenShelvesManager: {
+                isShelvesSheetPresented = true
+            }
+        )
         .fullScreenCover(item: bookToOpenBinding) { book in
             readerDestination(for: book)
         }
@@ -182,20 +343,21 @@ struct LibraryView: View {
             Text(store.errorMessage ?? VaultError.ioFailure.localizedDescription)
         }
         .confirmationDialog(
-            "Supprimer définitivement ce livre ?",
-            isPresented: isDeleteBookDialogPresented,
-            titleVisibility: .visible,
-            presenting: bookToDelete
-        ) { book in
-            Button("Supprimer définitivement", role: .destructive) {
-                store.deleteBook(id: book.id)
-                bookToDelete = nil
+            batchDeleteDialogTitle,
+            isPresented: $isBatchDeleteDialogPresented,
+            titleVisibility: .visible
+        ) {
+            Button(batchDeleteConfirmLabel, role: .destructive) {
+                let idsToDelete = selectedBookIDs
+                store.deleteBooks(ids: idsToDelete)
+                selectedBookIDs.removeAll()
+                if store.books.isEmpty {
+                    exitSelectionMode()
+                }
             }
-            Button("Annuler", role: .cancel) {
-                bookToDelete = nil
-            }
-        } message: { book in
-            Text("« \(book.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les livres sélectionnés, leurs couvertures, marque-pages et séances de lecture seront définitivement effacés de cet appareil.")
         }
         .confirmationDialog(
             "Réinitialiser le coffre-fort ?",
@@ -211,6 +373,36 @@ struct LibraryView: View {
         }
     }
 
+    private var batchDeleteDialogTitle: String {
+        let count = selectedBookIDs.count
+        if count <= 1 {
+            return "Supprimer définitivement 1 livre ?"
+        }
+        return "Supprimer définitivement \(count) livres ?"
+    }
+
+    private var batchDeleteConfirmLabel: String {
+        let count = selectedBookIDs.count
+        if count <= 1 {
+            return "Supprimer définitivement 1 livre"
+        }
+        return "Supprimer définitivement \(count) livres"
+    }
+
+    // MARK: - Glass Toolbar Icon
+
+    private func glassToolbarCircleIcon(
+        systemName: String,
+        tint: Color,
+        weight: Font.Weight = .medium
+    ) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 16, weight: weight))
+            .foregroundStyle(tint)
+            .frame(width: 36, height: 36)
+            .liquidGlassCapsule(.nav, palette: palette)
+    }
+
     // MARK: - Key Mismatch Recovery
 
     private var keyMismatchRecoveryView: some View {
@@ -218,42 +410,48 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 18) {
                 Image(systemName: "key.slash")
                     .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.destructive)
                     .accessibilityHidden(true)
 
                 Text("Clé du coffre-fort introuvable")
                     .font(.system(.title3, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(store.errorMessage ?? VaultError.keyMismatch.localizedDescription)
                     .font(.body)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button(role: .destructive) {
                     isResetVaultDialogPresented = true
                 } label: {
                     Text("Réinitialiser le coffre-fort")
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.destructive)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
+                        .background(
+                            Capsule()
+                                .fill(palette.destructiveTintBg)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.destructive.opacity(0.32), lineWidth: 0.9)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .buttonStyle(.plain)
                 .accessibilityHint("Efface le coffre-fort illisible et génère une nouvelle clé de chiffrement")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(24)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(EditorialPalette.surfaceElevee)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
+            .liquidGlassSurface(
+                .elevated,
+                cornerRadius: LiquidGlassRadii.heroCard,
+                palette: palette
             )
             .padding(.horizontal, 20)
-            .padding(.vertical, 24)
+            .padding(.top, 24)
+            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
@@ -262,48 +460,74 @@ struct LibraryView: View {
     // MARK: - Empty Library
 
     private var emptyLibraryView: some View {
-        ContentUnavailableView {
-            Label {
+        ScrollView {
+            VStack(spacing: 14) {
+                Image(systemName: "books.vertical")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(palette.accentText)
+                    .accessibilityHidden(true)
+
                 Text("Votre bibliothèque est vide")
                     .font(.system(.title3, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
-            } icon: {
-                Image(systemName: "books.vertical")
-                    .foregroundStyle(EditorialPalette.encre)
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
+
+                Text("Importez un livre EPUB (sans DRM) ou un PDF depuis Fichiers ou une autre application pour commencer.")
+                    .font(.body)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    isImporterPresented = true
+                } label: {
+                    Text("Importer un livre")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accentButtonText)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 12)
+                        .background(
+                            Capsule()
+                                .fill(palette.accentButtonBg)
+                        )
+                        .shadow(
+                            color: palette.accentButtonBg.opacity(0.28),
+                            radius: 10,
+                            x: 0,
+                            y: 4
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityHint("Ouvre le sélecteur de fichiers pour importer un EPUB ou un PDF")
             }
-        } description: {
-            Text("Importez un livre EPUB (sans DRM) ou un PDF depuis Fichiers ou une autre application pour commencer.")
-                .font(.body)
-                .foregroundStyle(EditorialPalette.pierre)
-                .fixedSize(horizontal: false, vertical: true)
-        } actions: {
-            Button {
-                isImporterPresented = true
-            } label: {
-                Text("Importer un livre")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.papier)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 12)
-                    .background(
-                        Capsule()
-                            .fill(EditorialPalette.encre)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Ouvre le sélecteur de fichiers pour importer un EPUB ou un PDF")
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 30)
+            .liquidGlassSurface(
+                .elevated,
+                cornerRadius: LiquidGlassRadii.heroCard,
+                palette: palette
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 28)
+            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
+            .frame(maxWidth: 540)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 24)
     }
 
     // MARK: - Populated Library
 
     private var populatedLibraryView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if store.selectedFilter == .all,
-                   store.selectedShelfID == nil,
-                   let recentBook = store.continueReadingBook {
+            VStack(alignment: .leading, spacing: 18) {
+                if isSelectionMode {
+                    selectionBanner
+                        .padding(.horizontal, 20)
+                } else if store.selectedFilter == .all,
+                          store.selectedShelfID == nil,
+                          let recentBook = store.continueReadingBook {
                     continueReadingCard(for: recentBook)
                         .padding(.horizontal, 20)
                 }
@@ -313,7 +537,7 @@ struct LibraryView: View {
                 if store.filteredBooks.isEmpty {
                     emptyFilteredView
                         .padding(.horizontal, 20)
-                        .padding(.top, 24)
+                        .padding(.top, 12)
                 } else {
                     switch store.displayMode {
                     case .grid:
@@ -325,14 +549,41 @@ struct LibraryView: View {
                     }
                 }
             }
-            .padding(.vertical, 16)
+            .padding(.top, 12)
+            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
         }
+    }
+
+    private var selectionBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(palette.accentText)
+
+            Text(selectionCountText)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .liquidGlassSurface(
+            .card,
+            cornerRadius: LiquidGlassRadii.innerRow,
+            palette: palette
+        )
+        .accessibilityElement(children: .combine)
     }
 
     private func continueReadingCard(for book: Book) -> some View {
         let transitionID = continueReadingTransitionID(for: book)
+        let progress = clampedProgress(for: book)
 
         return Button {
+            guard shouldAcceptTapAfterLongPress() else {
+                return
+            }
             openBook(book, sourceID: transitionID)
         } label: {
             HStack(alignment: .center, spacing: 14) {
@@ -342,70 +593,92 @@ struct LibraryView: View {
                     isCompact: true,
                     showBadges: false
                 )
-                .frame(width: 56, height: 84)
+                .frame(width: 60, height: 90)
                 .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Reprendre la lecture")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(EditorialPalette.pierre)
-                        .textCase(.uppercase)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("REPRENDRE LA LECTURE")
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.8)
+                        .foregroundStyle(palette.accentText)
 
                     Text(book.title)
-                        .font(.system(.headline, design: .serif).weight(.medium))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .font(.system(.headline, design: .serif).weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
                     if let author = book.author, !author.isEmpty {
                         Text(author)
                             .font(.subheadline)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
 
                     HStack(spacing: 6) {
                         Text(book.format.displayName)
                             .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(EditorialPalette.encre)
-                            .padding(.horizontal, 6)
+                            .foregroundStyle(palette.textPrimary)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(
                                 Capsule()
-                                    .fill(EditorialPalette.sepia)
+                                    .fill(palette.glassSubtleBg)
                             )
 
                         Text(book.status.displayName)
                             .font(.caption)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
 
                         Spacer(minLength: 4)
 
                         Text(progressPercentageText(for: book))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(palette.textPrimary)
                     }
+                    .padding(.top, 2)
 
-                    ProgressView(value: clampedProgress(for: book))
-                        .tint(EditorialPalette.encre)
-                        .accessibilityHidden(true)
+                    GeometryReader { proxy in
+                        let fillWidth = max(
+                            progress > 0 ? 6 : 0,
+                            proxy.size.width * CGFloat(progress)
+                        )
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(palette.glassSubtleBg)
+                                .frame(height: 4)
+
+                            Capsule()
+                                .fill(palette.accentFill)
+                                .frame(width: min(proxy.size.width, fillWidth), height: 4)
+                        }
+                    }
+                    .frame(height: 4)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
                 }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(EditorialPalette.surfaceElevee)
+            .liquidGlassSurface(
+                .elevated,
+                cornerRadius: LiquidGlassRadii.heroCard,
+                palette: palette
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(EditorialPalette.bordure, lineWidth: 1)
+            .contentShape(
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.heroCard, style: .continuous)
             )
         }
         .buttonStyle(.plain)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.42)
+                .onEnded { _ in
+                    triggerBookActionsWithHaptic(for: book)
+                }
+        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel(continueReadingAccessibilityLabel(for: book))
-        .accessibilityHint("Ouvrir le livre")
+        .accessibilityHint("Ouvrir le livre, ou appuyer longuement pour afficher les actions")
     }
 
     private var filterStrip: some View {
@@ -420,7 +693,7 @@ struct LibraryView: View {
 
                 if !store.shelves.isEmpty {
                     Rectangle()
-                        .fill(EditorialPalette.bordure)
+                        .fill(palette.hairline)
                         .frame(width: 1, height: 22)
                         .padding(.horizontal, 4)
                         .accessibilityHidden(true)
@@ -438,72 +711,83 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, 20)
+            .padding(.vertical, 2)
         }
     }
 
+    @ViewBuilder
     private func filterChip(
         title: String,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(isSelected ? .medium : .regular))
-                .foregroundStyle(isSelected ? EditorialPalette.papier : EditorialPalette.encre)
+            let label = Text(title)
+                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? palette.accentButtonText : palette.textPrimary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? EditorialPalette.encre : EditorialPalette.surfaceElevee)
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(
-                            isSelected ? EditorialPalette.encre : EditorialPalette.bordure,
-                            lineWidth: 1
-                        )
-                )
+
+            if isSelected {
+                label
+                    .background(
+                        Capsule()
+                            .fill(palette.accentButtonBg)
+                    )
+                    .shadow(
+                        color: palette.accentButtonBg.opacity(0.28),
+                        radius: 8,
+                        x: 0,
+                        y: 3
+                    )
+            } else {
+                label
+                    .liquidGlassCapsule(.card, palette: palette)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var emptyFilteredView: some View {
-        ContentUnavailableView {
-            Label {
-                Text("Aucun livre trouvé")
-                    .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
-            } icon: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .foregroundStyle(EditorialPalette.pierre)
-            }
-        } description: {
+        VStack(spacing: 12) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(palette.accentText)
+                .accessibilityHidden(true)
+
+            Text("Aucun livre trouvé")
+                .font(.system(.headline, design: .serif).weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+
             Text("Aucun livre ne correspond aux filtres sélectionnés.")
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-        } actions: {
+
             Button {
                 store.selectedFilter = .all
                 store.selectedShelfID = nil
             } label: {
                 Text("Réinitialiser les filtres")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(EditorialPalette.encre)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accentText)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .background(
-                        Capsule()
-                            .fill(EditorialPalette.surfaceElevee)
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(EditorialPalette.bordure, lineWidth: 1)
-                    )
+                    .liquidGlassCapsule(.card, palette: palette)
             }
             .buttonStyle(.plain)
+            .padding(.top, 4)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 26)
+        .liquidGlassSurface(
+            .elevated,
+            cornerRadius: LiquidGlassRadii.heroCard,
+            palette: palette
+        )
     }
 
     // MARK: - Grid & List Representations
@@ -518,28 +802,60 @@ struct LibraryView: View {
 
     private func gridBookCard(for book: Book) -> some View {
         let transitionID = gridTransitionID(for: book)
+        let isSelected = isSelectionMode && selectedBookIDs.contains(book.id)
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                openBook(book, sourceID: transitionID)
+                if isSelectionMode {
+                    toggleSelection(for: book.id)
+                } else {
+                    guard shouldAcceptTapAfterLongPress() else {
+                        return
+                    }
+                    openBook(book, sourceID: transitionID)
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     BookCoverView(
                         book: book,
-                        thumbnailData: store.thumbnailData(for: book.id)
+                        thumbnailData: store.thumbnailData(for: book.id),
+                        isCompact: false,
+                        showBadges: true,
+                        showFormatBadge: false
                     )
-                    .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
+                    .overlay(alignment: .topLeading) {
+                        if isSelectionMode {
+                            selectionBadge(isSelected: isSelected)
+                                .padding(8)
+                        }
+                    }
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(
+                                cornerRadius: LiquidGlassRadii.cover,
+                                style: .continuous
+                            )
+                            .strokeBorder(palette.accentFill, lineWidth: 2.5)
+                        }
+                    }
+                    .modifier(
+                        OptionalZoomTransitionSourceModifier(
+                            isEnabled: !isSelectionMode,
+                            id: transitionID,
+                            namespace: readerZoomNamespace
+                        )
+                    )
 
                     Text(book.title)
                         .font(.system(.subheadline, design: .serif).weight(.medium))
-                        .foregroundStyle(EditorialPalette.encre)
+                        .foregroundStyle(palette.textPrimary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
                     if let author = book.author, !author.isEmpty {
                         Text(author)
                             .font(.caption)
-                            .foregroundStyle(EditorialPalette.pierre)
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -547,34 +863,47 @@ struct LibraryView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.42)
+                    .onEnded { _ in
+                        guard !isSelectionMode else {
+                            return
+                        }
+                        triggerBookActionsWithHaptic(for: book)
+                    }
+            )
             .accessibilityElement(children: .combine)
             .accessibilityLabel(bookAccessibilityLabel(for: book))
-            .accessibilityHint("Ouvrir le livre")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityHint(
+                isSelectionMode
+                    ? (isSelected ? "Désélectionner le livre" : "Sélectionner le livre")
+                    : "Ouvrir le livre, ou appuyer longuement pour afficher les actions"
+            )
 
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Text(book.status.displayName)
                         .font(.caption2)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
 
                     Text("·")
                         .font(.caption2)
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
 
                     Text(progressPercentageText(for: book))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(EditorialPalette.pierre)
+                        .foregroundStyle(palette.textSecondary)
                 }
                 .accessibilityHidden(true)
 
                 Spacer(minLength: 4)
 
-                bookOverflowMenu(for: book)
+                if !isSelectionMode {
+                    bookActionsButton(for: book)
+                }
             }
-        }
-        .contextMenu {
-            bookActionMenuItems(for: book)
         }
     }
 
@@ -588,12 +917,24 @@ struct LibraryView: View {
 
     private func listBookRow(for book: Book) -> some View {
         let transitionID = listTransitionID(for: book)
+        let isSelected = isSelectionMode && selectedBookIDs.contains(book.id)
 
         return HStack(alignment: .center, spacing: 12) {
             Button {
-                openBook(book, sourceID: transitionID)
+                if isSelectionMode {
+                    toggleSelection(for: book.id)
+                } else {
+                    guard shouldAcceptTapAfterLongPress() else {
+                        return
+                    }
+                    openBook(book, sourceID: transitionID)
+                }
             } label: {
                 HStack(alignment: .center, spacing: 12) {
+                    if isSelectionMode {
+                        selectionBadge(isSelected: isSelected)
+                    }
+
                     BookCoverView(
                         book: book,
                         thumbnailData: store.thumbnailData(for: book.id),
@@ -601,20 +942,32 @@ struct LibraryView: View {
                         showBadges: false
                     )
                     .frame(width: 48, height: 72)
-                    .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
+                    .modifier(
+                        OptionalZoomTransitionSourceModifier(
+                            isEnabled: !isSelectionMode,
+                            id: transitionID,
+                            namespace: readerZoomNamespace
+                        )
+                    )
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(book.title)
                                 .font(.system(.subheadline, design: .serif).weight(.medium))
-                                .foregroundStyle(EditorialPalette.encre)
+                                .foregroundStyle(palette.textPrimary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
 
                             if book.isFavorite {
                                 Image(systemName: "star.fill")
                                     .font(.caption2)
-                                    .foregroundStyle(EditorialPalette.encre)
+                                    .foregroundStyle(palette.favoriteStar)
+                                    .shadow(
+                                        color: palette.favoriteStarStroke.opacity(0.35),
+                                        radius: 1,
+                                        x: 0,
+                                        y: 0.5
+                                    )
                                     .accessibilityLabel("Favori")
                             }
                         }
@@ -622,32 +975,32 @@ struct LibraryView: View {
                         if let author = book.author, !author.isEmpty {
                             Text(author)
                                 .font(.caption)
-                                .foregroundStyle(EditorialPalette.pierre)
+                                .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         }
 
                         HStack(spacing: 6) {
                             Text(book.format.displayName)
                                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                                .foregroundStyle(EditorialPalette.encre)
+                                .foregroundStyle(palette.textPrimary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(EditorialPalette.sepia)
+                                        .fill(palette.glassSubtleBg)
                                 )
 
                             Text(book.status.displayName)
                                 .font(.caption)
-                                .foregroundStyle(EditorialPalette.pierre)
+                                .foregroundStyle(palette.textSecondary)
 
                             Text("·")
                                 .font(.caption)
-                                .foregroundStyle(EditorialPalette.pierre)
+                                .foregroundStyle(palette.textSecondary)
 
                             Text(progressPercentageText(for: book))
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(EditorialPalette.pierre)
+                                .foregroundStyle(palette.textSecondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -655,91 +1008,205 @@ struct LibraryView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.42)
+                    .onEnded { _ in
+                        guard !isSelectionMode else {
+                            return
+                        }
+                        triggerBookActionsWithHaptic(for: book)
+                    }
+            )
             .accessibilityElement(children: .combine)
             .accessibilityLabel(bookAccessibilityLabel(for: book))
-            .accessibilityHint("Ouvrir le livre")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityHint(
+                isSelectionMode
+                    ? (isSelected ? "Désélectionner le livre" : "Sélectionner le livre")
+                    : "Ouvrir le livre, ou appuyer longuement pour afficher les actions"
+            )
 
-            bookOverflowMenu(for: book)
+            if !isSelectionMode {
+                bookActionsButton(for: book)
+            }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(EditorialPalette.surfaceElevee)
+        .liquidGlassSurface(
+            .card,
+            cornerRadius: LiquidGlassRadii.card,
+            palette: palette
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(EditorialPalette.bordure, lineWidth: 1)
-        )
-        .contextMenu {
-            bookActionMenuItems(for: book)
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.card, style: .continuous)
+                    .strokeBorder(palette.accentFill, lineWidth: 2)
+            }
         }
     }
 
-    // MARK: - Per-Book Actions
+    // MARK: - Selection Controls & Floating Multi-Select Bar
 
-    private func bookOverflowMenu(for book: Book) -> some View {
-        Menu {
-            bookActionMenuItems(for: book)
+    private func selectionBadge(isSelected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(isSelected ? palette.accentButtonBg : palette.coverBadgeBg)
+                .frame(width: 24, height: 24)
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            isSelected ? Color.white.opacity(0.85) : palette.coverBadgeBorder,
+                            lineWidth: 1.5
+                        )
+                )
+                .shadow(color: palette.shadowColor.opacity(0.55), radius: 3, x: 0, y: 1.5)
+
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(palette.accentButtonText)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var floatingSelectionBar: some View {
+        let hasSelection = !selectedBookIDs.isEmpty
+
+        return HStack(spacing: 10) {
+            Button {
+                isBatchMoveSheetPresented = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "folder")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Déplacer")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(palette.accentButtonText)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    Capsule()
+                        .fill(palette.accentButtonBg)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.42), .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.9
+                        )
+                )
+                .shadow(
+                    color: palette.accentButtonBg.opacity(0.30),
+                    radius: 8,
+                    x: 0,
+                    y: 3
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSelection)
+            .opacity(hasSelection ? 1.0 : 0.45)
+            .accessibilityLabel("Déplacer les livres sélectionnés")
+
+            Button(role: .destructive) {
+                isBatchDeleteDialogPresented = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "trash")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Supprimer")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(palette.destructive)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    Capsule()
+                        .fill(palette.destructiveTintBg)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(palette.destructive.opacity(0.34), lineWidth: 0.9)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasSelection)
+            .opacity(hasSelection ? 1.0 : 0.45)
+            .accessibilityLabel("Supprimer les livres sélectionnés")
+        }
+        .padding(.horizontal, 7)
+        .frame(maxWidth: LiquidGlassRadii.selectionBarMaxWidth)
+        .frame(height: LiquidGlassRadii.selectionBarHeight)
+        .liquidGlassCapsule(.elevated, palette: palette)
+    }
+
+    // MARK: - Per-Book Unified Action Trigger
+
+    private func bookActionsButton(for book: Book) -> some View {
+        Button {
+            actionMenuBook = liveBook(for: book)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.subheadline)
-                .foregroundStyle(EditorialPalette.pierre)
+                .foregroundStyle(palette.textSecondary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Actions pour \(book.title)")
-        .accessibilityHint("Ouvrir, renommer, organiser dans les étagères ou supprimer")
+        .accessibilityHint("Ouvrir le menu d'actions du livre")
     }
 
-    @ViewBuilder
-    private func bookActionMenuItems(for book: Book) -> some View {
-        Button {
-            openBook(book, sourceID: defaultTransitionID(for: book))
-        } label: {
-            Label("Ouvrir", systemImage: "book")
-        }
+    private func triggerBookActionsWithHaptic(for book: Book) {
+        lastLongPressAt = Date()
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+        actionMenuBook = liveBook(for: book)
+    }
 
-        Button {
-            bookToEdit = book
-        } label: {
-            Label("Renommer / Étagères…", systemImage: "pencil")
-        }
+    private func shouldAcceptTapAfterLongPress() -> Bool {
+        Date().timeIntervalSince(lastLongPressAt) >= 0.55
+    }
 
-        Button {
-            store.toggleFavorite(id: book.id)
-        } label: {
-            Label(
-                book.isFavorite ? "Retirer des favoris" : "Ajouter aux favoris",
-                systemImage: book.isFavorite ? "star.slash" : "star"
-            )
-        }
+    // MARK: - Selection Mode Helpers
 
-        Menu {
-            ForEach(ReadingStatus.allCases) { readingStatus in
-                Button {
-                    store.setStatus(readingStatus, for: book.id)
-                } label: {
-                    if book.status == readingStatus {
-                        Label(readingStatus.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(readingStatus.displayName)
-                    }
-                }
-            }
-        } label: {
-            Label("Statut de lecture", systemImage: "bookmark")
-        }
+    private func enterSelectionMode() {
+        selectedBookIDs.removeAll()
+        isSelectionMode = true
+        isSelectionModeActive = true
+    }
 
-        Divider()
+    private func exitSelectionMode() {
+        selectedBookIDs.removeAll()
+        isSelectionMode = false
+        isSelectionModeActive = false
+    }
 
-        Button(role: .destructive) {
-            bookToDelete = book
-        } label: {
-            Label("Supprimer définitivement", systemImage: "trash")
+    private func toggleSelection(for bookID: UUID) {
+        if selectedBookIDs.contains(bookID) {
+            selectedBookIDs.remove(bookID)
+        } else {
+            selectedBookIDs.insert(bookID)
         }
     }
 
-    // MARK: - Helpers
+    private func toggleSelectAllFilteredBooks() {
+        let filteredIDs = filteredBookIDs
+        guard !filteredIDs.isEmpty else {
+            return
+        }
+        if filteredIDs.isSubset(of: selectedBookIDs) {
+            selectedBookIDs.subtract(filteredIDs)
+        } else {
+            selectedBookIDs.formUnion(filteredIDs)
+        }
+    }
+
+    // MARK: - Reader & Transition Helpers
 
     @ViewBuilder
     private func readerDestination(for book: Book) -> some View {
@@ -816,5 +1283,255 @@ struct LibraryView: View {
 
     private func continueReadingAccessibilityLabel(for book: Book) -> String {
         "Reprendre la lecture, \(bookAccessibilityLabel(for: book))"
+    }
+}
+
+private struct OptionalZoomTransitionSourceModifier: ViewModifier {
+    let isEnabled: Bool
+    let id: String
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+private struct BatchMoveShelvesSheet: View {
+    let books: [Book]
+    let store: LibraryStore
+    let onRequestCreateShelf: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+
+    @State private var overrides: [UUID: BatchShelfSelectionState] = [:]
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore?.palette ?? .light
+    }
+
+    private var sheetTitle: String {
+        let count = books.count
+        if count == 1 {
+            return "Déplacer (1 livre)"
+        }
+        return "Déplacer (\(count) livres)"
+    }
+
+    private func currentState(for shelf: Shelf) -> BatchShelfSelectionState {
+        if let overridden = overrides[shelf.id] {
+            return overridden
+        }
+        return LibraryStore.batchShelfState(shelfID: shelf.id, books: books)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                LiquidGlassCanvasBackground(palette: palette)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if store.shelves.isEmpty {
+                            emptyShelvesCard
+                        } else {
+                            Text("Les étagères déjà assignées à une partie des livres (–) restent inchangées tant que vous ne les modifiez pas.")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 6)
+
+                            shelvesCard
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 18)
+                }
+            }
+            .navigationTitle(sheetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuler") {
+                        dismiss()
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Appliquer") {
+                        applyBatchChanges()
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(
+                        store.shelves.isEmpty
+                            ? palette.textSecondary.opacity(0.5)
+                            : palette.accentText
+                    )
+                    .disabled(store.shelves.isEmpty)
+                }
+            }
+        }
+        .tint(palette.accentFill)
+        .preferredColorScheme(palette.mode.colorScheme)
+        .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: palette.isDark)
+    }
+
+    private var emptyShelvesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Aucune étagère")
+                .font(.system(.headline, design: .serif).weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+
+            Text("Créez une étagère pour organiser vos livres sélectionnés.")
+                .font(.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                onRequestCreateShelf()
+            } label: {
+                Label("Créer une étagère", systemImage: "folder.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accentButtonText)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule()
+                            .fill(palette.accentButtonBg)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .liquidGlassSurface(
+            .card,
+            cornerRadius: LiquidGlassRadii.sectionCard,
+            palette: palette
+        )
+    }
+
+    private var shelvesCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(store.shelves.enumerated()), id: \.element.id) { index, shelf in
+                let state = currentState(for: shelf)
+
+                if index > 0 {
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 0.5)
+                        .padding(.leading, 50)
+                }
+
+                Button {
+                    cycleState(for: shelf)
+                } label: {
+                    HStack(spacing: 12) {
+                        stateIndicator(for: state)
+
+                        Text(shelf.name)
+                            .font(.body)
+                            .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(shelf.name)
+                .accessibilityValue(accessibilityValue(for: state))
+            }
+        }
+        .liquidGlassSurface(
+            .card,
+            cornerRadius: LiquidGlassRadii.sectionCard,
+            palette: palette
+        )
+    }
+
+    private func stateIndicator(for state: BatchShelfSelectionState) -> some View {
+        ZStack {
+            switch state {
+            case .all:
+                Circle()
+                    .fill(palette.accentButtonBg)
+                    .frame(width: 22, height: 22)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(palette.accentButtonText)
+            case .partial:
+                Circle()
+                    .fill(palette.accentTintBg)
+                    .frame(width: 22, height: 22)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(palette.accentFill, lineWidth: 1.5)
+                    )
+                Image(systemName: "minus")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(palette.accentText)
+            case .none:
+                Circle()
+                    .strokeBorder(palette.textSecondary.opacity(0.45), lineWidth: 1.5)
+                    .frame(width: 22, height: 22)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func accessibilityValue(for state: BatchShelfSelectionState) -> String {
+        switch state {
+        case .all:
+            return "Sélectionnée pour tous les livres"
+        case .partial:
+            return "Assignée à une partie des livres"
+        case .none:
+            return "Non sélectionnée"
+        }
+    }
+
+    private func cycleState(for shelf: Shelf) {
+        let current = currentState(for: shelf)
+        switch current {
+        case .partial, .none:
+            overrides[shelf.id] = .all
+        case .all:
+            overrides[shelf.id] = .none
+        }
+    }
+
+    private func applyBatchChanges() {
+        var addShelfIDs: Set<UUID> = []
+        var removeShelfIDs: Set<UUID> = []
+
+        for (shelfID, state) in overrides {
+            switch state {
+            case .all:
+                addShelfIDs.insert(shelfID)
+            case .none:
+                removeShelfIDs.insert(shelfID)
+            case .partial:
+                break
+            }
+        }
+
+        let targetBookIDs = Set(books.map(\.id))
+        if !addShelfIDs.isEmpty || !removeShelfIDs.isEmpty {
+            store.applyBatchShelfChanges(
+                bookIDs: targetBookIDs,
+                addShelfIDs: addShelfIDs,
+                removeShelfIDs: removeShelfIDs
+            )
+        }
+        dismiss()
     }
 }

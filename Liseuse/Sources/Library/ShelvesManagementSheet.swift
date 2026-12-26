@@ -2,7 +2,11 @@ import SwiftUI
 
 struct ShelvesManagementSheet: View {
     let store: LibraryStore
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var newShelfName: String = ""
     @State private var shelfToRename: Shelf? = nil
@@ -11,6 +15,14 @@ struct ShelvesManagementSheet: View {
 
     init(store: LibraryStore) {
         self.store = store
+    }
+
+    private var palette: LiquidGlassPalette {
+        appearanceStore?.palette ?? .light
+    }
+
+    private var rowBackgroundColor: Color {
+        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassTint
     }
 
     private var canCreateShelf: Bool {
@@ -52,64 +64,90 @@ struct ShelvesManagementSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Nouvelle étagère") {
-                    HStack(spacing: 12) {
-                        TextField("Nouvelle étagère", text: $newShelfName)
-                            .foregroundStyle(EditorialPalette.encre)
-                            .submitLabel(.done)
-                            .onSubmit {
+            ZStack {
+                LiquidGlassCanvasBackground(palette: palette)
+
+                List {
+                    Section {
+                        HStack(spacing: 10) {
+                            TextField("Nouvelle étagère", text: $newShelfName)
+                                .foregroundStyle(palette.textPrimary)
+                                .submitLabel(.done)
+                                .onSubmit {
+                                    addShelf()
+                                }
+                                .accessibilityLabel("Nom de la nouvelle étagère")
+
+                            Button {
                                 addShelf()
+                            } label: {
+                                Text("Ajouter")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(
+                                        canCreateShelf
+                                            ? palette.accentButtonText
+                                            : palette.textSecondary
+                                    )
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule()
+                                            .fill(
+                                                canCreateShelf
+                                                    ? palette.accentButtonBg
+                                                    : palette.glassSubtleBg
+                                            )
+                                    )
                             }
-                            .accessibilityLabel("Nom de la nouvelle étagère")
-
-                        Button("Ajouter") {
-                            addShelf()
+                            .buttonStyle(.plain)
+                            .disabled(!canCreateShelf)
+                            .accessibilityHint("Créer une nouvelle étagère dans la bibliothèque")
                         }
-                        .buttonStyle(.borderless)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(
-                            canCreateShelf ? EditorialPalette.encre : EditorialPalette.pierre
-                        )
-                        .disabled(!canCreateShelf)
-                        .accessibilityHint("Créer une nouvelle étagère dans la bibliothèque")
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("Nouvelle étagère")
+                            .foregroundStyle(palette.textSecondary)
                     }
-                }
-                .listRowBackground(EditorialPalette.surfaceElevee)
+                    .listRowBackground(rowBackgroundColor)
+                    .listRowSeparatorTint(palette.hairline)
 
-                Section("Vos étagères") {
-                    if store.shelves.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Aucune étagère")
-                                .font(.system(.headline, design: .serif).weight(.medium))
-                                .foregroundStyle(EditorialPalette.encre)
+                    Section {
+                        if store.shelves.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Aucune étagère")
+                                    .font(.system(.headline, design: .serif).weight(.medium))
+                                    .foregroundStyle(palette.textPrimary)
 
-                            Text("Créez des étagères pour classer vos livres par thème, auteur ou envie de lecture.")
-                                .font(.subheadline)
-                                .foregroundStyle(EditorialPalette.pierre)
-                                .fixedSize(horizontal: false, vertical: true)
+                                Text("Créez des étagères pour classer vos livres par thème, auteur ou envie de lecture.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, 8)
+                            .accessibilityElement(children: .combine)
+                        } else {
+                            ForEach(store.shelves) { shelf in
+                                shelfRow(for: shelf)
+                            }
                         }
-                        .padding(.vertical, 8)
-                        .accessibilityElement(children: .combine)
-                    } else {
-                        ForEach(store.shelves) { shelf in
-                            shelfRow(for: shelf)
-                        }
+                    } header: {
+                        Text("Vos étagères")
+                            .foregroundStyle(palette.textSecondary)
                     }
+                    .listRowBackground(rowBackgroundColor)
+                    .listRowSeparatorTint(palette.hairline)
                 }
-                .listRowBackground(EditorialPalette.surfaceElevee)
+                .scrollContentBackground(.hidden)
             }
-            .scrollContentBackground(.hidden)
-            .background(EditorialPalette.papier)
             .navigationTitle("Étagères")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(EditorialPalette.papier, for: .navigationBar)
-            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
                         dismiss()
                     }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(palette.accentText)
                 }
             }
             .alert(
@@ -152,8 +190,9 @@ struct ShelvesManagementSheet: View {
         } message: {
             Text(store.errorMessage ?? VaultError.ioFailure.localizedDescription)
         }
-        .tint(EditorialPalette.encre)
-        .preferredColorScheme(.light)
+        .tint(palette.accentFill)
+        .preferredColorScheme(palette.mode.colorScheme)
+        .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: palette.isDark)
     }
 
     @ViewBuilder
@@ -162,12 +201,12 @@ struct ShelvesManagementSheet: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(shelf.name)
-                    .font(.body)
-                    .foregroundStyle(EditorialPalette.encre)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(palette.textPrimary)
 
                 Text(bookCountText(count))
                     .font(.caption)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
             }
             .accessibilityElement(children: .combine)
 
@@ -188,7 +227,7 @@ struct ShelvesManagementSheet: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline)
-                    .foregroundStyle(EditorialPalette.pierre)
+                    .foregroundStyle(palette.textSecondary)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -206,7 +245,7 @@ struct ShelvesManagementSheet: View {
             } label: {
                 Label("Renommer", systemImage: "pencil")
             }
-            .tint(EditorialPalette.pierre)
+            .tint(palette.accentFill)
         }
     }
 
