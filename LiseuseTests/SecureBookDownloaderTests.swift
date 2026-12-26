@@ -447,6 +447,8 @@ final class SecureBookDownloaderTests: XCTestCase {
         XCTAssertFalse(config.httpShouldSetCookies)
         XCTAssertNil(config.urlCache)
         XCTAssertEqual(config.requestCachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+        XCTAssertEqual(config.timeoutIntervalForRequest, 30)
+        XCTAssertEqual(config.timeoutIntervalForResource, 600)
     }
 
     // MARK: - EncryptedVault WebSource & Backward-Compatible ReaderPreferences

@@ -27,7 +27,6 @@ final class EphemeralSecureHTTPFetcher: NSObject, SecureHTTPFetching, URLSession
         var overrideError: Error?
         var wasCancelledByCaller: Bool = false
         var hasResumedTask: Bool = false
-        weak var session: URLSession?
         var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
 
         init(allowedHosts: [String]?, maxBytes: Int64) {
@@ -54,7 +53,7 @@ final class EphemeralSecureHTTPFetcher: NSObject, SecureHTTPFetching, URLSession
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 120
+        configuration.timeoutIntervalForResource = 600
         if let protocolClasses {
             configuration.protocolClasses = protocolClasses
         }
@@ -159,7 +158,6 @@ final class EphemeralSecureHTTPFetcher: NSObject, SecureHTTPFetching, URLSession
         let dataTask = session.dataTask(with: sanitizedRequest)
         let taskKey = ObjectIdentifier(dataTask)
         let state = TaskState(allowedHosts: allowedHosts, maxBytes: effectiveMaxBytes)
-        state.session = session
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

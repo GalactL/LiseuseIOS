@@ -153,7 +153,8 @@ enum URLSecurityValidator {
             throw WebSourceError.nonHTTPSURL
         }
 
-        if let rawAuthority = extractRawAuthority(from: trimmed) {
+        let rawAuthority = extractRawAuthority(from: trimmed)
+        if let rawAuthority {
             if rawAuthority.contains("@") {
                 throw WebSourceError.credentialsInURL
             }
@@ -177,15 +178,7 @@ enum URLSecurityValidator {
             throw WebSourceError.nonHTTPSURL
         }
 
-        guard let rawAuthority = extractRawAuthority(from: trimmed), !rawAuthority.isEmpty else {
-            throw WebSourceError.invalidURL
-        }
-
-        if rawAuthority.contains("@") {
-            throw WebSourceError.credentialsInURL
-        }
-
-        if rawAuthority.contains("\\") {
+        guard let rawAuthority, !rawAuthority.isEmpty else {
             throw WebSourceError.invalidURL
         }
 
