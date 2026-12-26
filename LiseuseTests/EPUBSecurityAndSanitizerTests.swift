@@ -380,7 +380,7 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
         XCTAssertFalse(lowerSVGStyleScript.contains("<script"))
         XCTAssertFalse(lowerSVGStyleScript.contains("onerror="))
 
-        // 9. Entity-encoded external url() in inline style attribute
+        // 9. Entity-encoded external url() in inline style attribute (single + 5-level &amp; + & escaping)
         let entityInlineStyleHTML = #"<p style="background:url(&#104;ttps://tracker.example/x.png)">ok</p>"#
         let sanitizedEntityInlineStyle = EPUBContentSanitizer.sanitizeChapterHTML(
             entityInlineStyleHTML,
@@ -390,6 +390,25 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
         )
         XCTAssertFalse(sanitizedEntityInlineStyle.lowercased().contains("tracker.example"))
         XCTAssertTrue(sanitizedEntityInlineStyle.contains(">ok</p>"))
+
+        let deepEntityInlineStyleHTML = #"<p style="background:url(&amp;amp;amp;amp;amp;#104;ttps://tracker.example/x.png)">ok</p>"#
+        let sanitizedDeepEntityInlineStyle = EPUBContentSanitizer.sanitizeChapterHTML(
+            deepEntityInlineStyleHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertFalse(sanitizedDeepEntityInlineStyle.lowercased().contains("tracker.example"))
+        XCTAssertTrue(sanitizedDeepEntityInlineStyle.contains(">ok</p>"))
+
+        let ampersandInlineStyleHTML = #"<p style="content:'a & b'">ok</p>"#
+        let sanitizedAmpersandInlineStyle = EPUBContentSanitizer.sanitizeChapterHTML(
+            ampersandInlineStyleHTML,
+            chapterArchivePath: "OEBPS/ch.xhtml",
+            sessionToken: "tok",
+            typography: typography
+        )
+        XCTAssertTrue(sanitizedAmpersandInlineStyle.contains(#"style="content:'a &amp; b'""#))
     }
 
     func testSanitizeCSSStripsExternalImportsAndURLsWhilePreservingRelativeAssets() {

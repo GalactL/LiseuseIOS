@@ -708,7 +708,7 @@ enum EPUBContentSanitizer {
             }
 
             if lowerName == "style", let value = attr.value {
-                let decodedStyle = decodeHTMLEntities(value)
+                let decodedStyle = decodeHTMLEntitiesToFixedPoint(value)
                 let cleanedStyle = sanitizeCSS(decodedStyle)
                 keptAttributes.append(
                     ParsedAttribute(name: attr.name, value: cleanedStyle)
@@ -725,7 +725,9 @@ enum EPUBContentSanitizer {
             rebuilt.append(attr.name)
             if let value = attr.value {
                 rebuilt.append("=\"")
-                rebuilt.append(escapeAttributeValue(value))
+                rebuilt.append(
+                    escapeAttributeValue(value, escapeAmpersand: attr.name.lowercased() == "style")
+                )
                 rebuilt.append("\"")
             }
         }
@@ -736,11 +738,13 @@ enum EPUBContentSanitizer {
         return rebuilt
     }
 
-    private static func escapeAttributeValue(_ value: String) -> String {
+    private static func escapeAttributeValue(_ value: String, escapeAmpersand: Bool = false) -> String {
         var escaped = String()
         escaped.reserveCapacity(value.count)
         for ch in value {
             switch ch {
+            case "&" where escapeAmpersand:
+                escaped.append("&amp;")
             case "\"":
                 escaped.append("&quot;")
             case "<":
@@ -956,6 +960,18 @@ enum EPUBContentSanitizer {
         default:
             return nil
         }
+    }
+
+    private static func decodeHTMLEntitiesToFixedPoint(_ input: String, maxPasses: Int = 8) -> String {
+        var current = input
+        for _ in 0..<maxPasses {
+            let next = decodeHTMLEntities(current)
+            if next == current {
+                return next
+            }
+            current = next
+        }
+        return ""
     }
 
     private static func decodeHTMLEntities(_ input: String) -> String {

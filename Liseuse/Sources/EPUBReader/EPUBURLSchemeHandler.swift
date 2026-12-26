@@ -174,8 +174,9 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         let taskID = ObjectIdentifier(urlSchemeTask)
-        stoppedTaskIDs.insert(taskID)
-        activeTaskIDs.remove(taskID)
+        if activeTaskIDs.remove(taskID) != nil {
+            stoppedTaskIDs.insert(taskID)
+        }
     }
 
     // MARK: - Content Transformation
