@@ -25,6 +25,10 @@ struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
         self.suggestedTitle = suggestedTitle
         self.sha256 = sha256
     }
+
+    static func == (lhs: PendingDuplicateImport, rhs: PendingDuplicateImport) -> Bool {
+        lhs.id == rhs.id && lhs.existingBook == rhs.existingBook && lhs.sha256 == rhs.sha256
+    }
 }
 
 @MainActor
@@ -219,6 +223,7 @@ final class LibraryStore {
         } catch let VaultError.duplicateBook(existingID, sha256) {
             reload()
             if let existingBook = books.first(where: { $0.id == existingID }) {
+                errorMessage = nil
                 pendingDuplicate = PendingDuplicateImport(
                     existingBook: existingBook,
                     rawData: data,
@@ -427,6 +432,9 @@ final class LibraryStore {
     func thumbnailData(for bookID: UUID) -> Data? {
         if let cached = thumbnailCache[bookID] {
             return cached
+        }
+        if books.first(where: { $0.id == bookID })?.hasThumbnail == false {
+            return nil
         }
         guard let vault else {
             return nil

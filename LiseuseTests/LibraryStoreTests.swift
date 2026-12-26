@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Liseuse
 
-@MainActor
 final class LibraryStoreTests: XCTestCase {
     private var tempRootDirectory: URL!
     private var vaultDirectory: URL!
@@ -37,6 +36,7 @@ final class LibraryStoreTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    @MainActor
     private func makeStore(
         keyStore: InMemoryVaultKeyStore = InMemoryVaultKeyStore(),
         inboxDirectoryProvider: (() -> URL?)? = nil
@@ -57,6 +57,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 1. Import PDF & EPUB from disk
 
+    @MainActor
     func testImportValidPDFAndEPUBFromDisk() throws {
         let store = makeStore()
         XCTAssertEqual(LibraryStore.supportedImportTypes, [.epub, .pdf])
@@ -131,6 +132,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 2. Inbox plaintext cleanup
 
+    @MainActor
     func testInboxPlaintextCleanupOnSuccessDuplicateAndFailure() throws {
         let store = makeStore()
         let fileManager = FileManager.default
@@ -168,8 +170,62 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertFalse(fileManager.fileExists(atPath: inboxCorruptedURL.path))
     }
 
+    @MainActor
+    func testInboxContainmentPreventsDeletingSiblingSymlinkOrTraversalFiles() throws {
+        let store = makeStore()
+        let fileManager = FileManager.default
+        let documentsDirectory = tempRootDirectory.appendingPathComponent("Documents", isDirectory: true)
+
+        // 1. Sibling directory Documents/Inbox2/book.pdf must be imported and NOT deleted
+        let inbox2Directory = documentsDirectory.appendingPathComponent("Inbox2", isDirectory: true)
+        try fileManager.createDirectory(at: inbox2Directory, withIntermediateDirectories: true)
+        let siblingPDFURL = inbox2Directory.appendingPathComponent("book.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Sibling Inbox2 PDF").write(to: siblingPDFURL)
+
+        store.importFile(at: siblingPDFURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 1)
+        XCTAssertTrue(fileManager.fileExists(atPath: siblingPDFURL.path))
+
+        // 2. Symlink inside Inbox/ pointing to External/target.pdf must NOT delete External/target.pdf
+        let externalTargetURL = externalDirectory.appendingPathComponent("target.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Symlink External Target PDF").write(to: externalTargetURL)
+        let inboxSymlinkURL = inboxDirectory.appendingPathComponent("symlink-target.pdf")
+        try fileManager.createSymbolicLink(at: inboxSymlinkURL, withDestinationURL: externalTargetURL)
+
+        store.importFile(at: inboxSymlinkURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 2)
+        XCTAssertTrue(fileManager.fileExists(atPath: externalTargetURL.path))
+
+        // 3. Traversal path Inbox/../External/book.pdf must NOT delete the external file
+        let documentsExternalDirectory = documentsDirectory.appendingPathComponent("External", isDirectory: true)
+        try fileManager.createDirectory(at: documentsExternalDirectory, withIntermediateDirectories: true)
+        let traversalTargetURL = documentsExternalDirectory.appendingPathComponent("book.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Traversal External PDF").write(to: traversalTargetURL)
+        let traversalURL = inboxDirectory
+            .appendingPathComponent("..")
+            .appendingPathComponent("External")
+            .appendingPathComponent("book.pdf")
+
+        store.importFile(at: traversalURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 3)
+        XCTAssertTrue(fileManager.fileExists(atPath: traversalTargetURL.path))
+
+        // 4. Genuine file directly inside Inbox/real.pdf MUST still be deleted
+        let realInboxURL = inboxDirectory.appendingPathComponent("real.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Real Inbox PDF").write(to: realInboxURL)
+
+        store.importFile(at: realInboxURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 4)
+        XCTAssertFalse(fileManager.fileExists(atPath: realInboxURL.path))
+    }
+
     // MARK: - 3. Duplicate SHA-256 handling
 
+    @MainActor
     func testDuplicateSHA256OpenExistingAndConfirmCopy() throws {
         let store = makeStore()
 
@@ -218,6 +274,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 4. Invalid, locked, and DRM files
 
+    @MainActor
     func testInvalidLockedAndDRMFilesSetFrenchErrorMessage() throws {
         let store = makeStore()
 
@@ -255,6 +312,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 5. Filters & persistence across reload
 
+    @MainActor
     func testFiltersAndPersistenceAcrossStoreReload() throws {
         let keyStore = InMemoryVaultKeyStore()
         let store = makeStore(keyStore: keyStore)
@@ -341,6 +399,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 6. Automatic & manual status transitions
 
+    @MainActor
     func testAutomaticAndManualStatusTransitions() throws {
         // Pure unit checks for LibraryStatusTransition
         let singlePagePDFStart = Book(
@@ -407,6 +466,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 7. Rename, shelf CRUD, and permanent deletion
 
+    @MainActor
     func testRenameShelfCRUDAndPermanentDeletion() throws {
         let keyStore = InMemoryVaultKeyStore()
         let store = makeStore(keyStore: keyStore)
@@ -496,6 +556,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - 8. Key-mismatch state & resetVault() recovery
 
+    @MainActor
     func testKeyMismatchStateAndResetVaultRecovery() throws {
         let originalKeyStore = InMemoryVaultKeyStore()
         let initialStore = makeStore(keyStore: originalKeyStore)
