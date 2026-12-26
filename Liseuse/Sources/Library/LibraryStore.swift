@@ -45,9 +45,10 @@ final class LibraryStore {
     private(set) var isKeyMismatch: Bool = false
 
     @ObservationIgnored private var vault: EncryptedVault?
-    @ObservationIgnored private let vaultFactory: () throws -> EncryptedVault
-    @ObservationIgnored private let vaultResetter: () throws -> Void
-    @ObservationIgnored private let inboxDirectoryProvider: () -> URL?
+    private let vaultFactory: () throws -> EncryptedVault
+    private let vaultResetter: () throws -> Void
+    private let inboxDirectoryProvider: () -> URL?
+    private let temporaryDirectoryProvider: () -> URL
     @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
 
     static var supportedImportTypes: [UTType] {
@@ -64,18 +65,21 @@ final class LibraryStore {
         self.init(
             vaultFactory: { try EncryptedVault() },
             vaultResetter: { try EncryptedVault.resetVault() },
-            inboxDirectoryProvider: LibraryStore.defaultInboxDirectory
+            inboxDirectoryProvider: LibraryStore.defaultInboxDirectory,
+            temporaryDirectoryProvider: { FileManager.default.temporaryDirectory }
         )
     }
 
     init(
         vaultFactory: @escaping () throws -> EncryptedVault,
         vaultResetter: @escaping () throws -> Void,
-        inboxDirectoryProvider: @escaping () -> URL? = LibraryStore.defaultInboxDirectory
+        inboxDirectoryProvider: @escaping () -> URL? = LibraryStore.defaultInboxDirectory,
+        temporaryDirectoryProvider: @escaping () -> URL = { FileManager.default.temporaryDirectory }
     ) {
         self.vaultFactory = vaultFactory
         self.vaultResetter = vaultResetter
         self.inboxDirectoryProvider = inboxDirectoryProvider
+        self.temporaryDirectoryProvider = temporaryDirectoryProvider
         initializeVault()
     }
 
@@ -518,15 +522,12 @@ final class LibraryStore {
     }
 
     private func cleanupInboxCopyIfNeeded(at url: URL) {
-        guard url.isFileURL, let inboxDirectory = inboxDirectoryProvider() else {
+        guard url.isFileURL else {
             return
         }
 
-        let normalizedInbox = inboxDirectory.standardizedFileURL.resolvingSymlinksInPath().path
         let normalizedFile = url.standardizedFileURL.resolvingSymlinksInPath().path
-        let inboxPrefix = normalizedInbox.hasSuffix("/") ? normalizedInbox : normalizedInbox + "/"
-
-        guard normalizedFile.hasPrefix(inboxPrefix) else {
+        guard isInboxCopyPath(normalizedFile) else {
             return
         }
 
@@ -541,6 +542,31 @@ final class LibraryStore {
         } catch {
             VaultLogger.error("Failed to remove plaintext import copy from Inbox", code: "inbox_cleanup")
         }
+    }
+
+    private func isInboxCopyPath(_ normalizedFile: String) -> Bool {
+        if let inboxDirectory = inboxDirectoryProvider() {
+            let normalizedInbox = inboxDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+            let inboxPrefix = normalizedInbox.hasSuffix("/") ? normalizedInbox : normalizedInbox + "/"
+            if normalizedFile.hasPrefix(inboxPrefix), normalizedFile.count > inboxPrefix.count {
+                return true
+            }
+        }
+
+        let normalizedTmp = temporaryDirectoryProvider().standardizedFileURL.resolvingSymlinksInPath().path
+        let tmpPrefix = normalizedTmp.hasSuffix("/") ? normalizedTmp : normalizedTmp + "/"
+        guard normalizedFile.hasPrefix(tmpPrefix) else {
+            return false
+        }
+
+        let relativePath = String(normalizedFile.dropFirst(tmpPrefix.count))
+        let relativeComponents = relativePath.split(separator: "/", omittingEmptySubsequences: true)
+        guard relativeComponents.count >= 2,
+              let firstComponent = relativeComponents.first else {
+            return false
+        }
+
+        return firstComponent.hasSuffix("-Inbox") && firstComponent.count > "-Inbox".count
     }
 
     private static func localizedMessage(for error: Error) -> String {

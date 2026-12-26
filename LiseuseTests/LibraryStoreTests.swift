@@ -9,6 +9,7 @@ final class LibraryStoreTests: XCTestCase {
     private var tempRootDirectory: URL!
     private var vaultDirectory: URL!
     private var inboxDirectory: URL!
+    private var temporaryDirectory: URL!
     private var externalDirectory: URL!
 
     override func setUpWithError() throws {
@@ -18,9 +19,11 @@ final class LibraryStoreTests: XCTestCase {
             .appendingPathComponent("liseuse-library-store-tests-\(UUID().uuidString)", isDirectory: true)
         vaultDirectory = tempRootDirectory.appendingPathComponent("vault", isDirectory: true)
         inboxDirectory = tempRootDirectory.appendingPathComponent("Documents/Inbox", isDirectory: true)
+        temporaryDirectory = tempRootDirectory.appendingPathComponent("tmp", isDirectory: true)
         externalDirectory = tempRootDirectory.appendingPathComponent("External", isDirectory: true)
 
         try fileManager.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
     }
 
@@ -32,6 +35,7 @@ final class LibraryStoreTests: XCTestCase {
         tempRootDirectory = nil
         vaultDirectory = nil
         inboxDirectory = nil
+        temporaryDirectory = nil
         externalDirectory = nil
         try super.tearDownWithError()
     }
@@ -39,11 +43,14 @@ final class LibraryStoreTests: XCTestCase {
     @MainActor
     private func makeStore(
         keyStore: InMemoryVaultKeyStore = InMemoryVaultKeyStore(),
-        inboxDirectoryProvider: (() -> URL?)? = nil
+        inboxDirectoryProvider: (() -> URL?)? = nil,
+        temporaryDirectoryProvider: (() -> URL)? = nil
     ) -> LibraryStore {
         let vaultDir = vaultDirectory!
         let inboxDir = inboxDirectory!
+        let tmpDir = temporaryDirectory!
         let inboxProvider = inboxDirectoryProvider ?? { inboxDir }
+        let tmpProvider = temporaryDirectoryProvider ?? { tmpDir }
         return LibraryStore(
             vaultFactory: {
                 try EncryptedVault(rootDirectory: vaultDir, keyStore: keyStore)
@@ -51,7 +58,8 @@ final class LibraryStoreTests: XCTestCase {
             vaultResetter: {
                 try EncryptedVault.resetVault(at: vaultDir, keyStore: keyStore)
             },
-            inboxDirectoryProvider: inboxProvider
+            inboxDirectoryProvider: inboxProvider,
+            temporaryDirectoryProvider: tmpProvider
         )
     }
 
@@ -221,6 +229,84 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(store.errorMessage)
         XCTAssertEqual(store.books.count, 4)
         XCTAssertFalse(fileManager.fileExists(atPath: realInboxURL.path))
+    }
+
+    @MainActor
+    func testSceneTemporaryInboxCleanupAndContainment() throws {
+        let store = makeStore()
+        let fileManager = FileManager.default
+
+        let sceneInboxDirectory = temporaryDirectory.appendingPathComponent("com.galactl.liseuse-Inbox", isDirectory: true)
+        try fileManager.createDirectory(at: sceneInboxDirectory, withIntermediateDirectories: true)
+
+        // 1. Valid PDF in tmp/<bundle-id>-Inbox/ is imported and deleted
+        let mailSharePDFURL = sceneInboxDirectory.appendingPathComponent("mail-share.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Mail Share PDF").write(to: mailSharePDFURL)
+
+        store.importFile(at: mailSharePDFURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 1)
+        XCTAssertFalse(fileManager.fileExists(atPath: mailSharePDFURL.path))
+
+        // 2. Valid EPUB in tmp/<bundle-id>-Inbox/ is imported and deleted
+        let messagesShareEPUBURL = sceneInboxDirectory.appendingPathComponent("messages-share.epub")
+        try EPUBTestFixture.makeEPUB(title: "Messages Share EPUB", chapterCount: 2).write(to: messagesShareEPUBURL)
+
+        store.importFile(at: messagesShareEPUBURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 2)
+        XCTAssertFalse(fileManager.fileExists(atPath: messagesShareEPUBURL.path))
+
+        // 3. Corrupted file in tmp/<bundle-id>-Inbox/ fails import but is still deleted
+        let corruptedShareURL = sceneInboxDirectory.appendingPathComponent("corrupted-share.pdf")
+        try Data("%PDF-1.7\ncorrupted-scene-inbox".utf8).write(to: corruptedShareURL)
+
+        store.importFile(at: corruptedShareURL)
+        XCTAssertNotNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 2)
+        XCTAssertFalse(fileManager.fileExists(atPath: corruptedShareURL.path))
+
+        // 4. File in tmp/other-folder/keep.pdf must NOT be deleted
+        let otherFolderDirectory = temporaryDirectory.appendingPathComponent("other-folder", isDirectory: true)
+        try fileManager.createDirectory(at: otherFolderDirectory, withIntermediateDirectories: true)
+        let otherFolderPDFURL = otherFolderDirectory.appendingPathComponent("keep.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Other Folder PDF").write(to: otherFolderPDFURL)
+
+        store.importFile(at: otherFolderPDFURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 3)
+        XCTAssertTrue(fileManager.fileExists(atPath: otherFolderPDFURL.path))
+
+        // 5. File in tmp/com.galactl.liseuse-Inbox2/keep.pdf must NOT be deleted
+        let siblingSceneInboxDirectory = temporaryDirectory.appendingPathComponent("com.galactl.liseuse-Inbox2", isDirectory: true)
+        try fileManager.createDirectory(at: siblingSceneInboxDirectory, withIntermediateDirectories: true)
+        let siblingScenePDFURL = siblingSceneInboxDirectory.appendingPathComponent("keep.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Sibling Scene Inbox2 PDF").write(to: siblingScenePDFURL)
+
+        store.importFile(at: siblingScenePDFURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 4)
+        XCTAssertTrue(fileManager.fileExists(atPath: siblingScenePDFURL.path))
+
+        // 6. Symlink inside tmp/com.galactl.liseuse-Inbox/ pointing to External/ must NOT delete external target
+        let externalTargetURL = externalDirectory.appendingPathComponent("scene-symlink-target.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Scene Symlink External PDF").write(to: externalTargetURL)
+        let sceneSymlinkURL = sceneInboxDirectory.appendingPathComponent("symlink-external.pdf")
+        try fileManager.createSymbolicLink(at: sceneSymlinkURL, withDestinationURL: externalTargetURL)
+
+        store.importFile(at: sceneSymlinkURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 5)
+        XCTAssertTrue(fileManager.fileExists(atPath: externalTargetURL.path))
+
+        // 7. File directly in tmp/ (only 1 component under tmp/) must NOT be deleted
+        let directTmpPDFURL = temporaryDirectory.appendingPathComponent("direct-tmp.pdf")
+        try PDFTestFixture.makeValidPDF(pageCount: 2, title: "Direct Tmp PDF").write(to: directTmpPDFURL)
+
+        store.importFile(at: directTmpPDFURL)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.count, 6)
+        XCTAssertTrue(fileManager.fileExists(atPath: directTmpPDFURL.path))
     }
 
     // MARK: - 3. Duplicate SHA-256 handling
