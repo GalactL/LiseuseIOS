@@ -1,0 +1,490 @@
+import CoreGraphics
+import Foundation
+import PDFKit
+import XCTest
+@testable import Liseuse
+
+final class PDFReaderCoreTests: XCTestCase {
+    private var tempRootDirectory: URL!
+    private var vaultDirectory: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        tempRootDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liseuse-pdf-reader-core-tests-\(UUID().uuidString)", isDirectory: true)
+        vaultDirectory = tempRootDirectory.appendingPathComponent("vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRootDirectory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let vaultDirectory {
+            EncryptedVault.purgeEphemeralFiles(in: vaultDirectory)
+        }
+        if let tempRootDirectory,
+           FileManager.default.fileExists(atPath: tempRootDirectory.path) {
+            try? FileManager.default.removeItem(at: tempRootDirectory)
+        }
+        tempRootDirectory = nil
+        vaultDirectory = nil
+        try super.tearDownWithError()
+    }
+
+    @MainActor
+    private func makeStore(
+        keyStore: InMemoryVaultKeyStore = InMemoryVaultKeyStore(),
+        inMemoryThresholdBytes: Int = EncryptedVault.defaultInMemoryThresholdBytes
+    ) -> LibraryStore {
+        let vaultDir = vaultDirectory!
+        return LibraryStore(
+            vaultFactory: {
+                try EncryptedVault(
+                    rootDirectory: vaultDir,
+                    keyStore: keyStore,
+                    inMemoryThresholdBytes: inMemoryThresholdBytes
+                )
+            },
+            vaultResetter: {
+                try EncryptedVault.resetVault(at: vaultDir, keyStore: keyStore)
+            }
+        )
+    }
+
+    // MARK: - 1. Transition Display Names & Touch Zones
+
+    func testPageTransitionStyleFrenchDisplayNames() {
+        XCTAssertEqual(PageTransitionStyle.slide.displayName, "Glissement")
+        XCTAssertEqual(PageTransitionStyle.curl.displayName, "Page tournée")
+    }
+
+    func testTouchZonesResolveLeftCenterRightAndInvalidWidths() {
+        let width: CGFloat = 400
+
+        // Left 25% -> previous page
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 0, containerWidth: width), .previousPage)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 40, containerWidth: width), .previousPage)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 99.6, containerWidth: width), .previousPage)
+
+        // Center 50% (25%...75% inclusive) -> toggle HUD
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 100, containerWidth: width), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 200, containerWidth: width), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 300, containerWidth: width), .toggleHUD)
+
+        // Right 25% -> next page
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 300.4, containerWidth: width), .nextPage)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 360, containerWidth: width), .nextPage)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 400, containerWidth: width), .nextPage)
+
+        // Non-positive or non-finite values safely toggle HUD
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 50, containerWidth: 0), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 50, containerWidth: -200), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 50, containerWidth: .nan), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: 50, containerWidth: .infinity), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: .nan, containerWidth: width), .toggleHUD)
+        XCTAssertEqual(PDFTouchZone.resolve(tapX: .infinity, containerWidth: width), .toggleHUD)
+    }
+
+    // MARK: - 2. Spread Mode
+
+    func testSpreadModeDependsOnDeviceOrientationAndPreference() {
+        // iPhone always singlePage
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: true, isPad: false, isLandscape: false),
+            .singlePage
+        )
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: true, isPad: false, isLandscape: true),
+            .singlePage
+        )
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: false, isPad: false, isLandscape: true),
+            .singlePage
+        )
+
+        // iPad portrait always singlePage
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: true, isPad: true, isLandscape: false),
+            .singlePage
+        )
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: false, isPad: true, isLandscape: false),
+            .singlePage
+        )
+
+        // iPad landscape honors preference
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: true, isPad: true, isLandscape: true),
+            .twoUp
+        )
+        XCTAssertEqual(
+            PDFSpreadMode.effectiveMode(prefersTwoUpInLandscape: false, isPad: true, isLandscape: true),
+            .singlePage
+        )
+    }
+
+    // MARK: - 3. Brightness Gesture
+
+    func testBrightnessGestureLeftEdgeDirectionClampingAndGuards() {
+        XCTAssertEqual(PDFBrightnessGesture.leftEdgeWidth, 36)
+        XCTAssertTrue(PDFBrightnessGesture.isWithinLeftEdge(startX: 0))
+        XCTAssertTrue(PDFBrightnessGesture.isWithinLeftEdge(startX: 18))
+        XCTAssertTrue(PDFBrightnessGesture.isWithinLeftEdge(startX: 36))
+        XCTAssertFalse(PDFBrightnessGesture.isWithinLeftEdge(startX: -0.1))
+        XCTAssertFalse(PDFBrightnessGesture.isWithinLeftEdge(startX: 36.1))
+        XCTAssertFalse(PDFBrightnessGesture.isWithinLeftEdge(startX: 120))
+        XCTAssertFalse(PDFBrightnessGesture.isWithinLeftEdge(startX: .nan))
+
+        // Dragging UP (negative verticalDelta) increases brightness
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.5, verticalDelta: -100, trackHeight: 400),
+            0.75,
+            accuracy: 0.0001
+        )
+
+        // Dragging DOWN (positive verticalDelta) decreases brightness
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.5, verticalDelta: 100, trackHeight: 400),
+            0.25,
+            accuracy: 0.0001
+        )
+
+        // Strictly clamped to 0.0...1.0
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.9, verticalDelta: -200, trackHeight: 400),
+            1.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.1, verticalDelta: 200, trackHeight: 400),
+            0.0,
+            accuracy: 0.0001
+        )
+
+        // Invalid track height or non-finite inputs safely return clamped initial value
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.4, verticalDelta: -100, trackHeight: 0),
+            0.4,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.4, verticalDelta: -100, trackHeight: -50),
+            0.4,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 0.4, verticalDelta: .nan, trackHeight: 400),
+            0.4,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            PDFBrightnessGesture.updatedBrightness(startingAt: 1.5, verticalDelta: 0, trackHeight: 0),
+            1.0,
+            accuracy: 0.0001
+        )
+    }
+
+    // MARK: - 4. Reading Metrics & Status Transitions
+
+    func testReadingMetricsAndAutomaticStatusTransitions() {
+        let firstPage = PDFReadingMetrics(currentPageIndex: 0, pageCount: 10)
+        XCTAssertEqual(firstPage.currentPageIndex, 0)
+        XCTAssertEqual(firstPage.displayPageNumber, 1)
+        XCTAssertEqual(firstPage.progressFraction, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(firstPage.progressPercentage, 0)
+        XCTAssertEqual(firstPage.remainingPages, 9)
+        XCTAssertEqual(firstPage.pageIndicatorText, "Page 1 / 10")
+        XCTAssertEqual(firstPage.remainingPagesText, "9 pages restantes")
+        XCTAssertEqual(firstPage.percentageText, "0 %")
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 0, pageCount: 10, hasBeenOpened: false),
+            .toRead
+        )
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 0, pageCount: 10, hasBeenOpened: true),
+            .reading
+        )
+
+        let middlePage = PDFReadingMetrics(currentPageIndex: 4, pageCount: 10)
+        XCTAssertEqual(middlePage.displayPageNumber, 5)
+        XCTAssertEqual(middlePage.progressFraction, 4.0 / 9.0, accuracy: 0.0001)
+        XCTAssertEqual(middlePage.progressPercentage, 44)
+        XCTAssertEqual(middlePage.remainingPages, 5)
+        XCTAssertEqual(middlePage.pageIndicatorText, "Page 5 / 10")
+        XCTAssertEqual(middlePage.remainingPagesText, "5 pages restantes")
+        XCTAssertEqual(middlePage.percentageText, "44 %")
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 4, pageCount: 10, hasBeenOpened: false),
+            .reading
+        )
+
+        let penultimatePage = PDFReadingMetrics(currentPageIndex: 8, pageCount: 10)
+        XCTAssertEqual(penultimatePage.remainingPages, 1)
+        XCTAssertEqual(penultimatePage.remainingPagesText, "1 page restante")
+
+        let lastPage = PDFReadingMetrics(currentPageIndex: 9, pageCount: 10)
+        XCTAssertEqual(lastPage.displayPageNumber, 10)
+        XCTAssertEqual(lastPage.progressFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lastPage.progressPercentage, 100)
+        XCTAssertEqual(lastPage.remainingPages, 0)
+        XCTAssertEqual(lastPage.pageIndicatorText, "Page 10 / 10")
+        XCTAssertEqual(lastPage.remainingPagesText, "Dernière page")
+        XCTAssertEqual(lastPage.percentageText, "100 %")
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 9, pageCount: 10, hasBeenOpened: true),
+            .finished
+        )
+
+        // Single-page PDF becomes finished as soon as it is opened
+        let singlePage = PDFReadingMetrics(currentPageIndex: 0, pageCount: 1)
+        XCTAssertEqual(singlePage.displayPageNumber, 1)
+        XCTAssertEqual(singlePage.progressFraction, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(singlePage.progressPercentage, 100)
+        XCTAssertEqual(singlePage.remainingPages, 0)
+        XCTAssertEqual(singlePage.remainingPagesText, "Dernière page")
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 0, pageCount: 1, hasBeenOpened: false),
+            .toRead
+        )
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 0, pageCount: 1, hasBeenOpened: true),
+            .finished
+        )
+
+        // Zero-page edge case
+        let emptyMetrics = PDFReadingMetrics(currentPageIndex: 3, pageCount: 0)
+        XCTAssertEqual(emptyMetrics.displayPageNumber, 0)
+        XCTAssertEqual(emptyMetrics.progressPercentage, 0)
+        XCTAssertEqual(emptyMetrics.remainingPages, 0)
+        XCTAssertEqual(
+            PDFReadingMetrics.automaticStatus(currentPageIndex: 0, pageCount: 0, hasBeenOpened: true),
+            .toRead
+        )
+    }
+
+    // MARK: - 5. Exact Resume & Persistence with Real EncryptedVault + LibraryStore
+
+    @MainActor
+    func testPDFReaderStateExactResumeAndStatusPersistenceAcrossReload() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let pdfData = PDFTestFixture.makeValidPDF(
+            pageCount: 4,
+            title: "Roman de Reprise",
+            author: "Clara Auteure"
+        )
+        let importedBook = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+        XCTAssertEqual(importedBook.status, .toRead)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_740_000_000)
+        let readerState = PDFReaderState(book: importedBook, store: store, nowProvider: { fixedDate })
+        readerState.open()
+
+        XCTAssertNil(readerState.errorMessage)
+        XCTAssertNotNil(readerState.document)
+        XCTAssertEqual(readerState.pageCount, 4)
+        XCTAssertEqual(readerState.currentPageIndex, 0)
+        XCTAssertEqual(store.books.first { $0.id == importedBook.id }?.status, .reading)
+
+        // Navigate to page 2 of 4, customize theme, crop, and reader preferences
+        readerState.goToPage(2)
+        readerState.setTheme(.nuit)
+        readerState.toggleAutoCropMargins()
+        readerState.setTransitionStyle(.curl)
+        readerState.setPrefersTwoUpInLandscape(false)
+        readerState.closeSession()
+
+        XCTAssertNil(readerState.session)
+
+        // Reload fresh LibraryStore backed by the exact same encrypted vault
+        let reloadedStore = makeStore(keyStore: keyStore)
+        XCTAssertEqual(reloadedStore.readerPreferences.pageTransition, .curl)
+        XCTAssertFalse(reloadedStore.readerPreferences.twoPageSpreadOnPadLandscape)
+
+        let reloadedBook = try XCTUnwrap(reloadedStore.books.first { $0.id == importedBook.id })
+        XCTAssertEqual(reloadedBook.currentPageIndex, 2)
+        XCTAssertEqual(reloadedBook.preferredTheme, .nuit)
+        XCTAssertTrue(reloadedBook.autoCropMargins)
+        XCTAssertEqual(reloadedBook.status, .reading)
+        XCTAssertEqual(reloadedBook.lastOpenedAt, fixedDate)
+
+        // Open new PDFReaderState from reloaded book and verify exact restoration
+        let resumedState = PDFReaderState(book: reloadedBook, store: reloadedStore)
+        XCTAssertEqual(resumedState.currentPageIndex, 2)
+        XCTAssertEqual(resumedState.theme, .nuit)
+        XCTAssertTrue(resumedState.autoCropMargins)
+        XCTAssertEqual(resumedState.transitionStyle, .curl)
+        XCTAssertFalse(resumedState.prefersTwoUpInLandscape)
+
+        resumedState.open()
+        XCTAssertEqual(resumedState.currentPageIndex, 2)
+
+        // Navigate to last page -> status transitions to .finished
+        resumedState.nextPage()
+        XCTAssertEqual(resumedState.currentPageIndex, 3)
+        XCTAssertEqual(resumedState.metrics.progressPercentage, 100)
+        XCTAssertEqual(reloadedStore.books.first { $0.id == importedBook.id }?.status, .finished)
+
+        resumedState.closeSession()
+    }
+
+    // MARK: - 6. Security Lifecycle: closeSession() & Background Ephemeral Purge Recovery
+
+    @MainActor
+    func testCloseSessionClosesSessionAndRemovesEphemeralTmpFile() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "PDF Éphémère")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+
+        let session = try XCTUnwrap(state.session)
+        XCTAssertEqual(session.storageMode, .ephemeralFile)
+        XCTAssertFalse(session.isClosed)
+
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let filesWhileOpen = try FileManager.default.contentsOfDirectory(
+            at: tmpDirectory,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(filesWhileOpen.count, 1)
+
+        state.closeSession()
+
+        XCTAssertTrue(session.isClosed)
+        XCTAssertNil(state.session)
+        XCTAssertNil(state.document)
+
+        let filesAfterClose = try FileManager.default.contentsOfDirectory(
+            at: tmpDirectory,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertTrue(filesAfterClose.isEmpty)
+    }
+
+    @MainActor
+    func testBackgroundPurgeRecoveryTransparentlyReopensAndPreservesPosition() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 4, title: "Grand PDF Sécurisé")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        state.setTheme(.sepia)
+        state.toggleAutoCropMargins()
+
+        let initialSession = try XCTUnwrap(state.session)
+        XCTAssertEqual(initialSession.storageMode, .ephemeralFile)
+        XCTAssertFalse(initialSession.isClosed)
+
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).count,
+            1
+        )
+
+        // Simulate scenePhase == .background purging ephemeral plaintext files
+        EncryptedVault.purgeEphemeralFiles(in: vaultDirectory)
+
+        XCTAssertTrue(initialSession.isClosed)
+        XCTAssertNil(state.document)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+
+        // Simulate scenePhase == .active -> transparently reopens preserving reading state
+        state.handleScenePhaseActive()
+
+        let reopenedSession = try XCTUnwrap(state.session)
+        XCTAssertFalse(reopenedSession === initialSession)
+        XCTAssertFalse(reopenedSession.isClosed)
+        XCTAssertEqual(reopenedSession.storageMode, .ephemeralFile)
+        XCTAssertEqual(state.document?.pageCount, 4)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertEqual(state.theme, .sepia)
+        XCTAssertTrue(state.autoCropMargins)
+        XCTAssertNil(state.errorMessage)
+
+        state.closeSession()
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+    }
+
+    // MARK: - 7. Zoomed Tap Behavior & Error Handling
+
+    @MainActor
+    func testZoomedTapBehaviorBlocksPageTurnsButStillTogglesHUD() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(PDFTestFixture.makeValidPDF(pageCount: 5, title: "Test Zoom"), fileExtension: "pdf")
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // While zoomed, left/right taps must not turn pages; center tap still toggles HUD
+        state.isZoomed = true
+        state.handleTap(at: 20, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        state.handleTap(at: 380, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Once unzoomed, left/right taps resume turning pages
+        state.isZoomed = false
+        state.handleTap(at: 380, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 3)
+
+        state.handleTap(at: 20, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        // Two-up spread step = 2
+        state.handleTap(at: 380, containerWidth: 400, step: 2)
+        XCTAssertEqual(state.currentPageIndex, 4)
+
+        state.handleTap(at: 20, containerWidth: 400, step: 2)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        state.closeSession()
+    }
+
+    @MainActor
+    func testOpenFailureSetsFrenchErrorMessageWithoutPersisting() {
+        var didPersist = false
+        let state = PDFReaderState(
+            bookID: UUID(),
+            bookTitle: "Document Inaccessible",
+            pageCount: 3,
+            openSession: { _ in
+                throw VaultError.corruptedEncryptedData
+            },
+            persistBookState: { _, _, _, _, _ in
+                didPersist = true
+            },
+            persistPreferences: { _, _ in }
+        )
+
+        state.open()
+        XCTAssertNil(state.session)
+        XCTAssertEqual(state.errorMessage, VaultError.corruptedEncryptedData.localizedDescription)
+        XCTAssertFalse(didPersist)
+
+        state.closeSession()
+        XCTAssertFalse(didPersist)
+    }
+}
