@@ -190,7 +190,6 @@ struct PDFReaderView: View {
         .sheet(isPresented: $isSearchPresented) {
             BookSearchSheet(
                 theme: readerState.theme,
-                bookTitle: readerState.bookTitle,
                 performSearch: { query in
                     sessionTracker.registerActivity()
                     let gen = searchCacheGeneration

@@ -370,7 +370,7 @@ extension EPUBPageWebView {
                     jumpID: immediateFragmentJump.id
                 )
             } else if typographyChanged && isChapterLoaded {
-                reapplyTypographyAndLayout(animated: false)
+                reapplyTypographyAndLayout()
             } else if isChapterLoaded && !needsInitialPaginationAfterLayout && immediateSearchHighlight == nil {
                 // Handle external seeks (e.g. progress slider) within the same chapter
                 let statePaginationWasReset = state.totalPagesInChapter != totalPages
@@ -665,12 +665,11 @@ extension EPUBPageWebView {
             if needsInitialPaginationAfterLayout {
                 performInitialChapterPaginationIfReady()
             } else {
-                reapplyTypographyAndLayout(animated: false)
+                reapplyTypographyAndLayout()
             }
         }
 
-        private func reapplyTypographyAndLayout(animated: Bool) {
-            _ = animated
+        private func reapplyTypographyAndLayout() {
             let capturedGeneration = loadGeneration
             let css = EPUBContentSanitizer.buildReaderCSS(currentTypography)
             let anchor = reflowAnchorFraction

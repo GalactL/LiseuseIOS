@@ -686,7 +686,7 @@ final class ReadingComfortCoreTests: XCTestCase {
                 """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <html xmlns="http://www.w3.org/1999/xhtml">
-                  <body><p>Le caf&eacute; &agrave; c&ocirc;t&eacute; du ch&acirc;teau co&ucirc;te 5&nbsp;&euro; (&frac12; tasse&middot;&deg;).</p></body>
+                  <body><p>Le caf&eacute; &agrave; c&ocirc;t&eacute; du ch&acirc;teau co&ucirc;te 5&nbsp;&euro; (&frac12; tasse&middot;&deg;). Au c&oelig;ur du bois, mon coeur bat.</p></body>
                 </html>
                 """
             ]
@@ -709,7 +709,25 @@ final class ReadingComfortCoreTests: XCTestCase {
         )
         XCTAssertEqual(
             search.chapterTexts[0],
-            "Le café à côté du château coûte 5 € (½ tasse·°)."
+            "Le café à côté du château coûte 5 € (½ tasse·°). Au cœur du bois, mon coeur bat."
+        )
+
+        // Ligature parity with EPUBPageWebView JS highlighter: "coeur" matches both "cœur" and "coeur" in order
+        let ligatureSearch = try await BookSearchEngine.searchEPUB(
+            session: session,
+            query: "coeur",
+            cachedChapterTexts: search.chapterTexts
+        )
+        XCTAssertEqual(ligatureSearch.results.count, 2)
+        XCTAssertEqual(ligatureSearch.results[0].matchedText, "cœur")
+        XCTAssertEqual(
+            ligatureSearch.results[0].target,
+            .epub(chapterIndex: 0, occurrenceIndexInChapter: 0, query: "coeur")
+        )
+        XCTAssertEqual(ligatureSearch.results[1].matchedText, "coeur")
+        XCTAssertEqual(
+            ligatureSearch.results[1].target,
+            .epub(chapterIndex: 0, occurrenceIndexInChapter: 1, query: "coeur")
         )
     }
 

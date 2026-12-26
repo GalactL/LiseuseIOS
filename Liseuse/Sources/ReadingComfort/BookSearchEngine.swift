@@ -199,7 +199,7 @@ enum BookSearchEngine {
 
             try Task.checkCancellation()
 
-            let projection = buildPDFSearchProjection(from: rawPageText)
+            let projection = buildSearchProjection(from: rawPageText)
             let searchableLength = projection.searchableNSString.length
             guard searchableLength > 0 else {
                 continue
@@ -295,9 +295,10 @@ enum BookSearchEngine {
         cachedChapterTexts: [Int: String] = [:]
     ) async throws -> (results: [BookSearchResult], chapterTexts: [Int: String]) {
         let normalizedQuery = normalizeQuery(query)
+        let searchableQuery = unfoldSearchLigatures(normalizedQuery)
         var updatedCache = cachedChapterTexts
 
-        guard !normalizedQuery.isEmpty,
+        guard !searchableQuery.isEmpty,
               maxResults > 0,
               maxMatchesPerChapter > 0,
               let package = session.package else {
@@ -332,8 +333,13 @@ enum BookSearchEngine {
                 continue
             }
 
-            let nsText = plainText as NSString
-            let textLength = nsText.length
+            let projection = buildSearchProjection(from: plainText)
+            let searchableLength = projection.searchableNSString.length
+            guard searchableLength > 0 else {
+                continue
+            }
+
+            let collapsedLengthTotal = projection.collapsedNSString.length
             var searchLocation = 0
             var occurrenceIndex = 0
 
@@ -345,27 +351,51 @@ enum BookSearchEngine {
                 locationLabel = "Chapitre \(chapter.index + 1)"
             }
 
-            while searchLocation < textLength,
+            while searchLocation < searchableLength,
                   occurrenceIndex < maxMatchesPerChapter,
                   results.count < maxResults {
                 let remainingRange = NSRange(
                     location: searchLocation,
-                    length: textLength - searchLocation
+                    length: searchableLength - searchLocation
                 )
-                let matchRange = nsText.range(
-                    of: normalizedQuery,
+                let searchableMatchRange = projection.searchableNSString.range(
+                    of: searchableQuery,
                     options: searchOptions,
                     range: remainingRange
                 )
-                guard matchRange.location != NSNotFound,
-                      matchRange.length > 0 else {
+                guard searchableMatchRange.location != NSNotFound,
+                      searchableMatchRange.length > 0 else {
                     break
                 }
 
-                let snippet = buildSnippet(in: nsText, matchRange: matchRange)
+                let startIndex = searchableMatchRange.location
+                let endIndex = startIndex + searchableMatchRange.length - 1
+                guard startIndex >= 0,
+                      endIndex < projection.collapsedStartOffsets.count,
+                      endIndex < projection.collapsedEndOffsets.count else {
+                    break
+                }
+
+                let collapsedLocation = projection.collapsedStartOffsets[startIndex]
+                let collapsedEnd = projection.collapsedEndOffsets[endIndex]
+                let collapsedLength = max(1, collapsedEnd - collapsedLocation)
+                guard collapsedLocation >= 0,
+                      collapsedLocation + collapsedLength <= collapsedLengthTotal else {
+                    searchLocation = startIndex + max(1, searchableMatchRange.length)
+                    continue
+                }
+
+                let collapsedMatchRange = NSRange(
+                    location: collapsedLocation,
+                    length: collapsedLength
+                )
+                let snippet = buildSnippet(
+                    in: projection.collapsedNSString,
+                    matchRange: collapsedMatchRange
+                )
                 results.append(
                     BookSearchResult(
-                        id: "epub-\(chapter.index)-\(occurrenceIndex)-\(matchRange.location)",
+                        id: "epub-\(chapter.index)-\(occurrenceIndex)-\(collapsedLocation)",
                         locationLabel: locationLabel,
                         excerptBefore: snippet.before,
                         matchedText: snippet.match,
@@ -379,7 +409,7 @@ enum BookSearchEngine {
                 )
 
                 occurrenceIndex += 1
-                searchLocation = matchRange.location + max(1, matchRange.length)
+                searchLocation = startIndex + max(1, searchableMatchRange.length)
             }
         }
 
@@ -451,7 +481,7 @@ enum BookSearchEngine {
 
     // MARK: - Private Helpers
 
-    private struct PDFSearchProjection {
+    private struct SearchTextProjection {
         let collapsedNSString: NSString
         let searchableNSString: NSString
         let rawStartOffsets: [Int]
@@ -460,8 +490,8 @@ enum BookSearchEngine {
         let collapsedEndOffsets: [Int]
     }
 
-    private static func buildPDFSearchProjection(from rawPageText: String) -> PDFSearchProjection {
-        let rawNSString = rawPageText as NSString
+    private static func buildSearchProjection(from rawText: String) -> SearchTextProjection {
+        let rawNSString = rawText as NSString
         let rawLength = rawNSString.length
 
         var collapsedUnits: [UInt16] = []
@@ -502,10 +532,9 @@ enum BookSearchEngine {
             } else {
                 let collapsedIndex = collapsedUnits.count
                 collapsedUnits.append(unit)
-                switch unit {
-                case 0x0153: // œ -> oe
-                    searchableUnits.append(0x006F)
-                    searchableUnits.append(0x0065)
+                if let (first, second) = unfoldedLigatureUnits(for: unit) {
+                    searchableUnits.append(first)
+                    searchableUnits.append(second)
                     rawStartOffsets.append(i)
                     rawStartOffsets.append(i)
                     rawEndOffsets.append(i + 1)
@@ -514,40 +543,7 @@ enum BookSearchEngine {
                     collapsedStartOffsets.append(collapsedIndex)
                     collapsedEndOffsets.append(collapsedIndex + 1)
                     collapsedEndOffsets.append(collapsedIndex + 1)
-                case 0x0152: // Œ -> OE
-                    searchableUnits.append(0x004F)
-                    searchableUnits.append(0x0045)
-                    rawStartOffsets.append(i)
-                    rawStartOffsets.append(i)
-                    rawEndOffsets.append(i + 1)
-                    rawEndOffsets.append(i + 1)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                case 0x00E6: // æ -> ae
-                    searchableUnits.append(0x0061)
-                    searchableUnits.append(0x0065)
-                    rawStartOffsets.append(i)
-                    rawStartOffsets.append(i)
-                    rawEndOffsets.append(i + 1)
-                    rawEndOffsets.append(i + 1)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                case 0x00C6: // Æ -> AE
-                    searchableUnits.append(0x0041)
-                    searchableUnits.append(0x0045)
-                    rawStartOffsets.append(i)
-                    rawStartOffsets.append(i)
-                    rawEndOffsets.append(i + 1)
-                    rawEndOffsets.append(i + 1)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedStartOffsets.append(collapsedIndex)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                    collapsedEndOffsets.append(collapsedIndex + 1)
-                default:
+                } else {
                     searchableUnits.append(unit)
                     rawStartOffsets.append(i)
                     rawEndOffsets.append(i + 1)
@@ -561,7 +557,7 @@ enum BookSearchEngine {
         let collapsedNSString = String(utf16CodeUnits: collapsedUnits, count: collapsedUnits.count) as NSString
         let searchableNSString = String(utf16CodeUnits: searchableUnits, count: searchableUnits.count) as NSString
 
-        return PDFSearchProjection(
+        return SearchTextProjection(
             collapsedNSString: collapsedNSString,
             searchableNSString: searchableNSString,
             rawStartOffsets: rawStartOffsets,
@@ -569,6 +565,16 @@ enum BookSearchEngine {
             collapsedStartOffsets: collapsedStartOffsets,
             collapsedEndOffsets: collapsedEndOffsets
         )
+    }
+
+    private static func unfoldedLigatureUnits(for unit: UInt16) -> (UInt16, UInt16)? {
+        switch unit {
+        case 0x0153: return (0x006F, 0x0065) // œ -> oe
+        case 0x0152: return (0x004F, 0x0045) // Œ -> OE
+        case 0x00E6: return (0x0061, 0x0065) // æ -> ae
+        case 0x00C6: return (0x0041, 0x0045) // Æ -> AE
+        default: return nil
+        }
     }
 
     private static func isUTF16Whitespace(_ unit: UInt16) -> Bool {
@@ -594,20 +600,10 @@ enum BookSearchEngine {
         var units: [UInt16] = []
         units.reserveCapacity(text.utf16.count)
         for unit in text.utf16 {
-            switch unit {
-            case 0x0153: // œ -> oe
-                units.append(0x006F)
-                units.append(0x0065)
-            case 0x0152: // Œ -> OE
-                units.append(0x004F)
-                units.append(0x0045)
-            case 0x00E6: // æ -> ae
-                units.append(0x0061)
-                units.append(0x0065)
-            case 0x00C6: // Æ -> AE
-                units.append(0x0041)
-                units.append(0x0045)
-            default:
+            if let (first, second) = unfoldedLigatureUnits(for: unit) {
+                units.append(first)
+                units.append(second)
+            } else {
                 units.append(unit)
             }
         }

@@ -4,7 +4,6 @@ import SwiftUI
 /// themed to match the active `ReadingTheme` and strictly preserving local privacy.
 struct BookSearchSheet: View {
     let theme: ReadingTheme
-    let bookTitle: String
     let performSearch: @MainActor (_ query: String) async throws -> [BookSearchResult]
     let onSelectResult: @MainActor (BookSearchResult) -> Void
 
@@ -19,12 +18,10 @@ struct BookSearchSheet: View {
 
     init(
         theme: ReadingTheme,
-        bookTitle: String,
         performSearch: @escaping @MainActor (_ query: String) async throws -> [BookSearchResult],
         onSelectResult: @escaping @MainActor (BookSearchResult) -> Void
     ) {
         self.theme = theme
-        self.bookTitle = bookTitle
         self.performSearch = performSearch
         self.onSelectResult = onSelectResult
     }

@@ -195,7 +195,6 @@ struct EPUBReaderView: View {
         .sheet(isPresented: $isSearchPresented) {
             BookSearchSheet(
                 theme: readerState.theme,
-                bookTitle: readerState.bookTitle,
                 performSearch: { query in
                     sessionTracker.registerActivity()
                     guard let session = readerState.session, !session.isClosed else {
@@ -207,7 +206,7 @@ struct EPUBReaderView: View {
                         query: query,
                         cachedChapterTexts: cachedTexts
                     )
-                    if !isDismissing, readerState.session === session {
+                    if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
                         epubSearchTextCache = outcome.chapterTexts
                     }
                     return outcome.results
