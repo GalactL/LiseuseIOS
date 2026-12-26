@@ -27,10 +27,10 @@ final class DecryptedPDFSession {
         return _isClosed
     }
 
-    internal var ephemeralFileURLForTesting: URL? {
+    internal var activeEphemeralFileURL: URL? {
         lock.lock()
         defer { lock.unlock() }
-        return _ephemeralFileURL
+        return _isClosed ? nil : _ephemeralFileURL
     }
 
     init(

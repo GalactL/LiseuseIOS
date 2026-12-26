@@ -56,6 +56,66 @@ struct SystemFileProtection: FileProtectionApplying {
     }
 }
 
+private final class EphemeralSessionRegistry: @unchecked Sendable {
+    private final class WeakSessionBox {
+        weak var session: DecryptedPDFSession?
+
+        init(_ session: DecryptedPDFSession) {
+            self.session = session
+        }
+    }
+
+    static let shared = EphemeralSessionRegistry()
+
+    private let lock = NSLock()
+    private var sessionsByVaultPath: [String: [WeakSessionBox]] = [:]
+
+    func register(_ session: DecryptedPDFSession, for rootDirectory: URL) {
+        let key = Self.normalizedPath(for: rootDirectory)
+        lock.lock()
+        defer { lock.unlock() }
+
+        var boxes = (sessionsByVaultPath[key] ?? []).filter { $0.session != nil }
+        boxes.append(WeakSessionBox(session))
+        sessionsByVaultPath[key] = boxes
+    }
+
+    func activeEphemeralFilePaths(for rootDirectory: URL) -> Set<String> {
+        let key = Self.normalizedPath(for: rootDirectory)
+        let sessions: [DecryptedPDFSession]
+
+        lock.lock()
+        let liveBoxes = (sessionsByVaultPath[key] ?? []).filter { $0.session != nil }
+        if liveBoxes.isEmpty {
+            sessionsByVaultPath.removeValue(forKey: key)
+        } else {
+            sessionsByVaultPath[key] = liveBoxes
+        }
+        sessions = liveBoxes.compactMap(\.session)
+        lock.unlock()
+
+        var paths = Set<String>()
+        for session in sessions {
+            if let fileURL = session.activeEphemeralFileURL {
+                paths.insert(Self.normalizedPath(for: fileURL))
+            }
+        }
+        return paths
+    }
+
+    func drainSessions(for rootDirectory: URL) -> [DecryptedPDFSession] {
+        let key = Self.normalizedPath(for: rootDirectory)
+        lock.lock()
+        let boxes = sessionsByVaultPath.removeValue(forKey: key) ?? []
+        lock.unlock()
+        return boxes.compactMap(\.session)
+    }
+
+    static func normalizedPath(for url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+}
+
 final class EncryptedVault: @unchecked Sendable {
     private struct VaultMetadata: Codable {
         let schemaVersion: Int
@@ -98,34 +158,16 @@ final class EncryptedVault: @unchecked Sendable {
         in rootDirectory: URL = EncryptedVault.defaultRootDirectory(),
         fileManager: FileManager = .default
     ) {
-        let tmpDirectory = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: tmpDirectory.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else {
-            return
+        let liveSessions = EphemeralSessionRegistry.shared.drainSessions(for: rootDirectory)
+        for session in liveSessions {
+            session.close()
         }
 
-        let entries: [URL]
-        do {
-            entries = try fileManager.contentsOfDirectory(
-                at: tmpDirectory,
-                includingPropertiesForKeys: nil,
-                options: []
-            )
-        } catch {
-            VaultLogger.warning("Failed to list ephemeral temporary directory during purge")
-            return
-        }
-
-        for entryURL in entries {
-            do {
-                try fileManager.removeItem(at: entryURL)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                continue
-            } catch {
-                VaultLogger.warning("Failed to remove an ephemeral file during purge")
-            }
-        }
+        purgeFilesInTmpDirectory(
+            in: rootDirectory,
+            fileManager: fileManager,
+            excludingNormalizedPaths: []
+        )
     }
 
     static func resetVault(
@@ -147,15 +189,11 @@ final class EncryptedVault: @unchecked Sendable {
         protection: FileProtectionApplying = SystemFileProtection(),
         inMemoryThresholdBytes: Int = EncryptedVault.defaultInMemoryThresholdBytes
     ) throws {
-        self.rootDirectory = rootDirectory
-        self.pdfsDirectoryURL = rootDirectory.appendingPathComponent("pdfs", isDirectory: true)
-        self.thumbnailsDirectoryURL = rootDirectory.appendingPathComponent("thumbnails", isDirectory: true)
-        self.tmpDirectoryURL = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
-        self.catalogFileURL = rootDirectory.appendingPathComponent("catalog.enc", isDirectory: false)
-        self.metadataFileURL = rootDirectory.appendingPathComponent("vault-meta.json", isDirectory: false)
-        self.keyStore = keyStore
-        self.protection = protection
-        self.inMemoryThresholdBytes = max(0, inMemoryThresholdBytes)
+        let pdfsDir = rootDirectory.appendingPathComponent("pdfs", isDirectory: true)
+        let thumbnailsDir = rootDirectory.appendingPathComponent("thumbnails", isDirectory: true)
+        let tmpDir = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let catalogURL = rootDirectory.appendingPathComponent("catalog.enc", isDirectory: false)
+        let metaURL = rootDirectory.appendingPathComponent("vault-meta.json", isDirectory: false)
 
         let fileManager = FileManager.default
         try Self.ensureDirectoriesExistAndProtected(
@@ -164,10 +202,11 @@ final class EncryptedVault: @unchecked Sendable {
             fileManager: fileManager
         )
 
-        Self.purgeEphemeralFiles(in: rootDirectory, fileManager: fileManager)
+        Self.purgeOrphanedEphemeralFiles(in: rootDirectory, fileManager: fileManager)
 
-        if fileManager.fileExists(atPath: metadataFileURL.path) {
-            let metadata = try Self.readMetadata(at: metadataFileURL)
+        let resolvedMasterKey: SymmetricKey
+        if fileManager.fileExists(atPath: metaURL.path) {
+            let metadata = try Self.readMetadata(at: metaURL)
             guard let key = try keyStore.loadKey() else {
                 VaultLogger.warning("Vault metadata exists but master key is missing from key store")
                 throw VaultError.keyMismatch
@@ -180,12 +219,12 @@ final class EncryptedVault: @unchecked Sendable {
                 VaultLogger.warning("Master key does not match existing vault fingerprint")
                 throw VaultError.keyMismatch
             }
-            self.masterKey = key
+            resolvedMasterKey = key
         } else {
             let hasExistingData = try Self.hasExistingEncryptedData(
-                catalogFileURL: catalogFileURL,
-                pdfsDirectoryURL: pdfsDirectoryURL,
-                thumbnailsDirectoryURL: thumbnailsDirectoryURL,
+                catalogFileURL: catalogURL,
+                pdfsDirectoryURL: pdfsDir,
+                thumbnailsDirectoryURL: thumbnailsDir,
                 fileManager: fileManager
             )
             if hasExistingData {
@@ -204,11 +243,22 @@ final class EncryptedVault: @unchecked Sendable {
 
             try Self.writeFreshMetadata(
                 for: resolvedKey,
-                to: metadataFileURL,
+                to: metaURL,
                 protection: protection
             )
-            self.masterKey = resolvedKey
+            resolvedMasterKey = resolvedKey
         }
+
+        self.rootDirectory = rootDirectory
+        self.pdfsDirectoryURL = pdfsDir
+        self.thumbnailsDirectoryURL = thumbnailsDir
+        self.tmpDirectoryURL = tmpDir
+        self.catalogFileURL = catalogURL
+        self.metadataFileURL = metaURL
+        self.keyStore = keyStore
+        self.protection = protection
+        self.inMemoryThresholdBytes = max(0, inMemoryThresholdBytes)
+        self.masterKey = resolvedMasterKey
     }
 
     func loadCatalog() throws -> LibraryCatalog {
@@ -258,9 +308,17 @@ final class EncryptedVault: @unchecked Sendable {
         let thumbnailURL = thumbnailFileURL(for: bookID)
         let fileManager = FileManager.default
 
-        let previousCatalogData: Data? = fileManager.fileExists(atPath: catalogFileURL.path)
-            ? (try? Data(contentsOf: catalogFileURL))
-            : nil
+        let previousCatalogData: Data?
+        if fileManager.fileExists(atPath: catalogFileURL.path) {
+            do {
+                previousCatalogData = try Data(contentsOf: catalogFileURL)
+            } catch {
+                VaultLogger.error("Failed to snapshot existing catalog before import", code: "catalog_snapshot")
+                throw VaultError.ioFailure
+            }
+        } else {
+            previousCatalogData = nil
+        }
         var attemptedCatalogSave = false
 
         do {
@@ -302,14 +360,11 @@ final class EncryptedVault: @unchecked Sendable {
             try? Self.removeItemIfExists(at: thumbnailURL, fileManager: fileManager)
             if attemptedCatalogSave {
                 if let previousCatalogData {
-                    try? previousCatalogData.write(
+                    try? Self.writeProtectedAtomically(
+                        previousCatalogData,
                         to: catalogFileURL,
-                        options: [.atomic, .completeFileProtection]
+                        protection: protection
                     )
-                    var mutableCatalogURL = catalogFileURL
-                    var resourceValues = URLResourceValues()
-                    resourceValues.isExcludedFromBackup = true
-                    try? mutableCatalogURL.setResourceValues(resourceValues)
                 } else {
                     try? Self.removeItemIfExists(at: catalogFileURL, fileManager: fileManager)
                 }
@@ -408,12 +463,14 @@ final class EncryptedVault: @unchecked Sendable {
             throw VaultError.corruptedPDF
         }
 
-        return DecryptedPDFSession(
+        let session = DecryptedPDFSession(
             bookID: bookID,
             document: document,
             storageMode: .ephemeralFile,
             ephemeralFileURL: tempURL
         )
+        EphemeralSessionRegistry.shared.register(session, for: rootDirectory)
+        return session
     }
 
     func deleteBook(id: UUID) throws {
@@ -599,7 +656,7 @@ final class EncryptedVault: @unchecked Sendable {
             rawData = try Data(contentsOf: url)
         } catch {
             VaultLogger.error("Failed to read vault metadata file", code: "vault_meta_read")
-            throw VaultError.corruptedEncryptedData
+            throw VaultError.ioFailure
         }
 
         let metadata: VaultMetadata
@@ -680,6 +737,57 @@ final class EncryptedVault: @unchecked Sendable {
         return false
     }
 
+    private static func purgeOrphanedEphemeralFiles(
+        in rootDirectory: URL,
+        fileManager: FileManager
+    ) {
+        let protectedPaths = EphemeralSessionRegistry.shared.activeEphemeralFilePaths(for: rootDirectory)
+        purgeFilesInTmpDirectory(
+            in: rootDirectory,
+            fileManager: fileManager,
+            excludingNormalizedPaths: protectedPaths
+        )
+    }
+
+    private static func purgeFilesInTmpDirectory(
+        in rootDirectory: URL,
+        fileManager: FileManager,
+        excludingNormalizedPaths: Set<String>
+    ) {
+        let tmpDirectory = rootDirectory.appendingPathComponent("tmp", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: tmpDirectory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return
+        }
+
+        let entries: [URL]
+        do {
+            entries = try fileManager.contentsOfDirectory(
+                at: tmpDirectory,
+                includingPropertiesForKeys: nil,
+                options: []
+            )
+        } catch {
+            VaultLogger.warning("Failed to list ephemeral temporary directory during purge")
+            return
+        }
+
+        for entryURL in entries {
+            let normalizedEntryPath = EphemeralSessionRegistry.normalizedPath(for: entryURL)
+            if excludingNormalizedPaths.contains(normalizedEntryPath) {
+                continue
+            }
+            do {
+                try fileManager.removeItem(at: entryURL)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                continue
+            } catch {
+                VaultLogger.warning("Failed to remove an ephemeral file during purge")
+            }
+        }
+    }
+
     @discardableResult
     private static func performResetVault(
         at rootDirectory: URL,
@@ -687,6 +795,11 @@ final class EncryptedVault: @unchecked Sendable {
         protection: FileProtectionApplying,
         fileManager: FileManager
     ) throws -> SymmetricKey {
+        let liveSessions = EphemeralSessionRegistry.shared.drainSessions(for: rootDirectory)
+        for session in liveSessions {
+            session.close()
+        }
+
         try ensureDirectoriesExistAndProtected(
             rootDirectory: rootDirectory,
             protection: protection,

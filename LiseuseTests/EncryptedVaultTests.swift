@@ -69,8 +69,6 @@ private final class FailingFileProtection: FileProtectionApplying, @unchecked Se
 
 final class EncryptedVaultTests: XCTestCase {
     private static let pdfHeaderBytes: [UInt8] = [0x25, 0x50, 0x44, 0x46, 0x2D]
-    private static let jpegHeaderBytes: [UInt8] = [0xFF, 0xD8, 0xFF]
-    private static let pngHeaderBytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
 
     private var tempRootDirectory: URL!
 
@@ -193,11 +191,10 @@ final class EncryptedVaultTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: thumbnailFileURL.path))
 
         let rawThumbnailBlob = try Data(contentsOf: thumbnailFileURL)
-        XCTAssertFalse(containsBytes(Self.jpegHeaderBytes, in: rawThumbnailBlob))
-        XCTAssertFalse(containsBytes(Self.pngHeaderBytes, in: rawThumbnailBlob))
-        XCTAssertFalse(containsBytes(Self.pdfHeaderBytes, in: rawThumbnailBlob))
-
         let decryptedThumbnail = try XCTUnwrap(try vault.loadThumbnail(for: importedBook.id))
+        XCTAssertNotEqual(rawThumbnailBlob, decryptedThumbnail)
+        XCTAssertNil(rawThumbnailBlob.range(of: decryptedThumbnail))
+        XCTAssertFalse(containsBytes(Self.pdfHeaderBytes, in: rawThumbnailBlob))
         XCTAssertNotNil(UIImage(data: decryptedThumbnail))
         XCTAssertNil(try vault.loadThumbnail(for: UUID()))
 
@@ -316,6 +313,25 @@ final class EncryptedVaultTests: XCTestCase {
         // Nonexistent book ID throws .fileNotFound
         XCTAssertThrowsError(try vault.openPDF(bookID: UUID())) { error in
             XCTAssertEqual(error as? VaultError, .fileNotFound)
+        }
+    }
+
+    func testAADCrossSwapBetweenBooksFailsAuthentication() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let vault = try EncryptedVault(rootDirectory: tempRootDirectory, keyStore: keyStore)
+
+        let bookA = try vault.importPDF(data: PDFTestFixture.makeValidPDF(pageCount: 1, title: "Livre AAD A"))
+        let bookB = try vault.importPDF(data: PDFTestFixture.makeValidPDF(pageCount: 2, title: "Livre AAD B"))
+
+        let pdfsDir = tempRootDirectory.appendingPathComponent("pdfs", isDirectory: true)
+        let bookAURL = pdfsDir.appendingPathComponent("\(bookA.id.uuidString).enc", isDirectory: false)
+        let bookBURL = pdfsDir.appendingPathComponent("\(bookB.id.uuidString).enc", isDirectory: false)
+
+        let bookACiphertext = try Data(contentsOf: bookAURL)
+        try bookACiphertext.write(to: bookBURL, options: [.atomic])
+
+        XCTAssertThrowsError(try vault.openPDF(bookID: bookB.id)) { error in
+            XCTAssertEqual(error as? VaultError, .corruptedEncryptedData)
         }
     }
 
@@ -446,6 +462,16 @@ final class EncryptedVaultTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: pdfURL.path))
 
+        // Unreadable vault-meta.json (e.g. I/O failure) throws .ioFailure without deleting encrypted files
+        try FileManager.default.createDirectory(at: metadataURL, withIntermediateDirectories: true)
+        XCTAssertThrowsError(
+            try EncryptedVault(rootDirectory: tempRootDirectory, keyStore: keyStore)
+        ) { error in
+            XCTAssertEqual(error as? VaultError, .ioFailure)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pdfURL.path))
+        try FileManager.default.removeItem(at: metadataURL)
+
         // Corrupted vault-meta.json throws .corruptedEncryptedData without deleting encrypted files
         try Data("{not-valid-json".utf8).write(to: metadataURL, options: [.atomic])
         XCTAssertThrowsError(
@@ -503,7 +529,7 @@ final class EncryptedVaultTests: XCTestCase {
         XCTAssertEqual(memorySession.storageMode, .inMemory)
         XCTAssertEqual(memorySession.document?.pageCount, 3)
         XCTAssertFalse(memorySession.isClosed)
-        XCTAssertNil(memorySession.ephemeralFileURLForTesting)
+        XCTAssertNil(memorySession.activeEphemeralFileURL)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil).isEmpty)
 
         memorySession.close()
@@ -522,7 +548,7 @@ final class EncryptedVaultTests: XCTestCase {
         XCTAssertEqual(ephemeralSession.document?.pageCount, 3)
         XCTAssertFalse(ephemeralSession.isClosed)
 
-        let tempFileURL = try XCTUnwrap(ephemeralSession.ephemeralFileURLForTesting)
+        let tempFileURL = try XCTUnwrap(ephemeralSession.activeEphemeralFileURL)
         XCTAssertEqual(
             SpyFileProtection.normalizedPath(tempFileURL.deletingLastPathComponent()),
             SpyFileProtection.normalizedPath(tmpDir)
@@ -533,7 +559,7 @@ final class EncryptedVaultTests: XCTestCase {
         ephemeralSession.close()
         XCTAssertTrue(ephemeralSession.isClosed)
         XCTAssertNil(ephemeralSession.document)
-        XCTAssertNil(ephemeralSession.ephemeralFileURLForTesting)
+        XCTAssertNil(ephemeralSession.activeEphemeralFileURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempFileURL.path))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil).isEmpty)
         try assertNoPlaintextPDFHeaderOnDisk(under: tempRootDirectory)
@@ -542,7 +568,7 @@ final class EncryptedVaultTests: XCTestCase {
         let cleanedURL: URL = try autoreleasepool {
             let scopedSession = try ephemeralVault.openPDF(bookID: book.id)
             XCTAssertEqual(scopedSession.storageMode, .ephemeralFile)
-            let url = try XCTUnwrap(scopedSession.ephemeralFileURLForTesting)
+            let url = try XCTUnwrap(scopedSession.activeEphemeralFileURL)
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
             return url
         }
@@ -579,6 +605,74 @@ final class EncryptedVaultTests: XCTestCase {
         try Data("%PDF-1.7 background".utf8).write(to: thirdStaleURL, options: [.atomic])
         vault.purgeEphemeralFiles()
         XCTAssertFalse(FileManager.default.fileExists(atPath: thirdStaleURL.path))
+    }
+
+    func testPurgeEphemeralFilesClosesLiveEphemeralSessions() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let vault = try EncryptedVault(
+            rootDirectory: tempRootDirectory,
+            keyStore: keyStore,
+            inMemoryThresholdBytes: 16
+        )
+        let book = try vault.importPDF(data: PDFTestFixture.makeValidPDF(pageCount: 2, title: "Session Active"))
+
+        let session = try vault.openPDF(bookID: book.id)
+        XCTAssertEqual(session.storageMode, .ephemeralFile)
+        XCTAssertFalse(session.isClosed)
+        XCTAssertEqual(session.document?.pageCount, 2)
+
+        let tempFileURL = try XCTUnwrap(session.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempFileURL.path))
+
+        EncryptedVault.purgeEphemeralFiles(in: tempRootDirectory)
+
+        XCTAssertTrue(session.isClosed)
+        XCTAssertNil(session.document)
+        XCTAssertNil(session.activeEphemeralFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempFileURL.path))
+
+        let tmpDir = tempRootDirectory.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil).isEmpty)
+        try assertNoPlaintextPDFHeaderOnDisk(under: tempRootDirectory)
+    }
+
+    func testInitPreservesOtherLiveEphemeralSessionWhilePurgingOrphans() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let vault1 = try EncryptedVault(
+            rootDirectory: tempRootDirectory,
+            keyStore: keyStore,
+            inMemoryThresholdBytes: 16
+        )
+        let book = try vault1.importPDF(data: PDFTestFixture.makeValidPDF(pageCount: 2, title: "Session Partagée"))
+
+        let session = try vault1.openPDF(bookID: book.id)
+        XCTAssertEqual(session.storageMode, .ephemeralFile)
+        XCTAssertFalse(session.isClosed)
+
+        let liveTempFileURL = try XCTUnwrap(session.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: liveTempFileURL.path))
+
+        let tmpDir = tempRootDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let orphanFileURL = tmpDir.appendingPathComponent("orphan-crash.pdf", isDirectory: false)
+        try Data("%PDF-1.7 orphan".utf8).write(to: orphanFileURL, options: [.atomic])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: orphanFileURL.path))
+
+        let vault2 = try EncryptedVault(
+            rootDirectory: tempRootDirectory,
+            keyStore: keyStore,
+            inMemoryThresholdBytes: 16
+        )
+        _ = try vault2.loadCatalog()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFileURL.path))
+        XCTAssertFalse(session.isClosed)
+        XCTAssertEqual(session.document?.pageCount, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: liveTempFileURL.path))
+
+        session.close()
+        XCTAssertTrue(session.isClosed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: liveTempFileURL.path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil).isEmpty)
     }
 
     // MARK: - 9. Complete deleteBook(id:)
