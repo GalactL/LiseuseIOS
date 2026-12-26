@@ -210,19 +210,50 @@ struct Bookmark: Identifiable, Codable, Equatable, Hashable, Sendable {
     let pageIndex: Int
     var excerpt: String?
     let createdAt: Date
+    var chapterProgressFraction: Double?
+    var chapterTitle: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case bookID
+        case pageIndex
+        case excerpt
+        case createdAt
+        case chapterProgressFraction
+        case chapterTitle
+    }
 
     init(
         id: UUID = UUID(),
         bookID: UUID,
         pageIndex: Int,
         excerpt: String? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        chapterProgressFraction: Double? = nil,
+        chapterTitle: String? = nil
     ) {
         self.id = id
         self.bookID = bookID
         self.pageIndex = pageIndex
         self.excerpt = excerpt
         self.createdAt = createdAt
+        self.chapterProgressFraction = chapterProgressFraction
+        self.chapterTitle = chapterTitle
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        bookID = try container.decode(UUID.self, forKey: .bookID)
+        pageIndex = try container.decode(Int.self, forKey: .pageIndex)
+        excerpt = try container.decodeIfPresent(String.self, forKey: .excerpt)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        chapterProgressFraction = try container.decodeIfPresent(Double.self, forKey: .chapterProgressFraction)
+        chapterTitle = try container.decodeIfPresent(String.self, forKey: .chapterTitle)
+    }
+
+    var isEPUBBookmark: Bool {
+        chapterProgressFraction != nil || chapterTitle != nil
     }
 }
 

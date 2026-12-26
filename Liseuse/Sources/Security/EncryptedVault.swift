@@ -763,6 +763,56 @@ final class EncryptedVault: @unchecked Sendable {
         try saveCatalogLocked(catalog)
     }
 
+    @discardableResult
+    func addBookmark(_ bookmark: Bookmark) throws -> Bookmark {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        guard catalog.books.contains(where: { $0.id == bookmark.bookID }) else {
+            throw VaultError.fileNotFound
+        }
+        if let existingIndex = catalog.bookmarks.firstIndex(where: { $0.id == bookmark.id }) {
+            catalog.bookmarks[existingIndex] = bookmark
+        } else {
+            catalog.bookmarks.append(bookmark)
+        }
+        try saveCatalogLocked(catalog)
+        return bookmark
+    }
+
+    func deleteBookmark(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        catalog.bookmarks.removeAll { $0.id == id }
+        try saveCatalogLocked(catalog)
+    }
+
+    @discardableResult
+    func addReadingSession(_ session: ReadingSession) throws -> ReadingSession {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard session.activeDurationSeconds.isFinite,
+              session.activeDurationSeconds > 0 else {
+            throw VaultError.catalogEncodingFailure
+        }
+
+        var catalog = try loadCatalogLocked()
+        guard catalog.books.contains(where: { $0.id == session.bookID }) else {
+            throw VaultError.fileNotFound
+        }
+        if let existingIndex = catalog.readingSessions.firstIndex(where: { $0.id == session.id }) {
+            catalog.readingSessions[existingIndex] = session
+        } else {
+            catalog.readingSessions.append(session)
+        }
+        try saveCatalogLocked(catalog)
+        return session
+    }
+
     func setInternetArchiveEnabled(_ enabled: Bool) throws {
         lock.lock()
         defer { lock.unlock() }

@@ -1,11 +1,22 @@
+import PDFKit
 import SwiftUI
 import UIKit
 
 /// Full-screen immersive Kindle-style PDF reader view managing decrypted session lifecycle,
 /// reading themes, left-edge vertical brightness gestures, floating HUD, and display settings.
 struct PDFReaderView: View {
+    private let store: LibraryStore
+
     @State private var readerState: PDFReaderState
+    @State private var sessionTracker: ReadingSessionTracker
     @State private var isDisplaySettingsPresented: Bool = false
+    @State private var activeNavigationTab: ReaderNavigationTab? = nil
+    @State private var isSearchPresented: Bool = false
+    @State private var pdfPageTextCache: [Int: String] = [:]
+    @State private var searchCacheGeneration: Int = 0
+    @State private var bookmarkFeedbackMessage: String? = nil
+    @State private var bookmarkFeedbackShowsViewAction: Bool = false
+    @State private var bookmarkToastTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
 
@@ -14,7 +25,16 @@ struct PDFReaderView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(book: Book, store: LibraryStore) {
+        self.store = store
         _readerState = State(initialValue: PDFReaderState(book: book, store: store))
+        _sessionTracker = State(initialValue: ReadingSessionTracker(bookID: book.id, store: store))
+    }
+
+    private var isCurrentPageBookmarked: Bool {
+        store.bookmarkForPDF(
+            bookID: readerState.bookID,
+            pageIndex: readerState.currentPageIndex
+        ) != nil
     }
 
     private var theme: ReadingTheme {
@@ -94,12 +114,41 @@ struct PDFReaderView: View {
                     state: readerState,
                     onClose: closeReader,
                     onOpenDisplaySettings: {
+                        sessionTracker.registerActivity()
+                        dismissBookmarkToast()
                         isDisplaySettingsPresented = true
+                    },
+                    isCurrentPageBookmarked: isCurrentPageBookmarked,
+                    onToggleBookmark: handleToggleBookmark,
+                    onOpenBookmarks: {
+                        sessionTracker.registerActivity()
+                        dismissBookmarkToast()
+                        activeNavigationTab = .bookmarks
+                    },
+                    onOpenOutline: {
+                        sessionTracker.registerActivity()
+                        dismissBookmarkToast()
+                        activeNavigationTab = .outline
+                    },
+                    onOpenSearch: {
+                        sessionTracker.registerActivity()
+                        dismissBookmarkToast()
+                        isSearchPresented = true
                     }
                 )
                 .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+
+                if let feedbackMessage = bookmarkFeedbackMessage {
+                    VStack {
+                        Spacer(minLength: 0)
+                        bookmarkFeedbackToast(message: feedbackMessage)
+                            .padding(.bottom, readerState.isHUDVisible ? 116 : 32)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .animation(.easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
+            .animation(.easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
         }
         .statusBarHidden(!readerState.isHUDVisible)
         .persistentSystemOverlays(readerState.isHUDVisible ? .automatic : .hidden)
@@ -109,24 +158,115 @@ struct PDFReaderView: View {
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(item: $activeNavigationTab) { tab in
+            ReaderNavigationSheet(
+                theme: readerState.theme,
+                bookFormat: .pdf,
+                initialTab: tab,
+                outlineItems: readerState.outlineItems,
+                bookmarks: store.bookmarks(for: readerState.bookID),
+                currentPDFPageIndex: readerState.currentPageIndex,
+                currentEPUBChapterIndex: nil,
+                onSelectOutline: { destination in
+                    if case .pdfPage(let pageIndex) = destination {
+                        sessionTracker.registerActivity()
+                        readerState.isHUDVisible = false
+                        readerState.goToPage(pageIndex, persist: true)
+                    }
+                },
+                onSelectBookmark: { bookmark in
+                    sessionTracker.registerActivity()
+                    readerState.isHUDVisible = false
+                    readerState.goToPage(bookmark.pageIndex, persist: true)
+                },
+                onDeleteBookmark: { bookmarkID in
+                    sessionTracker.registerActivity()
+                    store.deleteBookmark(id: bookmarkID)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isSearchPresented) {
+            BookSearchSheet(
+                theme: readerState.theme,
+                performSearch: { query in
+                    sessionTracker.registerActivity()
+                    let gen = searchCacheGeneration
+                    let totalPages = readerState.pageCount
+                    let state = readerState
+                    let cacheBox = PDFPageTextCacheBox(pages: pdfPageTextCache)
+                    let found = try await BookSearchEngine.searchPDF(
+                        pageCount: totalPages,
+                        query: query,
+                        pageTextProvider: { pageIndex in
+                            await MainActor.run {
+                                if let cached = cacheBox.pages[pageIndex] {
+                                    return cached
+                                }
+                                guard let text = state.document?.page(at: pageIndex)?.string else {
+                                    return nil
+                                }
+                                cacheBox.pages[pageIndex] = text
+                                return text
+                            }
+                        }
+                    )
+                    if !isDismissing && scenePhase == .active && searchCacheGeneration == gen {
+                        pdfPageTextCache = cacheBox.pages
+                    }
+                    return found
+                },
+                onSelectResult: { result in
+                    if case .pdf(let pageIndex, let matchLocation, let matchLength) = result.target {
+                        sessionTracker.registerActivity()
+                        readerState.jumpToSearchResult(
+                            pageIndex: pageIndex,
+                            matchRangeLocation: matchLocation,
+                            matchRangeLength: matchLength,
+                            query: result.matchedText
+                        )
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .onAppear {
             isDismissing = false
             if let screen = activeScreen() {
                 readerState.brightness = Double(screen.brightness)
             }
+            let tracker = sessionTracker
+            readerState.onUserActivity = { [weak tracker] in
+                tracker?.registerActivity()
+            }
             readerState.open()
+            sessionTracker.start()
         }
         .onDisappear {
             isDismissing = true
+            dismissBookmarkToast()
+            searchCacheGeneration &+= 1
+            pdfPageTextCache.removeAll()
+            sessionTracker.stopAndFlush()
+            readerState.onUserActivity = nil
             readerState.closeSession()
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
-            case .background, .inactive:
+            case .inactive:
+                sessionTracker.handleScenePhaseInactiveOrBackground()
+                readerState.persistReadingState()
+            case .background:
+                sessionTracker.handleScenePhaseInactiveOrBackground()
+                searchCacheGeneration &+= 1
+                pdfPageTextCache.removeAll()
                 readerState.persistReadingState()
             case .active:
                 if !isDismissing {
                     readerState.handleScenePhaseActive()
+                    sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
                 break
@@ -332,10 +472,96 @@ struct PDFReaderView: View {
         .frame(maxWidth: 460)
     }
 
-    // MARK: - Helpers
+    // MARK: - Bookmark Feedback & Helpers
+
+    private func handleToggleBookmark() {
+        sessionTracker.registerActivity()
+        let saved = store.togglePDFBookmark(
+            bookID: readerState.bookID,
+            pageIndex: readerState.currentPageIndex,
+            excerpt: readerState.currentPageExcerpt()
+        )
+        showBookmarkFeedback(added: saved != nil)
+    }
+
+    private func showBookmarkFeedback(added: Bool) {
+        bookmarkToastTask?.cancel()
+        let message = added ? "Marque-page ajouté" : "Marque-page retiré"
+        bookmarkFeedbackMessage = message
+        bookmarkFeedbackShowsViewAction = added
+        UIAccessibility.post(notification: .announcement, argument: message)
+
+        let durationNanos: UInt64 = UIAccessibility.isVoiceOverRunning ? 4_000_000_000 : 2_500_000_000
+        bookmarkToastTask = Task {
+            try? await Task.sleep(nanoseconds: durationNanos)
+            guard !Task.isCancelled else {
+                return
+            }
+            bookmarkFeedbackMessage = nil
+            bookmarkFeedbackShowsViewAction = false
+            bookmarkToastTask = nil
+        }
+    }
+
+    private func dismissBookmarkToast() {
+        bookmarkToastTask?.cancel()
+        bookmarkToastTask = nil
+        bookmarkFeedbackMessage = nil
+        bookmarkFeedbackShowsViewAction = false
+    }
+
+    private func bookmarkFeedbackToast(message: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: bookmarkFeedbackShowsViewAction ? "bookmark.fill" : "bookmark.slash")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(primaryColor)
+                .accessibilityHidden(true)
+
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(primaryColor)
+
+            if bookmarkFeedbackShowsViewAction {
+                Button {
+                    sessionTracker.registerActivity()
+                    dismissBookmarkToast()
+                    activeNavigationTab = .bookmarks
+                } label: {
+                    Text("Voir")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.backgroundColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(primaryColor)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Voir les marque-pages")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(
+            Capsule()
+                .fill(cardBackgroundColor.opacity(0.96))
+        )
+        .overlay(
+            Capsule()
+                .stroke(borderColor, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(theme == .nuit ? 0.35 : 0.1), radius: 10, x: 0, y: 4)
+        .padding(.horizontal, 20)
+    }
 
     private func closeReader() {
         isDismissing = true
+        dismissBookmarkToast()
+        searchCacheGeneration &+= 1
+        pdfPageTextCache.removeAll()
+        sessionTracker.stopAndFlush()
+        readerState.onUserActivity = nil
         readerState.closeSession()
         dismiss()
     }
@@ -345,5 +571,14 @@ struct PDFReaderView: View {
             .compactMap { $0 as? UIWindowScene }
         return windowScenes.first(where: { $0.activationState == .foregroundActive })?.screen
             ?? windowScenes.first?.screen
+    }
+}
+
+@MainActor
+private final class PDFPageTextCacheBox {
+    var pages: [Int: String]
+
+    init(pages: [Int: String]) {
+        self.pages = pages
     }
 }

@@ -36,6 +36,8 @@ struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
 final class LibraryStore {
     private(set) var books: [Book] = []
     private(set) var shelves: [Shelf] = []
+    private(set) var bookmarks: [Bookmark] = []
+    private(set) var readingSessions: [ReadingSession] = []
     private(set) var readerPreferences: ReaderPreferences = .default
     var selectedFilter: LibraryStatusFilter = .all
     var selectedShelfID: UUID? = nil
@@ -150,6 +152,8 @@ final class LibraryStore {
                 }
                 return lhs.createdAt < rhs.createdAt
             }
+            bookmarks = catalog.bookmarks
+            readingSessions = catalog.readingSessions
             readerPreferences = catalog.readerPreferences
             if let selectedShelfID,
                !shelves.contains(where: { $0.id == selectedShelfID }) {
@@ -448,6 +452,218 @@ final class LibraryStore {
         }
     }
 
+    // MARK: - Bookmarks & Reading Sessions
+
+    func bookmarks(for bookID: UUID) -> [Bookmark] {
+        bookmarks
+            .filter { $0.bookID == bookID }
+            .sorted { lhs, rhs in
+                if lhs.pageIndex != rhs.pageIndex {
+                    return lhs.pageIndex < rhs.pageIndex
+                }
+                let lhsFraction = lhs.chapterProgressFraction ?? 0.0
+                let rhsFraction = rhs.chapterProgressFraction ?? 0.0
+                if lhsFraction != rhsFraction {
+                    return lhsFraction < rhsFraction
+                }
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt > rhs.createdAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+    }
+
+    func bookmarkForPDF(bookID: UUID, pageIndex: Int) -> Bookmark? {
+        let safePageIndex = max(0, pageIndex)
+        return bookmarks(for: bookID).first { $0.pageIndex == safePageIndex }
+    }
+
+    func bookmarkForEPUB(
+        bookID: UUID,
+        chapterIndex: Int,
+        chapterProgressFraction: Double,
+        tolerance: Double = 0.06
+    ) -> Bookmark? {
+        let safeChapterIndex = max(0, chapterIndex)
+        let clampedFraction = chapterProgressFraction.isFinite
+            ? min(max(chapterProgressFraction, 0.0), 1.0)
+            : 0.0
+        let safeTolerance = tolerance.isFinite ? max(0.0, tolerance) : 0.0
+
+        return bookmarks
+            .filter { bookmark in
+                guard bookmark.bookID == bookID,
+                      bookmark.pageIndex == safeChapterIndex else {
+                    return false
+                }
+                let fraction = bookmark.chapterProgressFraction ?? 0.0
+                return abs(fraction - clampedFraction) <= safeTolerance
+            }
+            .min { lhs, rhs in
+                let lhsDistance = abs((lhs.chapterProgressFraction ?? 0.0) - clampedFraction)
+                let rhsDistance = abs((rhs.chapterProgressFraction ?? 0.0) - clampedFraction)
+                if lhsDistance != rhsDistance {
+                    return lhsDistance < rhsDistance
+                }
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt > rhs.createdAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+    }
+
+    @discardableResult
+    func togglePDFBookmark(
+        bookID: UUID,
+        pageIndex: Int,
+        excerpt: String? = nil,
+        createdAt: Date = Date()
+    ) -> Bookmark? {
+        guard let vault else {
+            return nil
+        }
+
+        let safePageIndex = max(0, pageIndex)
+        if let existing = bookmarkForPDF(bookID: bookID, pageIndex: safePageIndex) {
+            do {
+                try vault.deleteBookmark(id: existing.id)
+                errorMessage = nil
+                reload()
+            } catch {
+                errorMessage = Self.localizedMessage(for: error)
+                VaultLogger.error("Failed to remove PDF bookmark", code: "remove_pdf_bookmark")
+            }
+            return nil
+        }
+
+        let bookmark = Bookmark(
+            bookID: bookID,
+            pageIndex: safePageIndex,
+            excerpt: Self.normalizedBookmarkExcerpt(excerpt),
+            createdAt: createdAt
+        )
+
+        do {
+            let saved = try vault.addBookmark(bookmark)
+            errorMessage = nil
+            reload()
+            return saved
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to save PDF bookmark", code: "add_pdf_bookmark")
+            return nil
+        }
+    }
+
+    @discardableResult
+    func toggleEPUBBookmark(
+        bookID: UUID,
+        chapterIndex: Int,
+        chapterProgressFraction: Double,
+        chapterTitle: String? = nil,
+        excerpt: String? = nil,
+        createdAt: Date = Date()
+    ) -> Bookmark? {
+        guard let vault else {
+            return nil
+        }
+
+        let safeChapterIndex = max(0, chapterIndex)
+        let clampedFraction = chapterProgressFraction.isFinite
+            ? min(max(chapterProgressFraction, 0.0), 1.0)
+            : 0.0
+
+        if let existing = bookmarkForEPUB(
+            bookID: bookID,
+            chapterIndex: safeChapterIndex,
+            chapterProgressFraction: clampedFraction,
+            tolerance: 0.06
+        ) {
+            do {
+                try vault.deleteBookmark(id: existing.id)
+                errorMessage = nil
+                reload()
+            } catch {
+                errorMessage = Self.localizedMessage(for: error)
+                VaultLogger.error("Failed to remove EPUB bookmark", code: "remove_epub_bookmark")
+            }
+            return nil
+        }
+
+        let trimmedChapterTitle = chapterTitle?
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let normalizedChapterTitle = (trimmedChapterTitle?.isEmpty == false) ? trimmedChapterTitle : nil
+
+        let bookmark = Bookmark(
+            bookID: bookID,
+            pageIndex: safeChapterIndex,
+            excerpt: Self.normalizedBookmarkExcerpt(excerpt),
+            createdAt: createdAt,
+            chapterProgressFraction: clampedFraction,
+            chapterTitle: normalizedChapterTitle
+        )
+
+        do {
+            let saved = try vault.addBookmark(bookmark)
+            errorMessage = nil
+            reload()
+            return saved
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to save EPUB bookmark", code: "add_epub_bookmark")
+            return nil
+        }
+    }
+
+    func deleteBookmark(id: UUID) {
+        guard let vault else {
+            return
+        }
+        do {
+            try vault.deleteBookmark(id: id)
+            errorMessage = nil
+            reload()
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to delete bookmark", code: "delete_bookmark")
+        }
+    }
+
+    @discardableResult
+    func recordReadingSession(
+        bookID: UUID,
+        startedAt: Date,
+        endedAt: Date,
+        activeDurationSeconds: TimeInterval
+    ) -> ReadingSession? {
+        guard let vault,
+              activeDurationSeconds.isFinite,
+              activeDurationSeconds >= 1.0 else {
+            return nil
+        }
+
+        let clampedEndedAt = max(startedAt, endedAt)
+        let session = ReadingSession(
+            bookID: bookID,
+            startedAt: startedAt,
+            endedAt: clampedEndedAt,
+            activeDurationSeconds: activeDurationSeconds
+        )
+
+        do {
+            let saved = try vault.addReadingSession(session)
+            errorMessage = nil
+            reload()
+            return saved
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to persist reading session", code: "record_reading_session")
+            return nil
+        }
+    }
+
     // MARK: - Shelf Operations
 
     @discardableResult
@@ -549,6 +765,8 @@ final class LibraryStore {
         thumbnailCache.removeAll()
         books = []
         shelves = []
+        bookmarks = []
+        readingSessions = []
         readerPreferences = .default
         selectedShelfID = nil
         selectedBookToOpen = nil
@@ -658,6 +876,26 @@ final class LibraryStore {
         }
 
         return firstComponent.hasSuffix("-Inbox") && firstComponent.count > "-Inbox".count
+    }
+
+    private static func normalizedBookmarkExcerpt(_ raw: String?) -> String? {
+        guard let raw else {
+            return nil
+        }
+        let collapsed = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !collapsed.isEmpty else {
+            return nil
+        }
+        let maxLength = 160
+        guard collapsed.count > maxLength else {
+            return collapsed
+        }
+        let prefix = String(collapsed.prefix(maxLength - 1))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix + "…"
     }
 
     private static func localizedMessage(for error: Error) -> String {

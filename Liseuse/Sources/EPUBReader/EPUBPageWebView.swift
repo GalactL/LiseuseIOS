@@ -15,6 +15,8 @@ struct EPUBPageWebView: UIViewRepresentable {
     let pendingChapterLoadStartsAtEnd: Bool
     let typography: EPUBTypographySettings
     let previousPageTrigger: Int
+    let pendingFragmentJump: EPUBFragmentJumpRequest?
+    let pendingSearchHighlight: EPUBSearchHighlightRequest?
 
     @MainActor
     init(state: EPUBReaderState, twoColumns: Bool) {
@@ -32,6 +34,8 @@ struct EPUBPageWebView: UIViewRepresentable {
         self.pendingChapterLoadStartsAtEnd = state.pendingChapterLoadStartsAtEnd
         self.typography = state.typographySettings(twoColumns: twoColumns)
         self.previousPageTrigger = previousPageTrigger
+        self.pendingFragmentJump = state.pendingFragmentJump
+        self.pendingSearchHighlight = state.pendingSearchHighlight
     }
 
     func makeCoordinator() -> Coordinator {
@@ -75,7 +79,9 @@ struct EPUBPageWebView: UIViewRepresentable {
             chapterProgressFraction: chapterProgressFraction,
             pendingChapterLoadStartsAtEnd: pendingChapterLoadStartsAtEnd,
             typography: typography,
-            previousPageTrigger: previousPageTrigger
+            previousPageTrigger: previousPageTrigger,
+            pendingFragmentJump: pendingFragmentJump,
+            pendingSearchHighlight: pendingSearchHighlight
         )
 
         return container
@@ -89,7 +95,9 @@ struct EPUBPageWebView: UIViewRepresentable {
             chapterProgressFraction: chapterProgressFraction,
             pendingChapterLoadStartsAtEnd: pendingChapterLoadStartsAtEnd,
             typography: typography,
-            previousPageTrigger: previousPageTrigger
+            previousPageTrigger: previousPageTrigger,
+            pendingFragmentJump: pendingFragmentJump,
+            pendingSearchHighlight: pendingSearchHighlight
         )
     }
 
@@ -205,6 +213,12 @@ extension EPUBPageWebView {
         private var pendingTargetFraction: Double = 0.0
         private var pendingStartAtEnd: Bool = false
         private var pendingFragment: String? = nil
+        private var pendingFragmentJumpID: UUID? = nil
+        private var lastHandledFragmentJumpID: UUID? = nil
+
+        private var pendingHighlight: EPUBSearchHighlightRequest? = nil
+        private var lastHandledSearchHighlightID: UUID? = nil
+        private var highlightCleanupTask: Task<Void, Never>? = nil
 
         private var lastPreviousPageTrigger: Int = 0
         private var loadGeneration: UInt64 = 0
@@ -235,6 +249,10 @@ extension EPUBPageWebView {
 
         func tearDown() {
             loadGeneration &+= 1
+            highlightCleanupTask?.cancel()
+            highlightCleanupTask = nil
+            pendingHighlight = nil
+            pendingFragmentJumpID = nil
             containerView?.onLayoutSizeChange = nil
 
             if let webView {
@@ -272,7 +290,9 @@ extension EPUBPageWebView {
             chapterProgressFraction: Double,
             pendingChapterLoadStartsAtEnd: Bool,
             typography: EPUBTypographySettings,
-            previousPageTrigger: Int
+            previousPageTrigger: Int,
+            pendingFragmentJump: EPUBFragmentJumpRequest?,
+            pendingSearchHighlight: EPUBSearchHighlightRequest?
         ) {
             guard let webView, let containerView else {
                 return
@@ -286,6 +306,9 @@ extension EPUBPageWebView {
 
             guard let session, !session.isClosed, let package = session.package else {
                 loadGeneration &+= 1
+                highlightCleanupTask?.cancel()
+                highlightCleanupTask = nil
+                pendingHighlight = nil
                 webView.stopLoading()
                 loadedSession = nil
                 loadedChapterIndex = nil
@@ -297,7 +320,38 @@ extension EPUBPageWebView {
             let sessionChanged = loadedSession !== session
             let chapterChanged = loadedChapterIndex != chapterIndex
 
+            var immediateFragmentJump: EPUBFragmentJumpRequest? = nil
+            if let fragmentJump = pendingFragmentJump,
+               fragmentJump.id != lastHandledFragmentJumpID {
+                lastHandledFragmentJumpID = fragmentJump.id
+                if sessionChanged || chapterChanged || !isChapterLoaded || needsInitialPaginationAfterLayout {
+                    pendingFragment = fragmentJump.fragment
+                    pendingFragmentJumpID = fragmentJump.id
+                } else if loadedChapterIndex == fragmentJump.chapterIndex {
+                    immediateFragmentJump = fragmentJump
+                }
+            }
+
+            var immediateSearchHighlight: EPUBSearchHighlightRequest? = nil
+            if let highlight = pendingSearchHighlight,
+               highlight.id != lastHandledSearchHighlightID {
+                lastHandledSearchHighlightID = highlight.id
+                highlightCleanupTask?.cancel()
+                highlightCleanupTask = nil
+                if sessionChanged || chapterChanged || !isChapterLoaded || needsInitialPaginationAfterLayout {
+                    pendingHighlight = highlight
+                } else if loadedChapterIndex == highlight.chapterIndex {
+                    pendingHighlight = nil
+                    immediateSearchHighlight = highlight
+                }
+            }
+
             if sessionChanged || chapterChanged {
+                highlightCleanupTask?.cancel()
+                highlightCleanupTask = nil
+                if pendingHighlight?.chapterIndex != chapterIndex {
+                    pendingHighlight = nil
+                }
                 loadedSession = session
                 loadedChapterIndex = chapterIndex
                 pendingTargetFraction = chapterProgressFraction
@@ -310,9 +364,14 @@ extension EPUBPageWebView {
                 return
             }
 
-            if typographyChanged && isChapterLoaded {
-                reapplyTypographyAndLayout(animated: false)
-            } else if isChapterLoaded && !needsInitialPaginationAfterLayout {
+            if let immediateFragmentJump {
+                scrollToFragmentInCurrentChapter(
+                    immediateFragmentJump.fragment,
+                    jumpID: immediateFragmentJump.id
+                )
+            } else if typographyChanged && isChapterLoaded {
+                reapplyTypographyAndLayout()
+            } else if isChapterLoaded && !needsInitialPaginationAfterLayout && immediateSearchHighlight == nil {
                 // Handle external seeks (e.g. progress slider) within the same chapter
                 let statePaginationWasReset = state.totalPagesInChapter != totalPages
                     || state.currentPageInChapter != currentPageIndex
@@ -325,6 +384,19 @@ extension EPUBPageWebView {
                         ? 0
                         : min(max(Int((chapterProgressFraction * Double(totalPages - 1)).rounded()), 0), totalPages - 1)
                     jumpToPage(targetPage, animated: false, persist: true)
+                }
+            }
+
+            if let immediateSearchHighlight {
+                let capturedGeneration = loadGeneration
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == capturedGeneration else {
+                        return
+                    }
+                    await self.applySearchHighlight(
+                        immediateSearchHighlight,
+                        generation: capturedGeneration
+                    )
                 }
             }
 
@@ -502,6 +574,16 @@ extension EPUBPageWebView {
             let capturedGeneration = loadGeneration
             let fragment = pendingFragment
             pendingFragment = nil
+            let fragmentJumpID = pendingFragmentJumpID
+            pendingFragmentJumpID = nil
+            let highlightToApply: EPUBSearchHighlightRequest?
+            if let stagedHighlight = pendingHighlight,
+               stagedHighlight.chapterIndex == loadedChapterIndex {
+                highlightToApply = stagedHighlight
+                pendingHighlight = nil
+            } else {
+                highlightToApply = nil
+            }
             let startAtEnd = pendingStartAtEnd
             let targetFraction = pendingTargetFraction
 
@@ -517,6 +599,18 @@ extension EPUBPageWebView {
                     persistResult: true,
                     generation: capturedGeneration
                 )
+                guard self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                if let fragmentJumpID {
+                    self.state.clearPendingFragmentJump(id: fragmentJumpID)
+                }
+                if let highlightToApply {
+                    await self.applySearchHighlight(
+                        highlightToApply,
+                        generation: capturedGeneration
+                    )
+                }
                 guard self.loadGeneration == capturedGeneration, let webView = self.webView else {
                     return
                 }
@@ -571,12 +665,11 @@ extension EPUBPageWebView {
             if needsInitialPaginationAfterLayout {
                 performInitialChapterPaginationIfReady()
             } else {
-                reapplyTypographyAndLayout(animated: false)
+                reapplyTypographyAndLayout()
             }
         }
 
-        private func reapplyTypographyAndLayout(animated: Bool) {
-            _ = animated
+        private func reapplyTypographyAndLayout() {
             let capturedGeneration = loadGeneration
             let css = EPUBContentSanitizer.buildReaderCSS(currentTypography)
             let anchor = reflowAnchorFraction
@@ -790,7 +883,7 @@ extension EPUBPageWebView {
             }
         }
 
-        private func scrollToFragmentInCurrentChapter(_ fragment: String) {
+        private func scrollToFragmentInCurrentChapter(_ fragment: String, jumpID: UUID? = nil) {
             let capturedGeneration = loadGeneration
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == capturedGeneration else {
@@ -804,7 +897,325 @@ extension EPUBPageWebView {
                     persistResult: true,
                     generation: capturedGeneration
                 )
+                if let jumpID, self.loadGeneration == capturedGeneration {
+                    self.state.clearPendingFragmentJump(id: jumpID)
+                }
             }
+        }
+
+        private func applySearchHighlight(
+            _ highlight: EPUBSearchHighlightRequest,
+            generation: UInt64
+        ) async {
+            guard let webView, isChapterLoaded, loadGeneration == generation else {
+                return
+            }
+
+            let payload: [String: Any] = [
+                "query": highlight.query,
+                "occurrenceIndex": max(0, highlight.occurrenceIndexInChapter),
+                "currentPage": currentPageIndex,
+                "totalPages": max(1, totalPages),
+                "stride": max(1.0, currentPageStride)
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                state.clearPendingSearchHighlight(id: highlight.id)
+                return
+            }
+
+            let script = """
+            (function(params) {
+              var existing = document.querySelectorAll('mark.liseuse-search-highlight');
+              for (var u = 0; u < existing.length; u++) {
+                var oldMark = existing[u];
+                var oldParent = oldMark.parentNode;
+                if (oldParent) {
+                  while (oldMark.firstChild) {
+                    oldParent.insertBefore(oldMark.firstChild, oldMark);
+                  }
+                  oldParent.removeChild(oldMark);
+                  oldParent.normalize();
+                }
+              }
+
+              if (!document.body) {
+                return { found: false, page: 0 };
+              }
+
+              function foldText(str) {
+                return str
+                  .replace(/\\u0153/g, 'oe').replace(/\\u0152/g, 'oe')
+                  .replace(/\\u00E6/g, 'ae').replace(/\\u00C6/g, 'ae')
+                  .normalize('NFD')
+                  .replace(/[\\u0300-\\u036f]/g, '')
+                  .toLowerCase();
+              }
+
+              var foldedQuery = foldText(String(params.query || '')).replace(/\\s+/g, ' ').trim();
+              if (!foldedQuery) {
+                return { found: false, page: 0 };
+              }
+
+              var skipTags = { SCRIPT: true, STYLE: true, NOSCRIPT: true };
+              var blockTags = {
+                ADDRESS: true, ARTICLE: true, ASIDE: true, BLOCKQUOTE: true, BODY: true,
+                BR: true, CAPTION: true, DD: true, DIV: true, DL: true, DT: true,
+                FIGCAPTION: true, FIGURE: true, FOOTER: true, H1: true, H2: true, H3: true,
+                H4: true, H5: true, H6: true, HEADER: true, HR: true, LI: true, MAIN: true,
+                NAV: true, OL: true, P: true, PRE: true, SECTION: true, TABLE: true,
+                TBODY: true, TD: true, TFOOT: true, TH: true, THEAD: true, TR: true, UL: true
+              };
+
+              function isInsideSkipped(node) {
+                var cur = node.parentNode;
+                while (cur && cur !== document.body) {
+                  if (cur.nodeType === 1 && skipTags[cur.tagName]) {
+                    return true;
+                  }
+                  cur = cur.parentNode;
+                }
+                return false;
+              }
+
+              function nearestBlock(node) {
+                var cur = node.parentNode;
+                while (cur && cur !== document.body) {
+                  if (cur.nodeType === 1 && blockTags[cur.tagName]) {
+                    return cur;
+                  }
+                  cur = cur.parentNode;
+                }
+                return document.body;
+              }
+
+              var foldedChars = [];
+              var charMap = [];
+              var lastBlock = null;
+              var pendingBreak = false;
+
+              function emitVirtualSpace() {
+                if (foldedChars.length > 0 && foldedChars[foldedChars.length - 1] !== ' ') {
+                  foldedChars.push(' ');
+                  charMap.push({ node: null, start: 0, end: 0 });
+                }
+              }
+
+              var walker = document.createTreeWalker(
+                document.body,
+                NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+              );
+
+              var current;
+              while ((current = walker.nextNode())) {
+                if (current.nodeType === 1) {
+                  if (blockTags[current.tagName]) {
+                    pendingBreak = true;
+                  }
+                  continue;
+                }
+                if (isInsideSkipped(current)) {
+                  continue;
+                }
+
+                var raw = current.nodeValue || '';
+                if (!raw.length) {
+                  continue;
+                }
+
+                var blk = nearestBlock(current);
+                if (lastBlock !== null && blk !== lastBlock) {
+                  pendingBreak = true;
+                }
+                if (pendingBreak) {
+                  emitVirtualSpace();
+                  pendingBreak = false;
+                }
+                lastBlock = blk;
+
+                var i = 0;
+                while (i < raw.length) {
+                  var code = raw.charCodeAt(i);
+                  if (code < 0x80) {
+                    if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11) {
+                      if (foldedChars.length > 0 && foldedChars[foldedChars.length - 1] !== ' ') {
+                        foldedChars.push(' ');
+                        charMap.push({ node: current, start: i, end: i + 1 });
+                      }
+                    } else {
+                      foldedChars.push(String.fromCharCode(code >= 65 && code <= 90 ? code + 32 : code));
+                      charMap.push({ node: current, start: i, end: i + 1 });
+                    }
+                    i += 1;
+                    continue;
+                  }
+                  var step = 1;
+                  if (code >= 0xD800 && code <= 0xDBFF && i + 1 < raw.length) {
+                    var nextCode = raw.charCodeAt(i + 1);
+                    if (nextCode >= 0xDC00 && nextCode <= 0xDFFF) {
+                      step = 2;
+                    }
+                  }
+                  var ch = raw.slice(i, i + step);
+                  if (/^\\s+$/.test(ch)) {
+                    if (foldedChars.length > 0 && foldedChars[foldedChars.length - 1] !== ' ') {
+                      foldedChars.push(' ');
+                      charMap.push({ node: current, start: i, end: i + step });
+                    }
+                  } else {
+                    var folded = foldText(ch);
+                    if (!folded.length) {
+                      if (charMap.length > 0 && charMap[charMap.length - 1].node === current) {
+                        charMap[charMap.length - 1].end = i + step;
+                      }
+                    } else {
+                      for (var f = 0; f < folded.length; f++) {
+                        foldedChars.push(folded.charAt(f));
+                        charMap.push({ node: current, start: i, end: i + step });
+                      }
+                    }
+                  }
+                  i += step;
+                }
+              }
+
+              var foldedStream = foldedChars.join('');
+              var matches = [];
+              var searchPos = 0;
+              var qLen = foldedQuery.length;
+              while (searchPos <= foldedStream.length - qLen) {
+                var foundAt = foldedStream.indexOf(foldedQuery, searchPos);
+                if (foundAt === -1) {
+                  break;
+                }
+                matches.push(foundAt);
+                searchPos = foundAt + Math.max(1, qLen);
+              }
+
+              if (!matches.length) {
+                return { found: false, page: 0 };
+              }
+
+              var targetOcc = Math.max(0, params.occurrenceIndex | 0);
+              var matchStart = matches[targetOcc < matches.length ? targetOcc : 0];
+              var matchEnd = matchStart + qLen - 1;
+
+              var segments = [];
+              for (var k = matchStart; k <= matchEnd && k < charMap.length; k++) {
+                var entry = charMap[k];
+                if (!entry.node) {
+                  continue;
+                }
+                if (segments.length > 0 && segments[segments.length - 1].node === entry.node) {
+                  segments[segments.length - 1].end = Math.max(segments[segments.length - 1].end, entry.end);
+                } else {
+                  segments.push({ node: entry.node, start: entry.start, end: entry.end });
+                }
+              }
+
+              if (!segments.length) {
+                return { found: false, page: 0 };
+              }
+
+              var firstMark = null;
+              for (var s = segments.length - 1; s >= 0; s--) {
+                var seg = segments[s];
+                var range = document.createRange();
+                range.setStart(seg.node, seg.start);
+                range.setEnd(seg.node, seg.end);
+                var mark = document.createElement('mark');
+                mark.className = 'liseuse-search-highlight';
+                mark.style.background = 'rgba(232, 185, 49, 0.48)';
+                mark.style.color = 'inherit';
+                mark.style.borderRadius = '3px';
+                try {
+                  range.surroundContents(mark);
+                } catch (e) {
+                  var frag = range.extractContents();
+                  mark.appendChild(frag);
+                  range.insertNode(mark);
+                }
+                firstMark = mark;
+              }
+
+              if (!firstMark) {
+                return { found: false, page: 0 };
+              }
+
+              var stride = Math.max(1, params.stride || 320);
+              var curPage = Math.max(0, params.currentPage | 0);
+              var totPages = Math.max(1, params.totalPages | 0);
+              var rect = firstMark.getBoundingClientRect();
+              var absLeft = rect.left + curPage * stride;
+              var targetPage = Math.min(Math.max(Math.floor(Math.max(0, absLeft) / stride), 0), totPages - 1);
+              document.body.style.transition = 'none';
+              document.body.style.transform = 'translate3d(' + (-targetPage * stride) + 'px, 0px, 0px)';
+              return { found: true, page: targetPage };
+            })(\(jsonPayload));
+            """
+
+            do {
+                let rawResult = try await webView.evaluateJavaScript(
+                    script,
+                    in: nil,
+                    contentWorld: .defaultClient
+                )
+                guard loadGeneration == generation else {
+                    return
+                }
+                guard let dict = rawResult as? [String: Any],
+                      let found = dict["found"] as? Bool,
+                      found else {
+                    state.clearPendingSearchHighlight(id: highlight.id)
+                    return
+                }
+
+                let targetPage = (dict["page"] as? NSNumber)?.intValue ?? currentPageIndex
+                jumpToPage(targetPage, animated: false, persist: true)
+
+                let highlightID = highlight.id
+                highlightCleanupTask?.cancel()
+                highlightCleanupTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard !Task.isCancelled,
+                          let self,
+                          self.loadGeneration == generation else {
+                        return
+                    }
+                    await self.clearSearchHighlightsInDOM()
+                    self.state.clearPendingSearchHighlight(id: highlightID)
+                }
+            } catch {
+                VaultLogger.error("Failed to run EPUB search highlight script", code: "epub_search_highlight_js")
+                state.clearPendingSearchHighlight(id: highlight.id)
+            }
+        }
+
+        private func clearSearchHighlightsInDOM() async {
+            guard let webView else {
+                return
+            }
+            let cleanupScript = """
+            (function() {
+              var marks = document.querySelectorAll('mark.liseuse-search-highlight');
+              for (var i = 0; i < marks.length; i++) {
+                var mark = marks[i];
+                var parent = mark.parentNode;
+                if (parent) {
+                  while (mark.firstChild) {
+                    parent.insertBefore(mark.firstChild, mark);
+                  }
+                  parent.removeChild(mark);
+                  parent.normalize();
+                }
+              }
+              return true;
+            })();
+            """
+            _ = try? await webView.evaluateJavaScript(
+                cleanupScript,
+                in: nil,
+                contentWorld: .defaultClient
+            )
         }
 
         private func jumpToPage(_ targetPage: Int, animated: Bool, persist: Bool) {
@@ -863,6 +1274,7 @@ extension EPUBPageWebView {
             guard isChapterLoaded else {
                 return
             }
+            state.onUserActivity?()
             if currentPageIndex < totalPages - 1 {
                 jumpToPage(currentPageIndex + 1, animated: true, persist: true)
             } else if state.canGoToNextChapter {
@@ -874,6 +1286,7 @@ extension EPUBPageWebView {
             guard isChapterLoaded else {
                 return
             }
+            state.onUserActivity?()
             if currentPageIndex > 0 {
                 jumpToPage(currentPageIndex - 1, animated: true, persist: true)
             } else if state.canGoToPreviousChapter {
@@ -923,6 +1336,8 @@ extension EPUBPageWebView {
             guard recognizer.state == .ended, let webView else {
                 return
             }
+
+            state.onUserActivity?()
 
             let location = recognizer.location(in: webView)
             let containerWidth = webView.bounds.width
@@ -983,6 +1398,7 @@ extension EPUBPageWebView {
             guard recognizer.state == .ended else {
                 return
             }
+            state.onUserActivity?()
             if state.isHUDVisible {
                 state.isHUDVisible = false
             }
@@ -993,6 +1409,7 @@ extension EPUBPageWebView {
             guard recognizer.state == .ended else {
                 return
             }
+            state.onUserActivity?()
             if state.isHUDVisible {
                 state.isHUDVisible = false
             }

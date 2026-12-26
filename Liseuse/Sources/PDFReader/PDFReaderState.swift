@@ -3,6 +3,14 @@ import Foundation
 import Observation
 import PDFKit
 
+struct PDFSearchHighlightRequest: Equatable, Sendable {
+    let id: UUID
+    let pageIndex: Int
+    let matchRangeLocation: Int
+    let matchRangeLength: Int
+    let query: String
+}
+
 @MainActor
 @Observable
 final class PDFReaderState {
@@ -13,6 +21,7 @@ final class PDFReaderState {
     private(set) var session: DecryptedPDFSession?
     private(set) var pageCount: Int
     private(set) var currentPageIndex: Int
+    private(set) var outlineItems: [ReaderOutlineItem] = []
 
     var theme: ReadingTheme
     var autoCropMargins: Bool
@@ -23,9 +32,11 @@ final class PDFReaderState {
     var isZoomed: Bool = false
     var brightness: Double = 0.5
     var isAdjustingBrightness: Bool = false
+    var pendingSearchHighlight: PDFSearchHighlightRequest? = nil
     var errorMessage: String? = nil
 
     let marginCropper = PDFMarginCropper()
+    @ObservationIgnored var onUserActivity: (@MainActor () -> Void)? = nil
 
     private let openSessionClosure: @MainActor (UUID) throws -> DecryptedPDFSession
     private let persistBookStateClosure: @MainActor (
@@ -164,11 +175,13 @@ final class PDFReaderState {
             session = openedSession
             pageCount = max(1, pdfDocument.pageCount)
             currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
+            outlineItems = PDFOutlineExtractor.extract(from: pdfDocument)
             hasOpenedSession = true
             errorMessage = nil
             persistCurrentBookState()
         } catch {
             session = nil
+            outlineItems = []
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to open decrypted PDF session", code: "pdf_open")
         }
@@ -181,6 +194,8 @@ final class PDFReaderState {
         }
         session?.close()
         session = nil
+        outlineItems = []
+        pendingSearchHighlight = nil
         hasOpenedSession = false
         marginCropper.clearCache()
     }
@@ -204,10 +219,12 @@ final class PDFReaderState {
             session = reopenedSession
             pageCount = max(1, pdfDocument.pageCount)
             currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
+            outlineItems = PDFOutlineExtractor.extract(from: pdfDocument)
             hasOpenedSession = true
             errorMessage = nil
         } catch {
             session = nil
+            outlineItems = []
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to reopen decrypted PDF session on foreground", code: "pdf_reopen")
         }
@@ -216,6 +233,7 @@ final class PDFReaderState {
     // MARK: - Navigation & Touch Interactions
 
     func goToPage(_ index: Int, persist: Bool = true) {
+        onUserActivity?()
         guard pageCount > 0 else {
             return
         }
@@ -227,6 +245,38 @@ final class PDFReaderState {
         if persist {
             persistCurrentBookState()
         }
+    }
+
+    func jumpToSearchResult(
+        pageIndex: Int,
+        matchRangeLocation: Int,
+        matchRangeLength: Int,
+        query: String
+    ) {
+        onUserActivity?()
+        guard pageCount > 0 else {
+            return
+        }
+        let clampedPage = Self.clampedPageIndex(pageIndex, pageCount: pageCount)
+        goToPage(clampedPage, persist: true)
+        isHUDVisible = false
+        pendingSearchHighlight = PDFSearchHighlightRequest(
+            id: UUID(),
+            pageIndex: clampedPage,
+            matchRangeLocation: max(0, matchRangeLocation),
+            matchRangeLength: max(0, matchRangeLength),
+            query: query
+        )
+    }
+
+    func clearPendingSearchHighlight(id: UUID) {
+        if pendingSearchHighlight?.id == id {
+            pendingSearchHighlight = nil
+        }
+    }
+
+    func currentPageExcerpt() -> String? {
+        BookSearchEngine.makePDFExcerpt(from: document?.page(at: currentPageIndex)?.string)
     }
 
     func nextPage(step: Int = 1) {
@@ -246,6 +296,7 @@ final class PDFReaderState {
     }
 
     func handleTap(at x: CGFloat, containerWidth: CGFloat, step: Int = 1) {
+        onUserActivity?()
         let zone = PDFTouchZone.resolve(tapX: x, containerWidth: containerWidth)
         if isZoomed {
             if zone == .toggleHUD {
@@ -273,15 +324,18 @@ final class PDFReaderState {
     // MARK: - HUD & Preferences
 
     func toggleHUD() {
+        onUserActivity?()
         isHUDVisible.toggle()
     }
 
     func setTheme(_ newTheme: ReadingTheme) {
+        onUserActivity?()
         theme = newTheme
         persistCurrentBookState()
     }
 
     func toggleAutoCropMargins() {
+        onUserActivity?()
         autoCropMargins.toggle()
         persistCurrentBookState()
     }
