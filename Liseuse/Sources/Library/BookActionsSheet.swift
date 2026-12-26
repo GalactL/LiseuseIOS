@@ -59,7 +59,7 @@ private struct BookActionsHostModifier: ViewModifier {
     let onOpenBook: ((Book) -> Void)?
     let onOpenShelvesManager: (() -> Void)?
     let onDidRename: ((Book) -> Void)?
-    let onDidDelete: ((Book) -> Void)?
+    let onDidDelete: (() -> Void)?
 
     @State private var pendingFollowUp: BookActionFollowUp? = nil
     @State private var bookForDetails: Book? = nil
