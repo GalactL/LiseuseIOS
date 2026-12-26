@@ -368,6 +368,41 @@ final class LibraryStore {
         }
     }
 
+    // MARK: - EPUB Reader Session & Persistence
+
+    func openEPUBSession(for bookID: UUID) throws -> DecryptedEPUBSession {
+        guard let vault else {
+            throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
+        }
+        let data = try vault.loadEPUBData(bookID: bookID)
+        return try DecryptedEPUBSession(bookID: bookID, data: data)
+    }
+
+    func saveEPUBReadingState(
+        bookID: UUID,
+        currentChapterIndex: Int,
+        chapterProgressFraction: Double,
+        preferredTheme: ReadingTheme,
+        openedAt: Date = Date()
+    ) {
+        mutateBook(id: bookID) { book in
+            let clampedChapter = min(max(currentChapterIndex, 0), max(0, book.pageCount - 1))
+            let clampedFraction = chapterProgressFraction.isFinite
+                ? min(max(chapterProgressFraction, 0.0), 1.0)
+                : 0.0
+            book.currentChapterIndex = clampedChapter
+            book.chapterProgressFraction = clampedFraction
+            book.preferredTheme = preferredTheme
+            book.lastOpenedAt = openedAt
+            book.status = EPUBReadingMetrics.automaticStatus(
+                chapterIndex: clampedChapter,
+                chapterCount: book.pageCount,
+                chapterProgressFraction: clampedFraction,
+                hasBeenOpened: true
+            )
+        }
+    }
+
     func updateReaderPreferences(_ transform: (inout ReaderPreferences) -> Void) {
         guard let vault else {
             errorMessage = isKeyMismatch
