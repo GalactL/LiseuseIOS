@@ -173,7 +173,8 @@ enum BookSearchEngine {
         pageTextProvider: @Sendable (Int) async -> String?
     ) async throws -> [BookSearchResult] {
         let normalizedQuery = normalizeQuery(query)
-        guard !normalizedQuery.isEmpty,
+        let searchableQuery = unfoldSearchLigatures(normalizedQuery)
+        guard !searchableQuery.isEmpty,
               pageCount > 0,
               maxResults > 0,
               maxMatchesPerPage > 0 else {
@@ -198,46 +199,88 @@ enum BookSearchEngine {
 
             try Task.checkCancellation()
 
-            let nsText = rawPageText as NSString
-            let textLength = nsText.length
+            let projection = buildPDFSearchProjection(from: rawPageText)
+            let searchableLength = projection.searchableNSString.length
+            guard searchableLength > 0 else {
+                continue
+            }
+
+            let rawLengthTotal = (rawPageText as NSString).length
+            let collapsedLengthTotal = projection.collapsedNSString.length
             var searchLocation = 0
             var matchesOnPage = 0
 
-            while searchLocation < textLength,
+            while searchLocation < searchableLength,
                   matchesOnPage < maxMatchesPerPage,
                   results.count < maxResults {
                 let remainingRange = NSRange(
                     location: searchLocation,
-                    length: textLength - searchLocation
+                    length: searchableLength - searchLocation
                 )
-                let matchRange = nsText.range(
-                    of: normalizedQuery,
+                let searchableMatchRange = projection.searchableNSString.range(
+                    of: searchableQuery,
                     options: searchOptions,
                     range: remainingRange
                 )
-                guard matchRange.location != NSNotFound,
-                      matchRange.length > 0 else {
+                guard searchableMatchRange.location != NSNotFound,
+                      searchableMatchRange.length > 0 else {
                     break
                 }
 
-                let snippet = buildSnippet(in: nsText, matchRange: matchRange)
+                let startIndex = searchableMatchRange.location
+                let endIndex = startIndex + searchableMatchRange.length - 1
+                guard startIndex >= 0,
+                      endIndex < projection.rawStartOffsets.count,
+                      endIndex < projection.rawEndOffsets.count,
+                      endIndex < projection.collapsedStartOffsets.count,
+                      endIndex < projection.collapsedEndOffsets.count else {
+                    break
+                }
+
+                let rawLocation = projection.rawStartOffsets[startIndex]
+                let rawEnd = projection.rawEndOffsets[endIndex]
+                let rawLength = max(1, rawEnd - rawLocation)
+                guard rawLocation >= 0,
+                      rawLocation < rawLengthTotal,
+                      rawLocation + rawLength <= rawLengthTotal else {
+                    searchLocation = startIndex + max(1, searchableMatchRange.length)
+                    continue
+                }
+
+                let collapsedLocation = projection.collapsedStartOffsets[startIndex]
+                let collapsedEnd = projection.collapsedEndOffsets[endIndex]
+                let collapsedLength = max(1, collapsedEnd - collapsedLocation)
+                guard collapsedLocation >= 0,
+                      collapsedLocation + collapsedLength <= collapsedLengthTotal else {
+                    searchLocation = startIndex + max(1, searchableMatchRange.length)
+                    continue
+                }
+
+                let collapsedMatchRange = NSRange(
+                    location: collapsedLocation,
+                    length: collapsedLength
+                )
+                let snippet = buildSnippet(
+                    in: projection.collapsedNSString,
+                    matchRange: collapsedMatchRange
+                )
                 results.append(
                     BookSearchResult(
-                        id: "pdf-\(pageIndex)-\(matchRange.location)-\(matchRange.length)",
+                        id: "pdf-\(pageIndex)-\(rawLocation)-\(rawLength)",
                         locationLabel: "Page \(pageIndex + 1)",
                         excerptBefore: snippet.before,
                         matchedText: snippet.match,
                         excerptAfter: snippet.after,
                         target: .pdf(
                             pageIndex: pageIndex,
-                            matchRangeLocation: matchRange.location,
-                            matchRangeLength: matchRange.length
+                            matchRangeLocation: rawLocation,
+                            matchRangeLength: rawLength
                         )
                     )
                 )
 
                 matchesOnPage += 1
-                searchLocation = matchRange.location + max(1, matchRange.length)
+                searchLocation = startIndex + max(1, searchableMatchRange.length)
             }
         }
 
@@ -407,6 +450,169 @@ enum BookSearchEngine {
     }
 
     // MARK: - Private Helpers
+
+    private struct PDFSearchProjection {
+        let collapsedNSString: NSString
+        let searchableNSString: NSString
+        let rawStartOffsets: [Int]
+        let rawEndOffsets: [Int]
+        let collapsedStartOffsets: [Int]
+        let collapsedEndOffsets: [Int]
+    }
+
+    private static func buildPDFSearchProjection(from rawPageText: String) -> PDFSearchProjection {
+        let rawNSString = rawPageText as NSString
+        let rawLength = rawNSString.length
+
+        var collapsedUnits: [UInt16] = []
+        collapsedUnits.reserveCapacity(rawLength)
+
+        var searchableUnits: [UInt16] = []
+        searchableUnits.reserveCapacity(rawLength)
+
+        var rawStartOffsets: [Int] = []
+        rawStartOffsets.reserveCapacity(rawLength)
+
+        var rawEndOffsets: [Int] = []
+        rawEndOffsets.reserveCapacity(rawLength)
+
+        var collapsedStartOffsets: [Int] = []
+        collapsedStartOffsets.reserveCapacity(rawLength)
+
+        var collapsedEndOffsets: [Int] = []
+        collapsedEndOffsets.reserveCapacity(rawLength)
+
+        var i = 0
+        while i < rawLength {
+            let unit = rawNSString.character(at: i)
+            if isUTF16Whitespace(unit) {
+                let runStart = i
+                var runEnd = i + 1
+                while runEnd < rawLength && isUTF16Whitespace(rawNSString.character(at: runEnd)) {
+                    runEnd += 1
+                }
+                let collapsedIndex = collapsedUnits.count
+                collapsedUnits.append(0x0020)
+                searchableUnits.append(0x0020)
+                rawStartOffsets.append(runStart)
+                rawEndOffsets.append(runEnd)
+                collapsedStartOffsets.append(collapsedIndex)
+                collapsedEndOffsets.append(collapsedIndex + 1)
+                i = runEnd
+            } else {
+                let collapsedIndex = collapsedUnits.count
+                collapsedUnits.append(unit)
+                switch unit {
+                case 0x0153: // œ -> oe
+                    searchableUnits.append(0x006F)
+                    searchableUnits.append(0x0065)
+                    rawStartOffsets.append(i)
+                    rawStartOffsets.append(i)
+                    rawEndOffsets.append(i + 1)
+                    rawEndOffsets.append(i + 1)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                case 0x0152: // Œ -> OE
+                    searchableUnits.append(0x004F)
+                    searchableUnits.append(0x0045)
+                    rawStartOffsets.append(i)
+                    rawStartOffsets.append(i)
+                    rawEndOffsets.append(i + 1)
+                    rawEndOffsets.append(i + 1)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                case 0x00E6: // æ -> ae
+                    searchableUnits.append(0x0061)
+                    searchableUnits.append(0x0065)
+                    rawStartOffsets.append(i)
+                    rawStartOffsets.append(i)
+                    rawEndOffsets.append(i + 1)
+                    rawEndOffsets.append(i + 1)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                case 0x00C6: // Æ -> AE
+                    searchableUnits.append(0x0041)
+                    searchableUnits.append(0x0045)
+                    rawStartOffsets.append(i)
+                    rawStartOffsets.append(i)
+                    rawEndOffsets.append(i + 1)
+                    rawEndOffsets.append(i + 1)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                default:
+                    searchableUnits.append(unit)
+                    rawStartOffsets.append(i)
+                    rawEndOffsets.append(i + 1)
+                    collapsedStartOffsets.append(collapsedIndex)
+                    collapsedEndOffsets.append(collapsedIndex + 1)
+                }
+                i += 1
+            }
+        }
+
+        let collapsedNSString = String(utf16CodeUnits: collapsedUnits, count: collapsedUnits.count) as NSString
+        let searchableNSString = String(utf16CodeUnits: searchableUnits, count: searchableUnits.count) as NSString
+
+        return PDFSearchProjection(
+            collapsedNSString: collapsedNSString,
+            searchableNSString: searchableNSString,
+            rawStartOffsets: rawStartOffsets,
+            rawEndOffsets: rawEndOffsets,
+            collapsedStartOffsets: collapsedStartOffsets,
+            collapsedEndOffsets: collapsedEndOffsets
+        )
+    }
+
+    private static func isUTF16Whitespace(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x0009...0x000D, // \t, \n, \v, \f, \r
+             0x0020,          // space
+             0x0085,          // NEXT LINE
+             0x00A0,          // NO-BREAK SPACE
+             0x1680,          // OGHAM SPACE MARK
+             0x2000...0x200A, // EN QUAD .. HAIR SPACE
+             0x2028,          // LINE SEPARATOR
+             0x2029,          // PARAGRAPH SEPARATOR
+             0x202F,          // NARROW NO-BREAK SPACE
+             0x205F,          // MEDIUM MATHEMATICAL SPACE
+             0x3000:          // IDEOGRAPHIC SPACE
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func unfoldSearchLigatures(_ text: String) -> String {
+        var units: [UInt16] = []
+        units.reserveCapacity(text.utf16.count)
+        for unit in text.utf16 {
+            switch unit {
+            case 0x0153: // œ -> oe
+                units.append(0x006F)
+                units.append(0x0065)
+            case 0x0152: // Œ -> OE
+                units.append(0x004F)
+                units.append(0x0045)
+            case 0x00E6: // æ -> ae
+                units.append(0x0061)
+                units.append(0x0065)
+            case 0x00C6: // Æ -> AE
+                units.append(0x0041)
+                units.append(0x0045)
+            default:
+                units.append(unit)
+            }
+        }
+        return String(utf16CodeUnits: units, count: units.count)
+    }
 
     private static func buildSnippet(
         in nsText: NSString,
@@ -619,6 +825,102 @@ enum BookSearchEngine {
         return count
     }
 
+    private static let namedHTMLEntities: [String: String] = [
+        "amp": "&",
+        "lt": "<",
+        "gt": ">",
+        "quot": "\"",
+        "apos": "'",
+        "nbsp": " ",
+        "thinsp": " ",
+        "ensp": " ",
+        "emsp": " ",
+        "rsquo": "\u{2019}",
+        "lsquo": "\u{2018}",
+        "ldquo": "\u{201C}",
+        "rdquo": "\u{201D}",
+        "laquo": "\u{00AB}",
+        "raquo": "\u{00BB}",
+        "mdash": "\u{2014}",
+        "ndash": "\u{2013}",
+        "hellip": "\u{2026}",
+        "bull": "\u{2022}",
+        "euro": "\u{20AC}",
+        "middot": "\u{00B7}",
+        "times": "\u{00D7}",
+        "deg": "\u{00B0}",
+        "copy": "\u{00A9}",
+        "reg": "\u{00AE}",
+        "trade": "\u{2122}",
+        "sect": "\u{00A7}",
+        "para": "\u{00B6}",
+        "frac12": "\u{00BD}",
+        "frac14": "\u{00BC}",
+        "frac34": "\u{00BE}",
+        "shy": "",
+        "oelig": "\u{0153}",
+        "OElig": "\u{0152}",
+        "aelig": "\u{00E6}",
+        "AElig": "\u{00C6}",
+        "ccedil": "\u{00E7}",
+        "Ccedil": "\u{00C7}",
+        "ntilde": "\u{00F1}",
+        "Ntilde": "\u{00D1}",
+        "szlig": "\u{00DF}",
+        "aacute": "\u{00E1}",
+        "Aacute": "\u{00C1}",
+        "agrave": "\u{00E0}",
+        "Agrave": "\u{00C0}",
+        "acirc": "\u{00E2}",
+        "Acirc": "\u{00C2}",
+        "auml": "\u{00E4}",
+        "Auml": "\u{00C4}",
+        "atilde": "\u{00E3}",
+        "Atilde": "\u{00C3}",
+        "aring": "\u{00E5}",
+        "Aring": "\u{00C5}",
+        "eacute": "\u{00E9}",
+        "Eacute": "\u{00C9}",
+        "egrave": "\u{00E8}",
+        "Egrave": "\u{00C8}",
+        "ecirc": "\u{00EA}",
+        "Ecirc": "\u{00CA}",
+        "euml": "\u{00EB}",
+        "Euml": "\u{00CB}",
+        "iacute": "\u{00ED}",
+        "Iacute": "\u{00CD}",
+        "igrave": "\u{00EC}",
+        "Igrave": "\u{00CC}",
+        "icirc": "\u{00EE}",
+        "Icirc": "\u{00CE}",
+        "iuml": "\u{00EF}",
+        "Iuml": "\u{00CF}",
+        "oacute": "\u{00F3}",
+        "Oacute": "\u{00D3}",
+        "ograve": "\u{00F2}",
+        "Ograve": "\u{00D2}",
+        "ocirc": "\u{00F4}",
+        "Ocirc": "\u{00D4}",
+        "ouml": "\u{00F6}",
+        "Ouml": "\u{00D6}",
+        "otilde": "\u{00F5}",
+        "Otilde": "\u{00D5}",
+        "oslash": "\u{00F8}",
+        "Oslash": "\u{00D8}",
+        "uacute": "\u{00FA}",
+        "Uacute": "\u{00DA}",
+        "ugrave": "\u{00F9}",
+        "Ugrave": "\u{00D9}",
+        "ucirc": "\u{00FB}",
+        "Ucirc": "\u{00DB}",
+        "uuml": "\u{00FC}",
+        "Uuml": "\u{00DC}",
+        "yacute": "\u{00FD}",
+        "Yacute": "\u{00DD}",
+        "yuml": "\u{00FF}",
+        "Yuml": "\u{0178}"
+    ]
+
     private static func decodeHTMLEntity(_ entity: String) -> String? {
         if entity.hasPrefix("#") {
             let numberPart = entity.dropFirst()
@@ -639,29 +941,6 @@ enum BookSearchEngine {
             }
         }
 
-        switch entity {
-        case "amp": return "&"
-        case "lt": return "<"
-        case "gt": return ">"
-        case "quot": return "\""
-        case "apos": return "'"
-        case "nbsp", "thinsp", "ensp", "emsp": return " "
-        case "rsquo": return "\u{2019}"
-        case "lsquo": return "\u{2018}"
-        case "ldquo": return "\u{201C}"
-        case "rdquo": return "\u{201D}"
-        case "laquo": return "\u{00AB}"
-        case "raquo": return "\u{00BB}"
-        case "mdash": return "\u{2014}"
-        case "ndash": return "\u{2013}"
-        case "hellip": return "\u{2026}"
-        case "oelig": return "\u{0153}"
-        case "OElig": return "\u{0152}"
-        case "aelig": return "\u{00E6}"
-        case "AElig": return "\u{00C6}"
-        case "copy": return "\u{00A9}"
-        case "shy": return ""
-        default: return nil
-        }
+        return namedHTMLEntities[entity]
     }
 }

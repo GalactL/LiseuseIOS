@@ -502,6 +502,33 @@ final class ReadingComfortCoreTests: XCTestCase {
         XCTAssertTrue(results[2].excerptAfter.hasSuffix("…"))
     }
 
+    func testAsyncPDFSearchMultiWordAcrossLineWrapAndLigatureMapsExactRawRange() async throws {
+        let rawPage = "Au cœur de\nl'été   doux"
+        let results = try await BookSearchEngine.searchPDF(
+            pageCount: 1,
+            query: "coeur de l'ete"
+        ) { _ in
+            rawPage
+        }
+
+        XCTAssertEqual(results.count, 1)
+        let match = try XCTUnwrap(results.first)
+        XCTAssertEqual(match.locationLabel, "Page 1")
+        XCTAssertEqual(match.matchedText, "cœur de l'été")
+        XCTAssertEqual(match.excerptBefore, "Au ")
+        XCTAssertEqual(match.excerptAfter, " doux")
+
+        if case let .pdf(pageIndex, location, length) = match.target {
+            XCTAssertEqual(pageIndex, 0)
+            let extracted = (rawPage as NSString).substring(
+                with: NSRange(location: location, length: length)
+            )
+            XCTAssertEqual(extracted, "cœur de\nl'été")
+        } else {
+            XCTFail("Expected PDF search target")
+        }
+    }
+
     func testAsyncPDFSearchHonorsTaskCancellation() async {
         let task = Task<[BookSearchResult], Error> {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -649,6 +676,41 @@ final class ReadingComfortCoreTests: XCTestCase {
         } catch is CancellationError {
             // Expected
         }
+    }
+
+    func testAsyncEPUB2SearchDecodesFrenchAndLatin1NamedEntities() async throws {
+        let epub2Data = makeEPUBWithCustomChapters(
+            version: "2.0",
+            title: "Café Français",
+            chapters: [
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <body><p>Le caf&eacute; &agrave; c&ocirc;t&eacute; du ch&acirc;teau co&ucirc;te 5&nbsp;&euro; (&frac12; tasse&middot;&deg;).</p></body>
+                </html>
+                """
+            ]
+        )
+
+        let session = try DecryptedEPUBSession(bookID: UUID(), data: epub2Data)
+        defer { session.close() }
+
+        let search = try await BookSearchEngine.searchEPUB(
+            session: session,
+            query: "cafe a cote"
+        )
+
+        XCTAssertEqual(search.results.count, 1)
+        let match = try XCTUnwrap(search.results.first)
+        XCTAssertEqual(match.matchedText, "café à côté")
+        XCTAssertEqual(
+            match.target,
+            .epub(chapterIndex: 0, occurrenceIndexInChapter: 0, query: "cafe a cote")
+        )
+        XCTAssertEqual(
+            search.chapterTexts[0],
+            "Le café à côté du château coûte 5 € (½ tasse·°)."
+        )
     }
 
     func testBookmarkExcerptBuilders() {
