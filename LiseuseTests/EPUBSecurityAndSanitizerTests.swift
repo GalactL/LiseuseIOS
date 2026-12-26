@@ -298,8 +298,8 @@ final class EPUBSecurityAndSanitizerTests: XCTestCase {
         XCTAssertFalse(lowerEntityURI.contains("alert(1)"))
         XCTAssertFalse(lowerEntityURI.contains("alert(2)"))
         XCTAssertFalse(lowerEntityURI.contains("tracker.example"))
-        XCTAssertTrue(sanitizedEntityURI.contains(#"<a href="#">x</a>"#))
-        XCTAssertTrue(sanitizedEntityURI.contains(#"<a href="#">y</a>"#))
+        XCTAssertTrue(sanitizedEntityURI.contains(##"<a href="#">x</a>"##))
+        XCTAssertTrue(sanitizedEntityURI.contains(##"<a href="#">y</a>"##))
 
         // 5. Nested tag reassembly
         let nestedReassemblyHTML = """
