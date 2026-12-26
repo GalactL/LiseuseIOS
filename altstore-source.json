@@ -24,6 +24,15 @@
       "versions": [
         {
           "version": "0.1.0",
+          "buildVersion": "7",
+          "date": "2026-12-26T09:32:14Z",
+          "localizedDescription": "Version 0.1.0 (build 7) — Merge pull request #10 from GalactL/feat/issue-3-epub-library",
+          "downloadURL": "https://github.com/GalactL/LiseuseIOS/releases/download/v0.1.0-b7/Liseuse.ipa",
+          "size": 518192,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "0.1.0",
           "buildVersion": "3",
           "date": "2026-12-25T22:58:19Z",
           "localizedDescription": "Version 0.1.0 (build 3) — chore(altstore): add source identifier for AltStore Classic 2.3+ and clarify PAL note",
