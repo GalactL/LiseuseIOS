@@ -1,0 +1,279 @@
+:root {
+  --font-ios-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  --font-ios-serif: "Iowan Old Style", Georgia, "Palatino Linotype", Palatino, serif;
+  --font-ios-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100vh;
+  font-family: var(--font-ios-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #efece6;
+  color: #1c1b18;
+}
+
+/* Smooth hidden scrollbars inside the simulated iPhone screen */
+.ios-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.ios-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.ios-scroll-x {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.ios-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Native-feel focus rings for keyboard navigation */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="tab"]:focus-visible,
+[role="switch"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #9a6b16;
+  outline-offset: 2px;
+}
+
+/* Authentic iOS UISlider styling */
+input[type="range"].ios-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+}
+
+input[type="range"].ios-slider:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+input[type="range"].ios-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--slider-track, rgba(28, 27, 24, 0.16));
+}
+
+input[type="range"].ios-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  margin-top: -9px;
+  transition: transform 0.12s ease;
+}
+
+input[type="range"].ios-slider:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"].ios-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--slider-track, rgba(28, 27, 24, 0.16));
+}
+
+input[type="range"].ios-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+}
+
+/* Editorial EPUB prose styling inside multi-column reader */
+.epub-prose {
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  hyphens: auto;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+
+.epub-prose h1,
+.epub-prose h2,
+.epub-prose h3,
+.epub-prose h4 {
+  font-weight: 600;
+  line-height: 1.28;
+  margin-top: 0;
+  margin-bottom: 0.7em;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.epub-prose h1 {
+  font-size: 1.32em;
+}
+
+.epub-prose h2 {
+  font-size: 1.16em;
+}
+
+.epub-prose p {
+  margin: 0 0 0.85em 0;
+  text-indent: 0;
+}
+
+.epub-prose blockquote {
+  margin: 0.9em 0;
+  padding-left: 1em;
+  border-left: 2px solid currentColor;
+  opacity: 0.88;
+  font-style: italic;
+}
+
+.epub-prose img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0.75em auto;
+  border-radius: 4px;
+}
+
+.epub-prose a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.epub-prose mark.liseuse-search-mark {
+  background-color: rgba(232, 184, 48, 0.45);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Subtle PDF page curl / slide transitions */
+@keyframes pdfPageSlideNext {
+  from {
+    opacity: 0.65;
+    transform: translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pdfPageSlidePrev {
+  from {
+    opacity: 0.65;
+    transform: translateX(-26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pdfPageCurlNext {
+  from {
+    opacity: 0.55;
+    transform: perspective(900px) rotateY(-18deg) translateX(18px);
+    transform-origin: left center;
+  }
+  to {
+    opacity: 1;
+    transform: perspective(900px) rotateY(0deg) translateX(0);
+    transform-origin: left center;
+  }
+}
+
+@keyframes pdfPageCurlPrev {
+  from {
+    opacity: 0.55;
+    transform: perspective(900px) rotateY(18deg) translateX(-18px);
+    transform-origin: right center;
+  }
+  to {
+    opacity: 1;
+    transform: perspective(900px) rotateY(0deg) translateX(0);
+    transform-origin: right center;
+  }
+}
+
+.pdf-anim-slide-next {
+  animation: pdfPageSlideNext 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pdf-anim-slide-prev {
+  animation: pdfPageSlidePrev 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pdf-anim-curl-next {
+  animation: pdfPageCurlNext 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pdf-anim-curl-prev {
+  animation: pdfPageCurlPrev 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes iosFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes iosSheetRise {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes iosAlertPop {
+  from {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-anim-slide-next,
+  .pdf-anim-slide-prev,
+  .pdf-anim-curl-next,
+  .pdf-anim-curl-prev {
+    animation: none !important;
+  }
+}

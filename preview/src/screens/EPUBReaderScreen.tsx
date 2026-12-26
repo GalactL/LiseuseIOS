@@ -1,0 +1,887 @@
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { SFSymbol } from '../ios/SFSymbol';
+import type { SafeAreaInsets } from '../ios/IPhoneFrame';
+import { useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  EDITORIAL_PALETTE,
+  EPUB_TYPOGRAPHY_LIMITS,
+  READING_THEMES,
+} from '../tokens/editorialTokens';
+import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
+import type { BookSearchResult } from '../utils/bookSearch';
+import { BookSearchSheet } from './BookSearchSheet';
+import { EPUBTypographySettingsSheet } from './EPUBTypographySettingsSheet';
+import { ReaderNavigationSheet, type ReaderNavigationTab } from './ReaderNavigationSheet';
+
+export interface EPUBReaderScreenProps {
+  book: Book;
+  safeAreas: SafeAreaInsets;
+  onClose: () => void;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Safely wraps plain-text occurrences of `query` inside HTML text nodes only (never inside tags).
+ */
+function highlightQueryInHtml(html: string, query: string | null): string {
+  if (!query || !query.trim()) return html;
+  const regex = new RegExp(`(${escapeRegExp(query.trim())})`, 'gi');
+  return html
+    .split(/(<[^>]+>)/g)
+    .map((segment) => {
+      if (segment.startsWith('<')) return segment;
+      return segment.replace(regex, '<mark class="liseuse-search-mark">$1</mark>');
+    })
+    .join('');
+}
+
+/**
+ * Full-screen EPUB Reader mirroring `EPUBReaderView.swift` & `EPUBReaderHUDView.swift` 1:1.
+ */
+export function EPUBReaderScreen({
+  book,
+  safeAreas,
+  onClose,
+}: EPUBReaderScreenProps): React.ReactElement {
+  const {
+    state,
+    updateBookProgress,
+    toggleBookmark,
+    removeBookmark,
+    bookmarksForBook,
+    setBrightness,
+  } = useLiseuseStore();
+
+  const settings = state.epubSettings;
+  const theme = READING_THEMES[settings.theme];
+  const fontSpec = EPUB_TYPOGRAPHY_LIMITS.fontFamilies[settings.fontFamily];
+  const lineSpec = EPUB_TYPOGRAPHY_LIMITS.lineSpacings[settings.lineSpacing];
+
+  const chapters = book.epubChapters ?? [];
+  const chapterCount = Math.max(1, chapters.length);
+
+  const [chapterIndex, setChapterIndex] = useState(() =>
+    Math.min(Math.max(book.currentChapterIndex, 0), chapterCount - 1)
+  );
+  const [pageInChapter, setPageInChapter] = useState(0);
+  const [totalPagesInChapter, setTotalPagesInChapter] = useState(1);
+  const [isHUDVisible, setIsHUDVisible] = useState(true);
+  const [isTypographyOpen, setIsTypographyOpen] = useState(false);
+  const [navSheetState, setNavSheetState] = useState<{
+    open: boolean;
+    tab: ReaderNavigationTab;
+  }>({ open: false, tab: 'outline' });
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [highlightQuery, setHighlightQuery] = useState<string | null>(null);
+  const [scrubProgress, setScrubProgress] = useState<number | null>(null);
+  const [bookmarkToast, setBookmarkToast] = useState<'added' | 'removed' | null>(null);
+  const [showBrightnessPill, setShowBrightnessPill] = useState(false);
+  const [swipeDeltaX, setSwipeDeltaX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 345,
+    height: 620,
+  });
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const columnsRef = useRef<HTMLDivElement | null>(null);
+  const desiredFractionRef = useRef<number | null>(book.chapterProgressFraction);
+  const landOnLastPageRef = useRef(false);
+  const openedAtRef = useRef<number>(Date.now());
+  const brightnessTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const gestureRef = useRef<{
+    mode: 'pending' | 'swipe' | 'brightness';
+    startX: number;
+    startY: number;
+    startTime: number;
+    startBrightness: number;
+    inLeftEdge: boolean;
+    rectLeft: number;
+    rectWidth: number;
+    rectHeight: number;
+  } | null>(null);
+
+  const currentChapter = chapters[chapterIndex];
+  const bookBookmarks = bookmarksForBook(book.id);
+
+  // Clean up timers on unmount
+  useEffect(() => {
+    return () => {
+      if (brightnessTimerRef.current) window.clearTimeout(brightnessTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  // Measure reading viewport dimensions
+  useLayoutEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 40 && h > 40) {
+        setViewportSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
+      }
+    };
+
+    updateSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  // Measure horizontal CSS multi-column page count whenever chapter, typography, or viewport changes
+  useLayoutEffect(() => {
+    const cols = columnsRef.current;
+    if (!cols) {
+      setTotalPagesInChapter(1);
+      return;
+    }
+    const pageW = Math.max(1, viewportSize.width);
+    const measuredScrollWidth = cols.scrollWidth;
+    const computedPages =
+      measuredScrollWidth > pageW + 8
+        ? Math.max(1, Math.round(measuredScrollWidth / pageW))
+        : 1;
+
+    setTotalPagesInChapter(computedPages);
+
+    if (landOnLastPageRef.current) {
+      landOnLastPageRef.current = false;
+      desiredFractionRef.current = null;
+      setPageInChapter(Math.max(0, computedPages - 1));
+    } else if (desiredFractionRef.current !== null) {
+      const frac = desiredFractionRef.current;
+      desiredFractionRef.current = null;
+      const target =
+        computedPages > 1
+          ? Math.min(Math.max(Math.round(frac * (computedPages - 1)), 0), computedPages - 1)
+          : 0;
+      setPageInChapter(target);
+    } else {
+      setPageInChapter((prev) => Math.min(prev, Math.max(0, computedPages - 1)));
+    }
+  }, [
+    chapterIndex,
+    settings.fontFamily,
+    settings.fontSizePoints,
+    settings.lineSpacing,
+    viewportSize.width,
+    viewportSize.height,
+    currentChapter?.htmlContent,
+  ]);
+
+  const chapterProgressFraction =
+    totalPagesInChapter <= 1 ? 0 : pageInChapter / (totalPagesInChapter - 1);
+
+  const globalProgressFraction = useMemo(() => {
+    if (chapterCount <= 0) return 0;
+    const raw = (chapterIndex + chapterProgressFraction) / chapterCount;
+    return Math.min(Math.max(raw, 0), 1);
+  }, [chapterIndex, chapterProgressFraction, chapterCount]);
+
+  // Persist reading progress into store whenever position changes
+  useEffect(() => {
+    updateBookProgress(book.id, {
+      currentChapterIndex: chapterIndex,
+      chapterProgressFraction,
+    });
+  }, [book.id, chapterIndex, chapterProgressFraction, updateBookProgress]);
+
+  const handleClose = useCallback(() => {
+    const elapsedSeconds = Math.floor((Date.now() - openedAtRef.current) / 1000);
+    if (elapsedSeconds >= 5) {
+      updateBookProgress(book.id, {
+        currentChapterIndex: chapterIndex,
+        chapterProgressFraction,
+        sessionDurationSeconds: elapsedSeconds,
+      });
+    }
+    onClose();
+  }, [book.id, chapterIndex, chapterProgressFraction, updateBookProgress, onClose]);
+
+  const goNextPage = useCallback(() => {
+    setIsHUDVisible(false);
+    if (pageInChapter < totalPagesInChapter - 1) {
+      setPageInChapter((p) => p + 1);
+    } else if (chapterIndex < chapterCount - 1) {
+      desiredFractionRef.current = 0;
+      setChapterIndex((c) => c + 1);
+      setPageInChapter(0);
+    }
+  }, [pageInChapter, totalPagesInChapter, chapterIndex, chapterCount]);
+
+  const goPrevPage = useCallback(() => {
+    setIsHUDVisible(false);
+    if (pageInChapter > 0) {
+      setPageInChapter((p) => p - 1);
+    } else if (chapterIndex > 0) {
+      landOnLastPageRef.current = true;
+      setChapterIndex((c) => c - 1);
+    }
+  }, [pageInChapter, chapterIndex]);
+
+  // Keyboard arrow shortcuts for desktop Windows ergonomics
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypographyOpen || navSheetState.open || isSearchOpen) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault();
+        goNextPage();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        goPrevPage();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goNextPage, goPrevPage, isTypographyOpen, navSheetState.open, isSearchOpen]);
+
+  const seekToGlobalProgress = useCallback(
+    (progress: number) => {
+      const clamped = Math.min(Math.max(progress, 0), 1);
+      if (clamped >= 0.999) {
+        const lastCh = Math.max(0, chapterCount - 1);
+        landOnLastPageRef.current = true;
+        setChapterIndex(lastCh);
+        if (lastCh === chapterIndex) {
+          setPageInChapter(Math.max(0, totalPagesInChapter - 1));
+          landOnLastPageRef.current = false;
+        }
+        return;
+      }
+      const scaled = clamped * chapterCount;
+      const targetChapter = Math.min(Math.max(Math.floor(scaled), 0), chapterCount - 1);
+      const frac = Math.min(Math.max(scaled - targetChapter, 0), 1);
+      desiredFractionRef.current = frac;
+      setChapterIndex(targetChapter);
+      if (targetChapter === chapterIndex) {
+        const targetPage =
+          totalPagesInChapter > 1
+            ? Math.min(Math.max(Math.round(frac * (totalPagesInChapter - 1)), 0), totalPagesInChapter - 1)
+            : 0;
+        setPageInChapter(targetPage);
+        desiredFractionRef.current = null;
+      }
+    },
+    [chapterCount, chapterIndex, totalPagesInChapter]
+  );
+
+  // Check if current position is bookmarked
+  const isCurrentBookmarked = useMemo(
+    () =>
+      bookBookmarks.some(
+        (bm) =>
+          bm.chapterIndex === chapterIndex &&
+          Math.abs(bm.progressFraction - globalProgressFraction) < 0.02
+      ),
+    [bookBookmarks, chapterIndex, globalProgressFraction]
+  );
+
+  const handleToggleBookmark = () => {
+    const wasBookmarked = isCurrentBookmarked;
+    const excerpt = (currentChapter?.plainText ?? book.title).slice(0, 110).trim();
+    toggleBookmark({
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: currentChapter?.title,
+      progressFraction: globalProgressFraction,
+      excerpt,
+    });
+    setBookmarkToast(wasBookmarked ? 'removed' : 'added');
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setBookmarkToast(null), 2600);
+  };
+
+  // Pointer gesture handling (tap zones, horizontal swipe, left-edge brightness drag)
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Let internal links click without gesture hijack
+    if ((e.target as HTMLElement).closest('a, button, input')) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    gestureRef.current = {
+      mode: 'pending',
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      startBrightness: state.brightness,
+      inLeftEdge: localX <= 36,
+      rectLeft: rect.left,
+      rectWidth: Math.max(1, rect.width),
+      rectHeight: Math.max(1, rect.height),
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+
+    if (g.mode === 'pending') {
+      if (g.inLeftEdge && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        g.mode = 'brightness';
+      } else if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+        g.mode = 'swipe';
+        setIsSwiping(true);
+      } else {
+        return;
+      }
+    }
+
+    if (g.mode === 'brightness') {
+      const deltaBrightness = -dy / Math.max(180, g.rectHeight * 0.55);
+      setBrightness(g.startBrightness + deltaBrightness);
+      setShowBrightnessPill(true);
+      if (brightnessTimerRef.current) window.clearTimeout(brightnessTimerRef.current);
+      brightnessTimerRef.current = window.setTimeout(() => setShowBrightnessPill(false), 1400);
+    } else if (g.mode === 'swipe') {
+      setSwipeDeltaX(dx);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g) return;
+    gestureRef.current = null;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+
+    const dx = e.clientX - g.startX;
+    const elapsed = Math.max(1, Date.now() - g.startTime);
+
+    if (g.mode === 'brightness') {
+      return;
+    }
+
+    if (g.mode === 'swipe') {
+      setIsSwiping(false);
+      setSwipeDeltaX(0);
+      const velocity = Math.abs(dx) / elapsed;
+      if (dx < -40 || (dx < -18 && velocity > 0.35)) {
+        goNextPage();
+      } else if (dx > 40 || (dx > 18 && velocity > 0.35)) {
+        goPrevPage();
+      }
+      return;
+    }
+
+    // Tap zone dispatch: left 25% = prev, right 25% = next, center 50% = toggle HUD
+    const relX = (e.clientX - g.rectLeft) / g.rectWidth;
+    if (relX < 0.25) {
+      goPrevPage();
+    } else if (relX > 0.75) {
+      goNextPage();
+    } else {
+      setIsHUDVisible((v) => !v);
+    }
+  };
+
+  // Handle clickable internal chapter links inside sanitized EPUB HTML
+  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const anchor = (e.target as HTMLElement).closest('a');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href');
+    if (!href) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetPath = href.split('#')[0].replace(/^\.\//, '');
+    if (!targetPath) return;
+    const targetIdx = chapters.findIndex(
+      (c) => c.href === targetPath || c.href.endsWith(`/${targetPath}`) || c.href.endsWith(targetPath)
+    );
+    if (targetIdx >= 0) {
+      desiredFractionRef.current = 0;
+      setChapterIndex(targetIdx);
+      setPageInChapter(0);
+    }
+  };
+
+  const renderedHtml = useMemo(() => {
+    const raw = currentChapter?.htmlContent ?? `<p>Chapitre indisponible.</p>`;
+    return highlightQueryInHtml(raw, highlightQuery);
+  }, [currentChapter?.htmlContent, highlightQuery]);
+
+  // HUD surface colors matching EPUBReaderHUDView.swift
+  const hudSurface =
+    settings.theme === 'papier'
+      ? 'rgba(255, 255, 255, 0.96)'
+      : settings.theme === 'sepia'
+        ? 'rgba(244, 236, 216, 0.96)'
+        : 'rgba(30, 30, 28, 0.96)';
+
+  const displayedProgress = scrubProgress ?? globalProgressFraction;
+  const displayedChapterIdx =
+    scrubProgress !== null
+      ? Math.min(Math.max(Math.floor(scrubProgress * chapterCount), 0), chapterCount - 1)
+      : chapterIndex;
+  const displayedChapterTitle = chapters[displayedChapterIdx]?.title ?? '';
+  const displayedPct = Math.min(Math.max(Math.round(displayedProgress * 100), 0), 100);
+
+  return (
+    <div
+      data-testid="epub-reader-screen"
+      data-theme={settings.theme}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        zIndex: 45,
+        backgroundColor: theme.background,
+        color: theme.foreground,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        transition: 'background-color 200ms ease, color 200ms ease',
+      }}
+    >
+      {/* Interactive Paginated Reading Surface */}
+      <div
+        data-testid="epub-reading-surface"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onClick={handleProseClick}
+        style={{
+          flex: 1,
+          position: 'relative',
+          paddingTop: Math.max(safeAreas.top + 10, 24),
+          paddingBottom: Math.max(safeAreas.bottom + 14, 24),
+          paddingLeft: Math.max(safeAreas.left, 22),
+          paddingRight: Math.max(safeAreas.right, 22),
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+          touchAction: 'none',
+          cursor: 'pointer',
+        }}
+      >
+        <div
+          ref={viewportRef}
+          style={{
+            flex: 1,
+            width: '100%',
+            height: '100%',
+            overflow: 'hidden',
+            position: 'relative',
+          }}
+        >
+          <div
+            ref={columnsRef}
+            className="epub-prose"
+            style={{
+              height: viewportSize.height,
+              columnWidth: `${viewportSize.width}px`,
+              columnGap: 0,
+              columnFill: 'auto',
+              fontFamily: fontSpec.cssFontFamily,
+              fontSize: `${settings.fontSizePoints}px`,
+              lineHeight: lineSpec.multiplier,
+              letterSpacing: fontSpec.letterSpacing,
+              wordSpacing: fontSpec.wordSpacing,
+              color: theme.foreground,
+              transform: `translateX(${-(pageInChapter * viewportSize.width) + swipeDeltaX}px)`,
+              transition: isSwiping
+                ? 'none'
+                : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+              willChange: 'transform',
+            }}
+            dangerouslySetInnerHTML={{ __html: renderedHtml }}
+          />
+        </div>
+      </div>
+
+      {/* Floating Brightness Indicator Pill */}
+      {showBrightnessPill && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'absolute',
+            top: safeAreas.top + 68,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 52,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 14px',
+            borderRadius: 999,
+            backgroundColor: hudSurface,
+            border: `1px solid ${theme.border}`,
+            boxShadow: '0 6px 20px rgba(0,0,0,0.18)',
+            pointerEvents: 'none',
+          }}
+        >
+          <SFSymbol name="sun.max.fill" size={15} color={theme.foreground} />
+          <div
+            style={{
+              width: 84,
+              height: 4,
+              borderRadius: 999,
+              backgroundColor: theme.border,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${Math.round(state.brightness * 100)}%`,
+                height: '100%',
+                backgroundColor: theme.foreground,
+                borderRadius: 999,
+              }}
+            />
+          </div>
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              fontVariantNumeric: 'tabular-nums',
+              color: theme.foreground,
+            }}
+          >
+            {Math.round(state.brightness * 100)} %
+          </span>
+        </div>
+      )}
+
+      {/* Floating Bookmark Toast Capsule */}
+      {bookmarkToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'absolute',
+            bottom: isHUDVisible ? safeAreas.bottom + 114 : safeAreas.bottom + 24,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 52,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 14px',
+            borderRadius: 999,
+            backgroundColor: hudSurface,
+            border: `1px solid ${theme.border}`,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
+            whiteSpace: 'nowrap',
+            transition: 'bottom 200ms ease',
+          }}
+        >
+          <SFSymbol
+            name={bookmarkToast === 'added' ? 'bookmark.fill' : 'bookmark'}
+            size={14}
+            color={bookmarkToast === 'added' ? theme.bookmarkAccent : theme.foreground}
+          />
+          <span style={{ fontSize: 13, fontWeight: 500, color: theme.foreground }}>
+            {bookmarkToast === 'added' ? 'Marque-page ajouté' : 'Marque-page retiré'}
+          </span>
+          {bookmarkToast === 'added' && (
+            <button
+              type="button"
+              onClick={() => {
+                setBookmarkToast(null);
+                setNavSheetState({ open: true, tab: 'bookmarks' });
+              }}
+              style={{
+                padding: '3px 10px',
+                borderRadius: 999,
+                border: 'none',
+                backgroundColor: theme.foreground,
+                color: theme.background,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Voir
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Floating Top & Bottom HUD Cards */}
+      <div
+        data-testid="epub-hud"
+        data-visible={isHUDVisible ? 'true' : 'false'}
+        aria-hidden={!isHUDVisible}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+          paddingTop: safeAreas.top + 8,
+          paddingBottom: Math.max(safeAreas.bottom, 10) + 6,
+          paddingLeft: Math.max(safeAreas.left, 12),
+          paddingRight: Math.max(safeAreas.right, 12),
+          opacity: isHUDVisible ? 1 : 0,
+          transition: 'opacity 200ms ease',
+          zIndex: 48,
+        }}
+      >
+        {/* Top Floating Card */}
+        <div
+          style={{
+            pointerEvents: isHUDVisible ? 'auto' : 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '4px 6px',
+            borderRadius: 14,
+            backgroundColor: hudSurface,
+            border: `1px solid ${theme.border}`,
+            boxShadow: theme.isDark
+              ? '0 4px 16px rgba(0, 0, 0, 0.36)'
+              : '0 4px 14px rgba(0, 0, 0, 0.08)',
+          }}
+        >
+          <button
+            type="button"
+            aria-label="Fermer"
+            onClick={handleClose}
+            style={hudIconBtnStyle(theme.foreground)}
+          >
+            <SFSymbol name="chevron.backward" size={19} color={theme.foreground} strokeWidth={2.2} />
+          </button>
+
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontFamily: 'var(--font-ios-serif)',
+              fontSize: 14.5,
+              fontWeight: 500,
+              color: theme.foreground,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {book.title}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center' }}>
+            <button
+              type="button"
+              aria-label="Marque-page"
+              aria-pressed={isCurrentBookmarked}
+              onClick={handleToggleBookmark}
+              style={hudIconBtnStyle(
+                isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground
+              )}
+            >
+              <SFSymbol
+                name={isCurrentBookmarked ? 'bookmark.fill' : 'bookmark'}
+                size={18}
+                color={isCurrentBookmarked ? theme.bookmarkAccent : theme.foreground}
+              />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Sommaire et marque-pages"
+              onClick={() => setNavSheetState({ open: true, tab: 'outline' })}
+              style={hudIconBtnStyle(theme.foreground)}
+            >
+              <SFSymbol name="list.bullet" size={18} color={theme.foreground} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Rechercher dans le livre"
+              onClick={() => setIsSearchOpen(true)}
+              style={hudIconBtnStyle(theme.foreground)}
+            >
+              <SFSymbol name="magnifyingglass" size={18} color={theme.foreground} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Réglages d'affichage"
+              onClick={() => setIsTypographyOpen(true)}
+              style={hudIconBtnStyle(theme.foreground)}
+            >
+              <SFSymbol name="textformat.size" size={18} color={theme.foreground} />
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom Floating Card */}
+        <div
+          style={{
+            pointerEvents: isHUDVisible ? 'auto' : 'none',
+            padding: '10px 14px 12px',
+            borderRadius: 16,
+            backgroundColor: hudSurface,
+            border: `1px solid ${theme.border}`,
+            boxShadow: theme.isDark
+              ? '0 4px 18px rgba(0, 0, 0, 0.38)'
+              : '0 4px 16px rgba(0, 0, 0, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <input
+            type="range"
+            className="ios-slider"
+            aria-label="Progression de lecture"
+            min={0}
+            max={1}
+            step={0.005}
+            value={displayedProgress}
+            onPointerDown={() => setScrubProgress(globalProgressFraction)}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              setScrubProgress(val);
+              seekToGlobalProgress(val);
+            }}
+            onPointerUp={() => setScrubProgress(null)}
+            onBlur={() => setScrubProgress(null)}
+            style={
+              {
+                '--slider-track': theme.border,
+              } as React.CSSProperties
+            }
+          />
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              fontSize: 11.5,
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <div
+              style={{
+                minWidth: 0,
+                flex: 1,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                color: theme.secondary,
+              }}
+            >
+              <span style={{ color: theme.foreground, fontWeight: 500 }}>
+                Chapitre {displayedChapterIdx + 1} / {chapterCount}
+              </span>
+              {displayedChapterTitle && <span> · {displayedChapterTitle}</span>}
+            </div>
+
+            <div style={{ flexShrink: 0, color: theme.secondary }}>
+              <span>
+                Page {pageInChapter + 1} / {totalPagesInChapter}
+              </span>
+              <span> · </span>
+              <span style={{ color: theme.foreground, fontWeight: 600 }}>
+                {displayedPct} %
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Typography Settings Sheet */}
+      <EPUBTypographySettingsSheet
+        isOpen={isTypographyOpen}
+        onClose={() => setIsTypographyOpen(false)}
+      />
+
+      {/* Navigation (Sommaire & Marque-pages) Sheet */}
+      <ReaderNavigationSheet
+        isOpen={navSheetState.open}
+        onClose={() => setNavSheetState((s) => ({ ...s, open: false }))}
+        initialTab={navSheetState.tab}
+        theme={theme}
+        bookFormat="epub"
+        outlineItems={book.outline}
+        bookmarks={bookBookmarks}
+        currentChapterIndex={chapterIndex}
+        onSelectOutline={(item: ReaderOutlineItem) => {
+          if (item.chapterIndex !== undefined) {
+            desiredFractionRef.current = 0;
+            setChapterIndex(Math.min(Math.max(item.chapterIndex, 0), chapterCount - 1));
+            setPageInChapter(0);
+          }
+        }}
+        onSelectBookmark={(bm: Bookmark) => {
+          if (bm.chapterIndex !== undefined) {
+            desiredFractionRef.current = 0;
+            setChapterIndex(Math.min(Math.max(bm.chapterIndex, 0), chapterCount - 1));
+            setPageInChapter(0);
+          } else {
+            seekToGlobalProgress(bm.progressFraction);
+          }
+        }}
+        onDeleteBookmark={(bmId) => removeBookmark(bmId)}
+      />
+
+      {/* Full-Text Book Search Sheet */}
+      <BookSearchSheet
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        book={book}
+        theme={theme}
+        onSelectResult={(result: BookSearchResult, q: string) => {
+          if (result.chapterIndex !== undefined) {
+            const targetChapter = chapters[result.chapterIndex];
+            const ratio =
+              targetChapter && targetChapter.plainText.length > 0
+                ? result.matchIndex / targetChapter.plainText.length
+                : 0;
+            desiredFractionRef.current = ratio;
+            setChapterIndex(result.chapterIndex);
+          }
+          setHighlightQuery(q);
+          if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+          highlightTimerRef.current = window.setTimeout(() => setHighlightQuery(null), 5000);
+        }}
+      />
+    </div>
+  );
+}
+
+function hudIconBtnStyle(color: string): React.CSSProperties {
+  return {
+    width: 40,
+    height: 40,
+    border: 'none',
+    background: 'transparent',
+    color,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    borderRadius: 10,
+    flexShrink: 0,
+  };
+}
+
+// Keep reference to EDITORIAL_PALETTE connected cleanly
+export const _EPUB_FALLBACK_BG = EDITORIAL_PALETTE.papier;

@@ -1,0 +1,575 @@
+import React, { useMemo, useState } from 'react';
+import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
+import type { SafeAreaInsets } from '../ios/IPhoneFrame';
+import { IOSToggle } from '../ios/IOSToggle';
+import { SFSymbol } from '../ios/SFSymbol';
+import { useLiseuseStore } from '../store/useLiseuseStore';
+import { EDITORIAL_PALETTE } from '../tokens/editorialTokens';
+import type { WebSource } from '../types/models';
+import { validateHttpsUrl } from '../utils/urlSecurity';
+import { SandboxedWebBrowserSheet } from './SandboxedWebBrowserSheet';
+
+export interface WebSourcesScreenProps {
+  safeAreas: SafeAreaInsets;
+  onOpenAuthorizedSourcesSettings: () => void;
+}
+
+/**
+ * Exact 1:1 replica of `WebSourcesView.swift`:
+ * Direct HTTPS import card, Internet Archive public-domain card, and Authorized Sources card.
+ */
+export function WebSourcesScreen({
+  safeAreas,
+  onOpenAuthorizedSourcesSettings,
+}: WebSourcesScreenProps): React.ReactElement {
+  const { state, openBook, importSimulatedBook } = useLiseuseStore();
+
+  const [directUrl, setDirectUrl] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [frenchOnly, setFrenchOnly] = useState(true);
+  const [statusBanner, setStatusBanner] = useState<{
+    message: string;
+    bookTitle: string;
+    bookId?: string;
+  } | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [activeBrowserSource, setActiveBrowserSource] = useState<WebSource | null>(null);
+
+  const enabledSources = useMemo(
+    () => state.webSources.filter((s) => s.isEnabled),
+    [state.webSources]
+  );
+
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLocaleLowerCase('fr');
+    return OFFLINE_IA_CATALOG.filter((entry) => {
+      if (frenchOnly && entry.language !== 'fr') return false;
+      if (!q) return true;
+      const haystack = `${entry.title} ${entry.author} ${entry.description}`.toLocaleLowerCase('fr');
+      return haystack.includes(q);
+    });
+  }, [searchQuery, frenchOnly]);
+
+  const handleDirectUrlImport = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorBanner(null);
+    setStatusBanner(null);
+
+    const validation = validateHttpsUrl(directUrl);
+    if (!validation.ok || !validation.url) {
+      setErrorBanner(validation.error ?? "L'adresse HTTPS saisie est invalide.");
+      return;
+    }
+
+    const lowerPath = validation.url.pathname.toLowerCase();
+    const isEpubOrPdf = lowerPath.endsWith('.epub') || lowerPath.endsWith('.pdf');
+    if (!isEpubOrPdf) {
+      setErrorBanner(
+        'Le lien doit pointer directement vers un fichier .epub (sans DRM) ou .pdf.'
+      );
+      return;
+    }
+
+    // 100% offline preview: simulate a clean import from the local catalog without any network call
+    const targetFormat = lowerPath.endsWith('.pdf') ? 'pdf' : 'epub';
+    const sample =
+      OFFLINE_IA_CATALOG.find((item) => item.format === targetFormat) ?? OFFLINE_IA_CATALOG[0];
+    const result = importSimulatedBook(sample.id);
+    setDirectUrl('');
+    if (result.ok && !result.isDuplicate) {
+      setStatusBanner({
+        message: 'Livre ajouté à votre bibliothèque',
+        bookTitle: sample.title,
+      });
+    }
+  };
+
+  const handleCatalogImport = (entryId: string, entryTitle: string) => {
+    setErrorBanner(null);
+    const res = importSimulatedBook(entryId);
+    if (res.ok && !res.isDuplicate) {
+      setStatusBanner({
+        message: 'Livre ajouté à votre bibliothèque',
+        bookTitle: entryTitle,
+      });
+    }
+  };
+
+  const latestImportedBook = useMemo(() => {
+    if (!statusBanner) return null;
+    return state.books.find((b) => b.title === statusBanner.bookTitle) ?? state.books[0] ?? null;
+  }, [statusBanner, state.books]);
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        flex: 1,
+        display: 'flex',
+        flexDirection: 'column',
+        backgroundColor: EDITORIAL_PALETTE.papier,
+        color: EDITORIAL_PALETTE.encre,
+        minHeight: 0,
+      }}
+    >
+      {/* Large iOS Title */}
+      <header
+        style={{
+          paddingTop: safeAreas.top + 14,
+          paddingLeft: 18,
+          paddingRight: 18,
+          paddingBottom: 10,
+          backgroundColor: EDITORIAL_PALETTE.papier,
+          flexShrink: 0,
+        }}
+      >
+        <h1
+          style={{
+            margin: 0,
+            fontSize: 32,
+            fontWeight: 700,
+            letterSpacing: '-0.025em',
+            lineHeight: 1.12,
+            color: EDITORIAL_PALETTE.encre,
+          }}
+        >
+          Sources
+        </h1>
+      </header>
+
+      <div
+        className="ios-scroll"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          padding: '6px 16px 26px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 18,
+        }}
+      >
+        {/* Success Banner */}
+        {statusBanner && (
+          <div
+            role="status"
+            style={{
+              padding: 13,
+              borderRadius: 12,
+              backgroundColor: EDITORIAL_PALETTE.sepia,
+              border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <SFSymbol name="checkmark.circle.fill" size={20} color={EDITORIAL_PALETTE.encre} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: EDITORIAL_PALETTE.encre }}>
+                {statusBanner.message}
+              </div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: EDITORIAL_PALETTE.pierre,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {statusBanner.bookTitle}
+              </div>
+            </div>
+            {latestImportedBook && (
+              <button
+                type="button"
+                onClick={() => openBook(latestImportedBook.id)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 999,
+                  border: 'none',
+                  backgroundColor: EDITORIAL_PALETTE.encre,
+                  color: EDITORIAL_PALETTE.papier,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Ouvrir
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Fermer la confirmation d'import"
+              onClick={() => setStatusBanner(null)}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                padding: 4,
+                cursor: 'pointer',
+              }}
+            >
+              <SFSymbol name="xmark" size={14} color={EDITORIAL_PALETTE.pierre} />
+            </button>
+          </div>
+        )}
+
+        {/* Error Banner */}
+        {errorBanner && (
+          <div
+            role="alert"
+            style={{
+              padding: 13,
+              borderRadius: 12,
+              backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
+              border: '1px solid rgba(28, 27, 24, 0.35)',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 10,
+            }}
+          >
+            <SFSymbol
+              name="exclamationmark.triangle.fill"
+              size={18}
+              color={EDITORIAL_PALETTE.encre}
+              style={{ marginTop: 1 }}
+            />
+            <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: EDITORIAL_PALETTE.encre }}>
+              {errorBanner}
+            </div>
+            <button
+              type="button"
+              aria-label="Fermer le message d'erreur"
+              onClick={() => setErrorBanner(null)}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                padding: 4,
+                cursor: 'pointer',
+              }}
+            >
+              <SFSymbol name="xmark" size={14} color={EDITORIAL_PALETTE.pierre} />
+            </button>
+          </div>
+        )}
+
+        {/* Card 1: Direct HTTPS URL Import */}
+        <section style={cardStyle}>
+          <h2 style={cardTitleStyle}>Import par lien HTTPS direct</h2>
+          <p style={cardDescStyle}>
+            Collez l'adresse HTTPS d'un fichier EPUB sans DRM ou PDF pour l'ajouter directement à
+            votre coffre-fort chiffré.
+          </p>
+          <form onSubmit={handleDirectUrlImport} style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="text"
+              value={directUrl}
+              onChange={(e) => setDirectUrl(e.target.value)}
+              placeholder="https://..."
+              aria-label="Adresse HTTPS d'un livre EPUB ou PDF"
+              style={inputStyle}
+            />
+            <button
+              type="submit"
+              disabled={!directUrl.trim()}
+              style={{
+                minWidth: 82,
+                minHeight: 40,
+                padding: '0 12px',
+                borderRadius: 8,
+                border: 'none',
+                backgroundColor: directUrl.trim()
+                  ? EDITORIAL_PALETTE.encre
+                  : 'rgba(110, 106, 99, 0.45)',
+                color: EDITORIAL_PALETTE.papier,
+                fontSize: 13.5,
+                fontWeight: 500,
+                cursor: directUrl.trim() ? 'pointer' : 'default',
+                flexShrink: 0,
+              }}
+            >
+              Importer
+            </button>
+          </form>
+        </section>
+
+        {/* Card 2: Internet Archive (Public Domain) */}
+        {state.isInternetArchiveEnabled && (
+          <section style={cardStyle}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h2 style={{ ...cardTitleStyle, margin: 0 }}>Internet Archive</h2>
+              <span
+                style={{
+                  padding: '2.5px 8px',
+                  borderRadius: 999,
+                  backgroundColor: EDITORIAL_PALETTE.sepia,
+                  color: EDITORIAL_PALETTE.encre,
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                Domaine public
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '0 10px',
+                borderRadius: 8,
+                backgroundColor: EDITORIAL_PALETTE.papier,
+                border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                minHeight: 40,
+              }}
+            >
+              <SFSymbol name="magnifyingglass" size={15} color={EDITORIAL_PALETTE.pierre} />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un livre du domaine public…"
+                aria-label="Rechercher sur Internet Archive"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  fontSize: 14,
+                  color: EDITORIAL_PALETTE.encre,
+                  fontFamily: 'var(--font-ios-sans)',
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Effacer la recherche"
+                  onClick={() => setSearchQuery('')}
+                  style={{ border: 'none', background: 'transparent', padding: 2, cursor: 'pointer' }}
+                >
+                  <SFSymbol name="xmark.circle.fill" size={15} color={EDITORIAL_PALETTE.pierre} />
+                </button>
+              )}
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <span style={{ fontSize: 14, color: EDITORIAL_PALETTE.encre }}>
+                Fonds francophone
+              </span>
+              <IOSToggle
+                checked={frenchOnly}
+                onChange={setFrenchOnly}
+                ariaLabel="Fonds francophone"
+              />
+            </div>
+
+            {/* Offline Catalog Search Results */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {filteredCatalog.length === 0 ? (
+                <div style={{ fontSize: 13, color: EDITORIAL_PALETTE.pierre, padding: '6px 0' }}>
+                  Aucun ouvrage ne correspond à « {searchQuery} » dans le catalogue hors ligne.
+                </div>
+              ) : (
+                filteredCatalog.map((entry) => (
+                  <div
+                    key={entry.id}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      backgroundColor: EDITORIAL_PALETTE.papier,
+                      border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontFamily: 'var(--font-ios-serif)',
+                          fontSize: 14.5,
+                          fontWeight: 600,
+                          color: EDITORIAL_PALETTE.encre,
+                        }}
+                      >
+                        {entry.title}
+                      </div>
+                      <div style={{ fontSize: 12, color: EDITORIAL_PALETTE.pierre, marginTop: 2 }}>
+                        {entry.author} · {entry.year} · {entry.format.toUpperCase()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCatalogImport(entry.id, entry.title)}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 999,
+                        border: 'none',
+                        backgroundColor: EDITORIAL_PALETTE.encre,
+                        color: EDITORIAL_PALETTE.papier,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      Importer
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Card 3: Authorized Sources */}
+        <section style={cardStyle}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <h2 style={{ ...cardTitleStyle, margin: 0 }}>Sites autorisés</h2>
+            <button
+              type="button"
+              onClick={onOpenAuthorizedSourcesSettings}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                padding: '4px 6px',
+                fontSize: 13.5,
+                fontWeight: 600,
+                color: EDITORIAL_PALETTE.encre,
+                cursor: 'pointer',
+              }}
+            >
+              Gérer
+            </button>
+          </div>
+
+          {enabledSources.length === 0 ? (
+            <p style={{ ...cardDescStyle, margin: 0 }}>
+              Aucun site autorisé actif. Ouvrez « Gérer » pour ajouter une bibliothèque HTTPS de
+              confiance.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {enabledSources.map((source) => (
+                <button
+                  key={source.id}
+                  type="button"
+                  onClick={() => setActiveBrowserSource(source)}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '11px 12px',
+                    borderRadius: 10,
+                    backgroundColor: EDITORIAL_PALETTE.papier,
+                    border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <SFSymbol name="lock.shield" size={18} color={EDITORIAL_PALETTE.encre} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 600,
+                        color: EDITORIAL_PALETTE.encre,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {source.name}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: EDITORIAL_PALETTE.pierre,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        marginTop: 2,
+                      }}
+                    >
+                      {source.allowedHosts.join(', ')}
+                    </div>
+                  </div>
+                  <SFSymbol name="chevron.right" size={14} color={EDITORIAL_PALETTE.pierre} />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Sandboxed Ephemeral Web Browser Full-Screen Cover */}
+      {activeBrowserSource && (
+        <SandboxedWebBrowserSheet
+          source={activeBrowserSource}
+          safeAreas={safeAreas}
+          onClose={() => setActiveBrowserSource(null)}
+          onBookImported={(title) => {
+            setStatusBanner({
+              message: 'Livre ajouté à votre bibliothèque',
+              bookTitle: title,
+            });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+const cardStyle: React.CSSProperties = {
+  padding: 16,
+  borderRadius: 12,
+  backgroundColor: EDITORIAL_PALETTE.surfaceElevee,
+  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+};
+
+const cardTitleStyle: React.CSSProperties = {
+  margin: '0 0 2px',
+  fontFamily: 'var(--font-ios-serif)',
+  fontSize: 17,
+  fontWeight: 600,
+  color: EDITORIAL_PALETTE.encre,
+};
+
+const cardDescStyle: React.CSSProperties = {
+  margin: 0,
+  fontSize: 13.5,
+  lineHeight: 1.45,
+  color: EDITORIAL_PALETTE.pierre,
+};
+
+const inputStyle: React.CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  padding: '9px 11px',
+  borderRadius: 8,
+  border: `1px solid ${EDITORIAL_PALETTE.bordure}`,
+  backgroundColor: EDITORIAL_PALETTE.papier,
+  color: EDITORIAL_PALETTE.encre,
+  fontSize: 14,
+  fontFamily: 'var(--font-ios-sans)',
+};
