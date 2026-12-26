@@ -203,10 +203,10 @@ struct ReaderDiscreteFooterBar: View {
                             .padding(.horizontal, 12)
                     } else {
                         Color.clear
-                            .frame(height: 28)
+                            .frame(width: 180, height: 28)
                     }
                 }
-                .frame(minWidth: 180, minHeight: 34)
+                .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
