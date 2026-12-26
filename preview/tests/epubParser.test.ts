@@ -5,6 +5,7 @@ import {
   EPUB_INVALID_ERROR,
   parseLocalEpub,
 } from '../src/parsers/epubParser';
+import { sanitizeEpubHtml } from '../src/parsers/htmlSanitizer';
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const out = new ArrayBuffer(bytes.byteLength);
@@ -18,9 +19,11 @@ async function buildTestEpub(options: {
   includeNav?: boolean;
   includeNcx?: boolean;
   includeCover?: boolean;
-  drmFile?: 'META-INF/encryption.xml' | 'META-INF/rights.xml';
+  drmFile?: 'META-INF/encryption.xml' | 'META-INF/rights.xml' | 'META-INF/sinf.xml';
   chapter1Html?: string;
   chapter2Html?: string;
+  extraFiles?: Record<string, string | Uint8Array>;
+  compress?: boolean;
 } = {}): Promise<ArrayBuffer> {
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip');
@@ -127,7 +130,16 @@ async function buildTestEpub(options: {
     options.chapter2Html ?? `<html><body><p>Deuxième chapitre sans titre H1.</p></body></html>`
   );
 
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  if (options.extraFiles) {
+    for (const [path, content] of Object.entries(options.extraFiles)) {
+      zip.file(path, content);
+    }
+  }
+
+  const bytes = await zip.generateAsync({
+    type: 'uint8array',
+    compression: options.compress ? 'DEFLATE' : 'STORE',
+  });
   return toArrayBuffer(bytes);
 }
 
@@ -195,15 +207,18 @@ describe('parseLocalEpub', () => {
     expect(result.outline.map((o) => o.chapterIndex)).toEqual([0, 1]);
   });
 
-  it('rejects DRM-protected EPUBs (encryption.xml and rights.xml) with French error', async () => {
+  it('rejects DRM-protected EPUBs (encryption.xml, rights.xml, and sinf.xml) with French error', async () => {
     const encryptedBuf = await buildTestEpub({ drmFile: 'META-INF/encryption.xml' });
     await expect(parseLocalEpub(encryptedBuf, 'drm.epub')).rejects.toThrow(EPUB_DRM_ERROR);
 
     const rightsBuf = await buildTestEpub({ drmFile: 'META-INF/rights.xml' });
     await expect(parseLocalEpub(rightsBuf, 'rights.epub')).rejects.toThrow(EPUB_DRM_ERROR);
+
+    const sinfBuf = await buildTestEpub({ drmFile: 'META-INF/sinf.xml' });
+    await expect(parseLocalEpub(sinfBuf, 'sinf.epub')).rejects.toThrow(EPUB_DRM_ERROR);
   });
 
-  it('rejects corrupt bytes or ZIP archives without container.xml', async () => {
+  it('rejects corrupt bytes, ZIP archives without container.xml, and corrupt ZIP member streams', async () => {
     const garbage = toArrayBuffer(new TextEncoder().encode('not-a-zip-archive'));
     await expect(parseLocalEpub(garbage, 'broken.epub')).rejects.toThrow(EPUB_INVALID_ERROR);
 
@@ -214,5 +229,118 @@ describe('parseLocalEpub', () => {
     await expect(parseLocalEpub(emptyZipBuffer, 'missing-container.epub')).rejects.toThrow(
       EPUB_INVALID_ERROR
     );
+
+    // Corrupt a DEFLATE-compressed chapter member payload while keeping ZIP headers parseable
+    const compressedBuf = await buildTestEpub({
+      compress: true,
+      chapter1Html: `<html><body><h1>Chapitre</h1><p>${'Texte long pour compression DEFLATE. '.repeat(30)}</p></body></html>`,
+    });
+    const corrupted = new Uint8Array(compressedBuf.slice(0));
+    const marker = new TextEncoder().encode('OEBPS/text/ch1.xhtml');
+    let headerIdx = -1;
+    for (let i = 0; i <= corrupted.length - marker.length; i += 1) {
+      let match = true;
+      for (let j = 0; j < marker.length; j += 1) {
+        if (corrupted[i + j] !== marker[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        headerIdx = i;
+        break;
+      }
+    }
+    expect(headerIdx).toBeGreaterThan(-1);
+    const dataStart = headerIdx + marker.length;
+    for (let k = 0; k < 24 && dataStart + k < corrupted.length; k += 1) {
+      corrupted[dataStart + k] ^= 0xff;
+    }
+    await expect(parseLocalEpub(toArrayBuffer(corrupted), 'corrupt-member.epub')).rejects.toThrow(
+      EPUB_INVALID_ERROR
+    );
+  });
+
+  it('neutralizes mXSS math/style, SVG set/javascript:, template/script, and srcset/data:image/svg+xml vectors', async () => {
+    const vector1 =
+      '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror=alert(1)&gt;">';
+    const vector2 =
+      '<svg><a href="#"><set attributeName="href" to="javascript:alert(1)"/><text>Click</text></a></svg>';
+    const vector3 =
+      '<div><template><script>alert(1)</script><img src=x onerror=alert(1)></template></div>';
+    const vector4 =
+      '<img srcset="https://evil.example/track.png 1x"><a href="data:image/svg+xml;base64,PHN2Zz4=">x</a>';
+
+    // Direct sanitizer assertions
+    const out1 = sanitizeEpubHtml(vector1).toLowerCase();
+    expect(out1).not.toContain('onerror');
+    expect(out1).not.toContain('<math');
+    expect(out1).not.toContain('<style');
+
+    const out2 = sanitizeEpubHtml(vector2).toLowerCase();
+    expect(out2).not.toContain('javascript:');
+    expect(out2).not.toContain('<svg');
+    expect(out2).not.toContain('<set');
+
+    const out3 = sanitizeEpubHtml(vector3).toLowerCase();
+    expect(out3).not.toContain('<template');
+    expect(out3).not.toContain('<script');
+    expect(out3).not.toContain('onerror');
+
+    const out4 = sanitizeEpubHtml(vector4).toLowerCase();
+    expect(out4).not.toContain('srcset');
+    expect(out4).not.toContain('evil.example');
+    expect(out4).not.toContain('data:image/svg+xml');
+    expect(out4).toContain('>x<');
+
+    // End-to-end through parseLocalEpub (including inline raster image vs inline SVG rejection)
+    const onePixelPng = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+      0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+      0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+
+    const epubBuffer = await buildTestEpub({
+      chapter1Html: `<html><body>
+        <h1>Test Sécurité</h1>
+        <p style="text-align: center; background: url(https://evil.example/bg.png)">Texte sûr</p>
+        ${vector2}
+        ${vector3}
+        ${vector4}
+        <img src="../images/safe.png" alt="ok" />
+        <img src="../images/bad.svg" alt="svg" />
+        <a href="ch2.xhtml#sec">Interne</a>
+        <a href="https://evil.example/phish">Externe</a>
+      </body></html>`,
+      chapter2Html: `<html><body><h2>Vecteur MathML</h2>${vector1}</body></html>`,
+      extraFiles: {
+        'OEBPS/images/safe.png': onePixelPng,
+        'OEBPS/images/bad.svg': '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      },
+    });
+
+    const parsed = await parseLocalEpub(epubBuffer, 'xss-vectors.epub');
+    const html1 = parsed.chapters[0].htmlContent.toLowerCase();
+    const html2 = parsed.chapters[1].htmlContent.toLowerCase();
+
+    expect(html1).not.toContain('onerror');
+    expect(html1).not.toContain('javascript:');
+    expect(html1).not.toContain('<svg');
+    expect(html1).not.toContain('<set');
+    expect(html1).not.toContain('<template');
+    expect(html1).not.toContain('<script');
+    expect(html1).not.toContain('srcset');
+    expect(html1).not.toContain('evil.example');
+    expect(html1).not.toContain('data:image/svg+xml');
+    expect(html1).toContain('text-align: center');
+    expect(html1).toContain('data:image/png;base64,');
+    expect(html1).toContain('href="ch2.xhtml#sec"');
+
+    expect(html2).toContain('vecteur mathml');
+    expect(html2).not.toContain('onerror');
+    expect(html2).not.toContain('<math');
+    expect(html2).not.toContain('<style');
   });
 });

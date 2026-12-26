@@ -1,7 +1,12 @@
 import JSZip from 'jszip';
 import type { EPUBChapter, ReaderOutlineItem } from '../types/models';
 import { computeSha256Hex } from './hash';
-import { extractPlainText, sanitizeEpubHtml } from './htmlSanitizer';
+import {
+  extractPlainText,
+  isSafeRasterDataImageUri,
+  isSafeRelativeOrFragmentHref,
+  sanitizeEpubHtml,
+} from './htmlSanitizer';
 
 export const EPUB_DRM_ERROR =
   'Ce fichier EPUB est protégé par un DRM et ne peut pas être ouvert.';
@@ -90,11 +95,31 @@ function hasDrmDescriptor(zip: JSZip): boolean {
     const entry = zip.files[name];
     if (entry.dir) continue;
     const lower = normalizeArchivePath(name).toLowerCase();
-    if (lower === 'meta-inf/encryption.xml' || lower === 'meta-inf/rights.xml') {
+    if (
+      lower === 'meta-inf/encryption.xml' ||
+      lower === 'meta-inf/rights.xml' ||
+      lower === 'meta-inf/sinf.xml'
+    ) {
       return true;
     }
   }
   return false;
+}
+
+async function readZipEntryString(entry: JSZip.JSZipObject): Promise<string> {
+  try {
+    return await entry.async('string');
+  } catch {
+    throw new Error(EPUB_INVALID_ERROR);
+  }
+}
+
+async function readZipEntryBytes(entry: JSZip.JSZipObject): Promise<Uint8Array> {
+  try {
+    return await entry.async('uint8array');
+  } catch {
+    throw new Error(EPUB_INVALID_ERROR);
+  }
 }
 
 function parseXmlDocument(xmlText: string): Document | null {
@@ -163,6 +188,13 @@ function bytesToBase64(bytes: Uint8Array): string {
   return '';
 }
 
+const SAFE_INLINE_RASTER_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
 function inferImageMimeType(path: string, declaredMime?: string): string {
   if (declaredMime && declaredMime.startsWith('image/')) {
     return declaredMime;
@@ -175,37 +207,81 @@ function inferImageMimeType(path: string, declaredMime?: string): string {
   return 'image/jpeg';
 }
 
+function inferSafeRasterImageMimeType(path: string, declaredMime?: string): string | null {
+  const normalizedDeclared = declaredMime?.split(';')[0].trim().toLowerCase();
+  if (normalizedDeclared === 'image/jpg') {
+    return 'image/jpeg';
+  }
+  if (normalizedDeclared && SAFE_INLINE_RASTER_MIMES.has(normalizedDeclared)) {
+    return normalizedDeclared;
+  }
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return null;
+}
+
 async function resolveInlineChapterImages(
   html: string,
   chapterPath: string,
-  zip: JSZip
+  zip: JSZip,
+  manifestMimeByPath: ReadonlyMap<string, string>
 ): Promise<string> {
   if (typeof DOMParser === 'undefined' || !html.includes('<img')) {
     return html;
   }
+
+  let doc: Document;
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    const imgs = Array.from(doc.querySelectorAll('img[src]'));
-    if (imgs.length === 0) return html;
-
-    const chapterDir = dirnameArchivePath(chapterPath);
-    for (const img of imgs) {
-      const src = img.getAttribute('src');
-      if (!src || src.startsWith('data:') || /^(?:https?:|\/\/)/i.test(src)) {
-        continue;
-      }
-      const targetPath = resolveRelativeArchivePath(chapterDir, src);
-      const entry = findZipEntry(zip, targetPath);
-      if (!entry) continue;
-      const bytes = await entry.async('uint8array');
-      const mime = inferImageMimeType(targetPath);
-      img.setAttribute('src', `data:${mime};base64,${bytesToBase64(bytes)}`);
-    }
-    return doc.body ? doc.body.innerHTML : html;
+    doc = parser.parseFromString(html, 'text/html');
   } catch {
     return html;
   }
+
+  const imgs = Array.from(doc.querySelectorAll('img[src]'));
+  if (imgs.length === 0) return html;
+
+  const chapterDir = dirnameArchivePath(chapterPath);
+  for (const img of imgs) {
+    const src = img.getAttribute('src')?.trim() ?? '';
+    if (!src) {
+      img.removeAttribute('src');
+      continue;
+    }
+    if (isSafeRasterDataImageUri(src)) {
+      continue;
+    }
+    if (!isSafeRelativeOrFragmentHref(src) || src.startsWith('#')) {
+      img.removeAttribute('src');
+      continue;
+    }
+
+    const targetPath = resolveRelativeArchivePath(chapterDir, src);
+    const entry = findZipEntry(zip, targetPath);
+    if (!entry) {
+      img.removeAttribute('src');
+      continue;
+    }
+
+    const declaredMime = manifestMimeByPath.get(targetPath.toLowerCase());
+    const mime = inferSafeRasterImageMimeType(targetPath, declaredMime);
+    if (!mime) {
+      img.removeAttribute('src');
+      continue;
+    }
+
+    const bytes = await readZipEntryBytes(entry);
+    if (bytes.byteLength === 0) {
+      img.removeAttribute('src');
+      continue;
+    }
+    img.setAttribute('src', `data:${mime};base64,${bytesToBase64(bytes)}`);
+  }
+
+  return doc.body ? doc.body.innerHTML : html;
 }
 
 function extractChapterHeading(html: string): string | null {
@@ -375,7 +451,7 @@ export async function parseLocalEpub(
     throw new Error(EPUB_INVALID_ERROR);
   }
 
-  const containerXml = await containerEntry.async('string');
+  const containerXml = await readZipEntryString(containerEntry);
   const containerDoc = parseXmlDocument(containerXml);
   if (!containerDoc) {
     throw new Error(EPUB_INVALID_ERROR);
@@ -393,7 +469,7 @@ export async function parseLocalEpub(
     throw new Error(EPUB_INVALID_ERROR);
   }
 
-  const opfXml = await opfEntry.async('string');
+  const opfXml = await readZipEntryString(opfEntry);
   const opfDoc = parseXmlDocument(opfXml);
   if (!opfDoc) {
     throw new Error(EPUB_INVALID_ERROR);
@@ -415,6 +491,7 @@ export async function parseLocalEpub(
 
   // Manifest
   const manifestById = new Map<string, ManifestItem>();
+  const manifestMimeByPath = new Map<string, string>();
   const manifestItems = findElementsByLocalName(opfDoc, 'item');
   let coverMetaId: string | null = null;
 
@@ -456,6 +533,9 @@ export async function parseLocalEpub(
     };
 
     manifestById.set(id, manifestItem);
+    if (mediaType) {
+      manifestMimeByPath.set(resolvedPath.toLowerCase(), mediaType);
+    }
 
     if (!navItem && properties.includes('nav')) {
       navItem = manifestItem;
@@ -519,11 +599,18 @@ export async function parseLocalEpub(
     const entry = findZipEntry(zip, item.resolvedPath);
     if (!entry) continue;
 
-    const rawHtml = await entry.async('string');
-    const sanitized = sanitizeEpubHtml(rawHtml);
-    const withInlineImages = await resolveInlineChapterImages(sanitized, item.resolvedPath, zip);
-    const plainText = extractPlainText(withInlineImages);
-    const detectedTitle = extractChapterHeading(withInlineImages) ?? `Chapitre ${chapters.length + 1}`;
+    const rawHtml = await readZipEntryString(entry);
+    const preSanitized = sanitizeEpubHtml(rawHtml, { allowRelativeImgSrc: true });
+    const withInlineImages = await resolveInlineChapterImages(
+      preSanitized,
+      item.resolvedPath,
+      zip,
+      manifestMimeByPath
+    );
+    const sanitizedFinal = sanitizeEpubHtml(withInlineImages);
+    const plainText = extractPlainText(sanitizedFinal);
+    const detectedTitle =
+      extractChapterHeading(sanitizedFinal) ?? `Chapitre ${chapters.length + 1}`;
 
     const chapterIndex = chapters.length;
     chapterIndexByPath.set(item.resolvedPath.toLowerCase(), chapterIndex);
@@ -532,7 +619,7 @@ export async function parseLocalEpub(
       id: `chapter-${chapterIndex + 1}`,
       title: detectedTitle,
       href: item.resolvedPath,
-      htmlContent: withInlineImages,
+      htmlContent: sanitizedFinal,
       plainText,
     });
   }
@@ -546,7 +633,7 @@ export async function parseLocalEpub(
   if (coverItem) {
     const coverEntry = findZipEntry(zip, coverItem.resolvedPath);
     if (coverEntry) {
-      const coverBytes = await coverEntry.async('uint8array');
+      const coverBytes = await readZipEntryBytes(coverEntry);
       if (coverBytes.byteLength > 0) {
         const mime = inferImageMimeType(coverItem.resolvedPath, coverItem.mediaType);
         coverDataUrl = `data:${mime};base64,${bytesToBase64(coverBytes)}`;
@@ -560,7 +647,7 @@ export async function parseLocalEpub(
   if (navItem) {
     const navEntry = findZipEntry(zip, navItem.resolvedPath);
     if (navEntry) {
-      const navXml = await navEntry.async('string');
+      const navXml = await readZipEntryString(navEntry);
       outline = parseNavOutline(navXml, navItem.resolvedPath, chapterIndexByPath);
     }
   }
@@ -568,7 +655,7 @@ export async function parseLocalEpub(
   if (outline.length === 0 && ncxItem) {
     const ncxEntry = findZipEntry(zip, ncxItem.resolvedPath);
     if (ncxEntry) {
-      const ncxXml = await ncxEntry.async('string');
+      const ncxXml = await readZipEntryString(ncxEntry);
       outline = parseNcxOutline(ncxXml, ncxItem.resolvedPath, chapterIndexByPath);
     }
   }
