@@ -384,6 +384,7 @@ struct EyeProtectionControlSection: View {
                     step: 0.05
                 )
                 .tint(accentColor)
+                .tabSwipeExclusionZone()
                 .accessibilityLabel("Intensité de la protection des yeux")
                 .accessibilityValue("\(controller.intensityPercentage) pour cent")
             }

@@ -681,68 +681,62 @@ private struct FloatingLiquidGlassTabBar: View {
         let bubbleProgress = effectiveBubbleProgress
         let highlightedIndex = highlightedTabIndex
 
-        LiquidGlassContainer(spacing: 8) {
-            ZStack {
-                Color.clear
-                    .liquidGlassSurface(
-                        .nav,
-                        cornerRadius: LiquidGlassRadii.tabBar,
-                        palette: palette,
-                        interactive: false
-                    )
-                    .allowsHitTesting(false)
-
-                GeometryReader { proxy in
-                    let barWidth = max(proxy.size.width, 1)
-                    let slotWidth = max(
-                        0,
-                        (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
-                            / CGFloat(max(1, sections.count))
-                    )
-                    let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
-                    let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
-                    let bubbleAnimation: Animation? = {
-                        if isInteracting {
-                            return nil
-                        }
-                        return reduceMotion
-                            ? Animation.easeInOut(duration: 0.16)
-                            : Animation.spring(response: 0.32, dampingFraction: 0.78)
-                    }()
-
-                    ZStack(alignment: .leading) {
-                        floatingGlassBubble(
-                            width: slotWidth,
-                            height: bubbleHeight,
-                            isInteracting: isInteracting
-                        )
-                        .offset(x: bubbleOffsetX)
-                        .animation(bubbleAnimation, value: bubbleProgress)
-                        .allowsHitTesting(false)
-
-                        HStack(spacing: slotSpacing) {
-                            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                                floatingTabButton(
-                                    for: section,
-                                    isHighlighted: index == highlightedIndex
-                                )
-                            }
-                        }
-                        .padding(innerPadding)
-                    }
-                    .contentShape(
-                        RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
-                    )
-                    .simultaneousGesture(
-                        tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
-                    )
+        GeometryReader { proxy in
+            let barWidth = max(proxy.size.width, 1)
+            let slotWidth = max(
+                0,
+                (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
+                    / CGFloat(max(1, sections.count))
+            )
+            let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
+            let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+            let bubbleAnimation: Animation? = {
+                if isInteracting {
+                    return nil
                 }
+                return reduceMotion
+                    ? Animation.easeInOut(duration: 0.16)
+                    : Animation.spring(response: 0.32, dampingFraction: 0.78)
+            }()
+
+            ZStack(alignment: .leading) {
+                floatingGlassBubble(
+                    width: slotWidth,
+                    height: bubbleHeight,
+                    isInteracting: isInteracting
+                )
+                .offset(x: bubbleOffsetX)
+                .animation(bubbleAnimation, value: bubbleProgress)
+                .allowsHitTesting(false)
+
+                HStack(spacing: slotSpacing) {
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                        floatingTabButton(
+                            for: section,
+                            isHighlighted: index == highlightedIndex
+                        )
+                    }
+                }
+                .padding(innerPadding)
+                .zIndex(1)
             }
-            .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
-            .frame(height: LiquidGlassRadii.tabBarHeight)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Navigation principale")
+            .contentShape(
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
+            )
+            .simultaneousGesture(
+                tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
+            )
         }
+        .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
+        .frame(height: LiquidGlassRadii.tabBarHeight)
+        .liquidGlassSurface(
+            .nav,
+            cornerRadius: LiquidGlassRadii.tabBar,
+            palette: palette,
+            interactive: false
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Navigation principale")
         .onChange(of: isTabBarScrubActive) { _, isActive in
             if !isActive && tabBarScrubProgress != nil {
                 lastScrubHapticIndex = nil
@@ -757,6 +751,7 @@ private struct FloatingLiquidGlassTabBar: View {
         isInteracting: Bool
     ) -> some View {
         let isElevated = isInteracting || bubbleTapPulse
+        let pillShape = Capsule(style: .continuous)
         let bubbleScale: CGFloat = {
             if reduceMotion {
                 return 1.0
@@ -770,20 +765,65 @@ private struct FloatingLiquidGlassTabBar: View {
             return 1.0
         }()
 
-        return Color.clear
-            .frame(width: width, height: height)
-            .liquidGlassInteractiveBubble(
-                palette: palette,
-                isReducedGlass: isReducedGlass,
-                isHighlighted: isElevated
-            )
-            .scaleEffect(bubbleScale)
-            .animation(
-                reduceMotion
-                    ? nil
-                    : .spring(response: 0.28, dampingFraction: 0.68),
-                value: bubbleScale
-            )
+        return ZStack {
+            if isReducedGlass {
+                pillShape
+                    .fill(palette.reducedTransparencyActivePillBg)
+            } else {
+                pillShape
+                    .fill(palette.glassBubbleTint)
+                pillShape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(
+                                    isElevated
+                                        ? (palette.isDark ? 0.28 : 0.62)
+                                        : (palette.isDark ? 0.16 : 0.44)
+                                ),
+                                Color.white.opacity(palette.isDark ? 0.04 : 0.08)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+        }
+        .overlay {
+            if isReducedGlass {
+                pillShape
+                    .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
+            } else {
+                pillShape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                palette.glassBubbleHighlight,
+                                palette.glassBubbleBorder
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isElevated ? 1.25 : 1.0
+                    )
+            }
+        }
+        .shadow(
+            color: (!isReducedGlass && isElevated)
+                ? palette.accentFill.opacity(palette.isDark ? 0.30 : 0.20)
+                : .clear,
+            radius: (!isReducedGlass && isElevated) ? 8 : 0,
+            x: 0,
+            y: (!isReducedGlass && isElevated) ? 2 : 0
+        )
+        .frame(width: width, height: height)
+        .scaleEffect(bubbleScale)
+        .animation(
+            reduceMotion
+                ? nil
+                : .spring(response: 0.28, dampingFraction: 0.68),
+            value: bubbleScale
+        )
     }
 
     private func tabBarScrubGesture(barWidth: CGFloat, innerPadding: CGFloat) -> some Gesture {
@@ -850,7 +890,10 @@ private struct FloatingLiquidGlassTabBar: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: section.systemImage)
+                    .symbolRenderingMode(.monochrome)
                     .font(.system(size: 19, weight: isHighlighted ? .semibold : .regular))
+                    .frame(height: 22)
+                    .fixedSize()
                     .foregroundStyle(iconColor)
 
                 Text(section.title)
@@ -861,8 +904,7 @@ private struct FloatingLiquidGlassTabBar: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 1)
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 54)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 2)
             .contentShape(Capsule(style: .continuous))
         }

@@ -156,12 +156,12 @@ struct LiquidGlassPalette: Equatable, Sendable {
 
     static let light = LiquidGlassPalette(
         mode: .light,
-        canvasBg: hexColor(0xEBF0F8),
-        canvasBaseBottom: hexColor(0xF3F6FB),
-        haloBlue: hexColor(0x3B96FF, opacity: 0.22),
-        haloWarm: hexColor(0x9F8CF8, opacity: 0.18),
-        haloAccent: hexColor(0x5AC8FA, opacity: 0.16),
-        glassTint: srgbColor(255, 255, 255, opacity: 0.22),
+        canvasBg: hexColor(0xDCE8FA),
+        canvasBaseBottom: hexColor(0xEEF4FD),
+        haloBlue: hexColor(0x2F8CFF, opacity: 0.44),
+        haloWarm: hexColor(0x8B6FF8, opacity: 0.36),
+        haloAccent: hexColor(0x30C5FF, opacity: 0.34),
+        glassTint: srgbColor(255, 255, 255, opacity: 0.14),
         glassElevatedTint: hexColor(0xFFFFFF, opacity: 0.30),
         glassNavTint: hexColor(0xFAFCFF, opacity: 0.26),
         glassSubtleBg: hexColor(0x1C1C1E, opacity: 0.055),
@@ -175,20 +175,20 @@ struct LiquidGlassPalette: Equatable, Sendable {
         hairline: hexColor(0x1D1D1F, opacity: 0.10),
         insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.85),
         shadowColor: srgbColor(15, 23, 42, opacity: 0.10),
-        reducedTransparencyBg: hexColor(0xF6F8FC),
+        reducedTransparencyBg: hexColor(0xF2F2F7),
         reducedTransparencyCardBg: hexColor(0xFFFFFF),
         reducedTransparencyNavBg: hexColor(0xFFFFFF),
-        reducedTransparencyActivePillBg: hexColor(0xFFFFFF),
+        reducedTransparencyActivePillBg: hexColor(0xDCE9FA),
         reducedTransparencyBorder: hexColor(0x1D1D1F, opacity: 0.16),
         textPrimary: hexColor(0x1D1D1F),
         textSecondary: hexColor(0x464A54),
         accentFill: hexColor(0x007AFF),
         accentButtonBg: hexColor(0x0066D6),
         accentButtonText: hexColor(0xFFFFFF),
-        accentText: hexColor(0x0050B3),
+        accentText: hexColor(0x00469E),
         accentTintBg: hexColor(0x007AFF, opacity: 0.12),
-        destructive: hexColor(0xB32214),
-        destructiveTintBg: hexColor(0xB32214, opacity: 0.10),
+        destructive: hexColor(0x9C190C),
+        destructiveTintBg: hexColor(0x9C190C, opacity: 0.10),
         bookmarkGold: hexColor(0x875C0C),
         favoriteStar: hexColor(0xF5B800),
         favoriteStarStroke: hexColor(0xC98A00),
@@ -205,12 +205,12 @@ struct LiquidGlassPalette: Equatable, Sendable {
 
     static let dark = LiquidGlassPalette(
         mode: .dark,
-        canvasBg: hexColor(0x090C14),
-        canvasBaseBottom: hexColor(0x0D111D),
-        haloBlue: hexColor(0x1D7AFC, opacity: 0.28),
-        haloWarm: hexColor(0x635CE8, opacity: 0.22),
-        haloAccent: hexColor(0x0A84FF, opacity: 0.18),
-        glassTint: srgbColor(36, 42, 56, opacity: 0.24),
+        canvasBg: hexColor(0x060914),
+        canvasBaseBottom: hexColor(0x0C1222),
+        haloBlue: hexColor(0x1D7AFC, opacity: 0.48),
+        haloWarm: hexColor(0x6E56F5, opacity: 0.38),
+        haloAccent: hexColor(0x00B8E6, opacity: 0.30),
+        glassTint: srgbColor(36, 42, 56, opacity: 0.18),
         glassElevatedTint: srgbColor(30, 36, 50, opacity: 0.32),
         glassNavTint: srgbColor(24, 30, 44, opacity: 0.28),
         glassSubtleBg: srgbColor(255, 255, 255, opacity: 0.08),
@@ -224,7 +224,7 @@ struct LiquidGlassPalette: Equatable, Sendable {
         hairline: srgbColor(255, 255, 255, opacity: 0.12),
         insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.28),
         shadowColor: srgbColor(0, 0, 0, opacity: 0.48),
-        reducedTransparencyBg: hexColor(0x171920),
+        reducedTransparencyBg: hexColor(0x14151A),
         reducedTransparencyCardBg: hexColor(0x20232C),
         reducedTransparencyNavBg: hexColor(0x1E2028),
         reducedTransparencyActivePillBg: hexColor(0x2A3244),
@@ -236,8 +236,8 @@ struct LiquidGlassPalette: Equatable, Sendable {
         accentButtonText: hexColor(0xFFFFFF),
         accentText: hexColor(0x64D2FF),
         accentTintBg: hexColor(0x0A84FF, opacity: 0.20),
-        destructive: hexColor(0xFF8078),
-        destructiveTintBg: hexColor(0xFF8078, opacity: 0.16),
+        destructive: hexColor(0xFF8C84),
+        destructiveTintBg: hexColor(0xFF8C84, opacity: 0.16),
         bookmarkGold: hexColor(0xE5B84B),
         favoriteStar: hexColor(0xFFD60A),
         favoriteStarStroke: hexColor(0xFFD60A),
@@ -479,14 +479,12 @@ enum LiquidGlassSurfaceTier: Equatable, Hashable, Sendable {
     case hud
     case sheet
 
-    /// Apple's iOS 26 two-layer Liquid Glass architecture applies native `.glassEffect`
-    /// to floating navigation/chrome roles while keeping scrolling content cards on a
-    /// crystal-clear translucent material layer.
+    /// Native iOS 26 `.glassEffect` applies across cards (non-interactive `.regular`) and
+    /// floating chrome roles, switching instantaneously to `.identity` + 100% solid opaque
+    /// matte surfaces when Reduced Glass is enabled.
     var usesNativeLiquidGlass: Bool {
         switch self {
-        case .card:
-            return false
-        case .elevated, .nav, .floatingBar, .pill, .hud, .sheet:
+        case .card, .elevated, .nav, .floatingBar, .pill, .hud, .sheet:
             return true
         }
     }
@@ -1132,30 +1130,7 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
             ?? systemReduceTransparency
     }
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content
-                .background {
-                    if isReducedGlass {
-                        Color.clear
-                            .toolbarBackground(palette.reducedTransparencyNavBg, for: .navigationBar)
-                    } else {
-                        Color.clear
-                            .toolbarBackground(.automatic, for: .navigationBar)
-                    }
-                }
-        } else {
-            content
-                .toolbarBackground(
-                    isReducedGlass
-                        ? AnyShapeStyle(palette.reducedTransparencyNavBg)
-                        : AnyShapeStyle(.ultraThinMaterial),
-                    for: .navigationBar
-                )
-        }
-        #else
         content
             .toolbarBackground(
                 isReducedGlass
@@ -1163,7 +1138,10 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
                     : AnyShapeStyle(.ultraThinMaterial),
                 for: .navigationBar
             )
-        #endif
+            .toolbarBackgroundVisibility(
+                isReducedGlass ? .visible : .automatic,
+                for: .navigationBar
+            )
     }
 }
 
@@ -1171,30 +1149,7 @@ private struct ReaderSheetScrollHeaderModifier: ViewModifier {
     let opaqueColor: Color
     let isReducedGlass: Bool
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content
-                .background {
-                    if isReducedGlass {
-                        Color.clear
-                            .toolbarBackground(opaqueColor, for: .navigationBar)
-                    } else {
-                        Color.clear
-                            .toolbarBackground(.automatic, for: .navigationBar)
-                    }
-                }
-        } else {
-            content
-                .toolbarBackground(
-                    isReducedGlass
-                        ? AnyShapeStyle(opaqueColor)
-                        : AnyShapeStyle(Material.ultraThinMaterial),
-                    for: .navigationBar
-                )
-        }
-        #else
         content
             .toolbarBackground(
                 isReducedGlass
@@ -1202,7 +1157,10 @@ private struct ReaderSheetScrollHeaderModifier: ViewModifier {
                     : AnyShapeStyle(Material.ultraThinMaterial),
                 for: .navigationBar
             )
-        #endif
+            .toolbarBackgroundVisibility(
+                isReducedGlass ? .visible : .automatic,
+                for: .navigationBar
+            )
     }
 }
 

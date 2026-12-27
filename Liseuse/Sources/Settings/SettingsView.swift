@@ -191,6 +191,13 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if systemReduceTransparency {
+                        Text("Activé automatiquement par le réglage iOS « Réduire la transparence ».")
+                            .font(.caption)
+                            .foregroundStyle(palette.accentText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 hairlineDivider
@@ -204,7 +211,6 @@ struct SettingsView: View {
                     hairlineColor: palette.hairline,
                     showsHeader: true
                 )
-                .tabSwipeExclusionZone()
             }
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
@@ -292,7 +298,6 @@ struct SettingsView: View {
                 hairlineColor: palette.hairline,
                 showsHeader: false
             )
-            .tabSwipeExclusionZone()
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }

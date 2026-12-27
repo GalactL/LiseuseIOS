@@ -144,33 +144,35 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         XCTAssertFalse(light.isDark)
         XCTAssertTrue(dark.isDark)
 
-        assertColor(light.canvasBg, matchesHex: 0xEBF0F8)
+        assertColor(light.canvasBg, matchesHex: 0xDCE8FA)
+        assertColor(light.canvasBaseBottom, matchesHex: 0xEEF4FD)
         assertColor(light.textPrimary, matchesHex: 0x1D1D1F)
         assertColor(light.textSecondary, matchesHex: 0x464A54)
         assertColor(light.accentFill, matchesHex: 0x007AFF)
         assertColor(light.accentButtonBg, matchesHex: 0x0066D6)
         assertColor(light.accentButtonText, matchesHex: 0xFFFFFF)
-        assertColor(light.accentText, matchesHex: 0x0050B3)
-        assertColor(light.destructive, matchesHex: 0xB32214)
+        assertColor(light.accentText, matchesHex: 0x00469E)
+        assertColor(light.destructive, matchesHex: 0x9C190C)
         assertColor(light.favoriteStar, matchesHex: 0xF5B800)
         assertColor(light.favoriteStarStroke, matchesHex: 0xC98A00)
         assertColor(light.bookmarkGold, matchesHex: 0x875C0C)
-        assertColor(light.reducedTransparencyBg, matchesHex: 0xF6F8FC)
+        assertColor(light.reducedTransparencyBg, matchesHex: 0xF2F2F7)
         assertColor(light.reducedTransparencyCardBg, matchesHex: 0xFFFFFF)
         assertColor(light.reducedTransparencyNavBg, matchesHex: 0xFFFFFF)
-        assertColor(light.reducedTransparencyActivePillBg, matchesHex: 0xFFFFFF)
+        assertColor(light.reducedTransparencyActivePillBg, matchesHex: 0xDCE9FA)
 
-        assertColor(dark.canvasBg, matchesHex: 0x090C14)
+        assertColor(dark.canvasBg, matchesHex: 0x060914)
+        assertColor(dark.canvasBaseBottom, matchesHex: 0x0C1222)
         assertColor(dark.textPrimary, matchesHex: 0xF5F5F7)
         assertColor(dark.textSecondary, matchesHex: 0xBFC0C7)
         assertColor(dark.accentFill, matchesHex: 0x0A84FF)
         assertColor(dark.accentButtonBg, matchesHex: 0x006CE6)
         assertColor(dark.accentButtonText, matchesHex: 0xFFFFFF)
         assertColor(dark.accentText, matchesHex: 0x64D2FF)
-        assertColor(dark.destructive, matchesHex: 0xFF8078)
+        assertColor(dark.destructive, matchesHex: 0xFF8C84)
         assertColor(dark.favoriteStar, matchesHex: 0xFFD60A)
         assertColor(dark.bookmarkGold, matchesHex: 0xE5B84B)
-        assertColor(dark.reducedTransparencyBg, matchesHex: 0x171920)
+        assertColor(dark.reducedTransparencyBg, matchesHex: 0x14151A)
         assertColor(dark.reducedTransparencyCardBg, matchesHex: 0x20232C)
         assertColor(dark.reducedTransparencyNavBg, matchesHex: 0x1E2028)
         assertColor(dark.reducedTransparencyActivePillBg, matchesHex: 0x2A3244)
@@ -321,7 +323,10 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         let dark = LiquidGlassPalette.dark
 
         // Crystal-clear translucent Liquid Glass alphas (strictly <= 0.34, never milky 0.58-0.78)
-        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.22)
+        assertColor(light.haloBlue, matchesHex: 0x2F8CFF, opacity: 0.44)
+        assertColor(light.haloWarm, matchesHex: 0x8B6FF8, opacity: 0.36)
+        assertColor(light.haloAccent, matchesHex: 0x30C5FF, opacity: 0.34)
+        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.14)
         assertColor(light.glassElevatedTint, matchesHex: 0xFFFFFF, opacity: 0.30)
         assertColor(light.glassNavTint, matchesHex: 0xFAFCFF, opacity: 0.26)
         assertColor(light.glassBubbleTint, matchesHex: 0xFFFFFF, opacity: 0.32)
@@ -330,7 +335,10 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         assertColor(light.glassBorder, matchesHex: 0xFFFFFF, opacity: 0.85)
         assertColor(light.glassOuterRim, matchesHex: 0x000000, opacity: 0.08)
 
-        assertColor(dark.glassTint, matchesHex: 0x242A38, opacity: 0.24)
+        assertColor(dark.haloBlue, matchesHex: 0x1D7AFC, opacity: 0.48)
+        assertColor(dark.haloWarm, matchesHex: 0x6E56F5, opacity: 0.38)
+        assertColor(dark.haloAccent, matchesHex: 0x00B8E6, opacity: 0.30)
+        assertColor(dark.glassTint, matchesHex: 0x242A38, opacity: 0.18)
         assertColor(dark.glassElevatedTint, matchesHex: 0x1E2432, opacity: 0.32)
         assertColor(dark.glassNavTint, matchesHex: 0x181E2C, opacity: 0.28)
         assertColor(dark.glassBubbleTint, matchesHex: 0x0A84FF, opacity: 0.24)
@@ -361,8 +369,9 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
             }
         }
 
-        // Verify two-layer native iOS 26 Liquid Glass tier classification
-        XCTAssertFalse(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
+        // Verify native iOS 26 Liquid Glass tier classification (cards are native non-interactive glass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
+        XCTAssertFalse(LiquidGlassSurfaceTier.card.isInteractiveByDefault)
         XCTAssertTrue(LiquidGlassSurfaceTier.nav.usesNativeLiquidGlass)
         XCTAssertTrue(LiquidGlassSurfaceTier.floatingBar.usesNativeLiquidGlass)
         XCTAssertTrue(LiquidGlassSurfaceTier.pill.usesNativeLiquidGlass)
@@ -379,16 +388,24 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
             let glassCardBg = composite(palette.glassTint, over: palette.canvasBg)
             let glassElevatedBg = composite(palette.glassElevatedTint, over: palette.canvasBg)
             let glassNavBg = composite(palette.glassNavTint, over: palette.canvasBg)
-            let haloCanvasBg = composite(palette.haloBlue, over: palette.canvasBg)
-            let glassCardOverHalo = composite(palette.glassTint, over: haloCanvasBg)
+            let haloBlueCanvasBg = composite(palette.haloBlue, over: palette.canvasBg)
+            let haloWarmCanvasBg = composite(palette.haloWarm, over: palette.canvasBg)
+            let haloAccentCanvasBg = composite(palette.haloAccent, over: palette.canvasBg)
+            let glassCardOverHaloBlue = composite(palette.glassTint, over: haloBlueCanvasBg)
+            let glassCardOverHaloWarm = composite(palette.glassTint, over: haloWarmCanvasBg)
+            let glassCardOverHaloAccent = composite(palette.glassTint, over: haloAccentCanvasBg)
 
             for surface in [
                 glassCardBg,
                 glassElevatedBg,
                 glassNavBg,
-                glassCardOverHalo,
+                glassCardOverHaloBlue,
+                glassCardOverHaloWarm,
+                glassCardOverHaloAccent,
+                palette.reducedTransparencyBg,
                 palette.reducedTransparencyCardBg,
-                palette.reducedTransparencyNavBg
+                palette.reducedTransparencyNavBg,
+                palette.reducedTransparencyActivePillBg
             ] {
                 XCTAssertGreaterThanOrEqual(contrastRatio(palette.textPrimary, surface), 4.5)
                 XCTAssertGreaterThanOrEqual(contrastRatio(palette.textSecondary, surface), 4.5)

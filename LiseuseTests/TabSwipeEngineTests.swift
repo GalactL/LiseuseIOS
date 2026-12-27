@@ -1030,6 +1030,161 @@ final class TabSwipeEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testTabPagerScrollViewDirectionalConeAcceptsAngledHorizontalSwipesAndRejectsVerticalScrolls() {
+        // Natural angled one-handed thumb swipes (|dx| > |dy| * 0.75) are accepted
+        XCTAssertTrue(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: -100, y: 80),
+                velocity: .zero
+            )
+        )
+        XCTAssertTrue(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: 100, y: -80),
+                velocity: .zero
+            )
+        )
+
+        // Translation takes priority over noisy initial-frame vertical velocity
+        XCTAssertTrue(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: -100, y: 80),
+                velocity: CGPoint(x: 10, y: 500)
+            )
+        )
+
+        // Vertical scrolls remain cleanly rejected
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: 40, y: 120),
+                velocity: .zero
+            )
+        )
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: 0, y: 120),
+                velocity: .zero
+            )
+        )
+
+        // Falls back to velocity only when translation == .zero
+        XCTAssertTrue(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: .zero,
+                velocity: CGPoint(x: -100, y: 80)
+            )
+        )
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: .zero,
+                velocity: CGPoint(x: 40, y: 120)
+            )
+        )
+    }
+
+    @MainActor
+    func testTabPagerScrollViewActivePageLocationHasZeroSafeAreaOffsetDrift() {
+        final class StubLocationGestureRecognizer: UIGestureRecognizer {
+            var stubbedLocation: CGPoint = .zero
+            override func location(in view: UIView?) -> CGPoint {
+                stubbedLocation
+            }
+        }
+
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let pageController = UIViewController()
+        pageController.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 12, bottom: 34, right: 12)
+        pageController.view.frame = scrollView.bounds
+        scrollView.addSubview(pageController.view)
+        pageController.view.layoutIfNeeded()
+
+        scrollView.activePageViewProvider = { pageController.view }
+
+        let recognizer = StubLocationGestureRecognizer(target: nil, action: nil)
+        recognizer.stubbedLocation = CGPoint(x: 140, y: 260)
+
+        let reported = scrollView.activePageLocation(for: recognizer)
+        XCTAssertEqual(reported.x, 140, accuracy: 0.001)
+        XCTAssertEqual(reported.y, 260, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testTabPagerScrollViewShouldBeRequiredToFailByNestedGestures() {
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        scrollView.isSwipeEnabled = true
+
+        // 1. Nested navigation/screen-edge pan recognizer at tab root -> pager goes first
+        let navContainerView = UIView(frame: scrollView.bounds)
+        let contentPopPan = UIPanGestureRecognizer()
+        let edgePopPan = UIScreenEdgePanGestureRecognizer()
+        navContainerView.addGestureRecognizer(contentPopPan)
+        navContainerView.addGestureRecognizer(edgePopPan)
+        scrollView.addSubview(navContainerView)
+
+        XCTAssertTrue(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: contentPopPan
+            )
+        )
+        XCTAssertTrue(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: edgePopPan
+            )
+        )
+
+        // 2. Nested vertical UIScrollView -> pager goes first
+        let verticalScroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        verticalScroll.contentSize = CGSize(width: 390, height: 1800)
+        navContainerView.addSubview(verticalScroll)
+        XCTAssertTrue(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: verticalScroll.panGestureRecognizer
+            )
+        )
+
+        // 3. Nested horizontal UIScrollView (e.g. filter chips) -> defers to child
+        let horizontalScroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 48))
+        horizontalScroll.contentSize = CGSize(width: 780, height: 48)
+        navContainerView.addSubview(horizontalScroll)
+        XCTAssertFalse(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: horizontalScroll.panGestureRecognizer
+            )
+        )
+
+        // 4. Nested UISlider -> preserved (returns false)
+        let slider = UISlider(frame: CGRect(x: 20, y: 200, width: 300, height: 32))
+        let sliderPan = UIPanGestureRecognizer()
+        slider.addGestureRecognizer(sliderPan)
+        navContainerView.addSubview(slider)
+        XCTAssertFalse(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: sliderPan
+            )
+        )
+
+        // 5. Never requires itself to fail, and never blocks nested gestures when swipe is disabled
+        XCTAssertFalse(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: scrollView.panGestureRecognizer
+            )
+        )
+        scrollView.isSwipeEnabled = false
+        XCTAssertFalse(
+            scrollView.gestureRecognizer(
+                scrollView.panGestureRecognizer,
+                shouldBeRequiredToFailBy: contentPopPan
+            )
+        )
+    }
+
+    @MainActor
     private func flushMainQueue() {
         let drained = expectation(description: "Drain main queue")
         DispatchQueue.main.async {

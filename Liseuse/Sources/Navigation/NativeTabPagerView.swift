@@ -64,6 +64,7 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         scrollsToTop = false
         keyboardDismissMode = .onDrag
         backgroundColor = .clear
+        isOpaque = false
         autoresizingMask = []
         panGestureRecognizer.addTarget(self, action: #selector(handlePanGestureStateChanged(_:)))
     }
@@ -118,23 +119,27 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
             return false
         }
 
+        let translation = panGestureRecognizer.translation(in: self)
         let velocity = panGestureRecognizer.velocity(in: self)
-        if velocity != .zero {
-            guard abs(velocity.x) > abs(velocity.y) * 1.05 else {
-                onInteractionPossiblyInterrupted?()
-                return false
-            }
-        } else {
-            let translation = panGestureRecognizer.translation(in: self)
-            if translation != .zero {
-                guard abs(translation.x) > abs(translation.y) * 1.05 else {
-                    onInteractionPossiblyInterrupted?()
-                    return false
-                }
-            }
+        guard Self.shouldBeginHorizontalSwipe(translation: translation, velocity: velocity) else {
+            onInteractionPossiblyInterrupted?()
+            return false
         }
 
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    static func shouldBeginHorizontalSwipe(
+        translation: CGPoint,
+        velocity: CGPoint
+    ) -> Bool {
+        if translation != .zero {
+            return abs(translation.x) > abs(translation.y) * 0.75
+        }
+        if velocity != .zero {
+            return abs(velocity.x) > abs(velocity.y) * 0.75
+        }
+        return true
     }
 
     func gestureRecognizer(
@@ -150,27 +155,38 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
     ) -> Bool {
         guard gestureRecognizer === panGestureRecognizer,
               isSwipeEnabled,
-              let otherScrollView = otherGestureRecognizer.view as? UIScrollView,
-              otherScrollView !== self,
-              otherScrollView.isDescendant(of: self),
-              otherGestureRecognizer === otherScrollView.panGestureRecognizer else {
+              otherGestureRecognizer !== gestureRecognizer,
+              let otherView = otherGestureRecognizer.view,
+              otherView !== self,
+              otherView.isDescendant(of: self) else {
             return false
         }
 
-        // Let horizontal paging resolve first against vertical scroll views inside tab pages,
-        // while never delaying horizontally scrollable child views (e.g. Library filter chips).
-        let isHorizontallyScrollable = otherScrollView.contentSize.width > otherScrollView.bounds.width + 1
-        return !isHorizontallyScrollable
+        if let otherScrollView = otherView as? UIScrollView,
+           otherGestureRecognizer === otherScrollView.panGestureRecognizer {
+            // Let horizontal paging resolve first against vertical scroll views inside tab pages,
+            // while never delaying horizontally scrollable child views (e.g. Library filter chips).
+            let isHorizontallyScrollable = otherScrollView.contentSize.width > otherScrollView.bounds.width + 1
+            return !isHorizontallyScrollable
+        }
+
+        if otherView is UISlider {
+            return false
+        }
+
+        // Defeat nested pan recognizers (including UIScreenEdgePanGestureRecognizer and iOS 26's
+        // UINavigationController.interactiveContentPopGestureRecognizer / interactivePopGestureRecognizer)
+        // when at tab root (`isSwipeEnabled == true`).
+        if otherGestureRecognizer is UIPanGestureRecognizer {
+            return true
+        }
+
+        return false
     }
 
-    private func activePageLocation(for recognizer: UIGestureRecognizer) -> CGPoint {
+    func activePageLocation(for recognizer: UIGestureRecognizer) -> CGPoint {
         let referenceView = activePageViewProvider?() ?? superview ?? self
-        let pointInReference = recognizer.location(in: referenceView)
-        let insets = referenceView.safeAreaInsets
-        return CGPoint(
-            x: pointInReference.x - insets.left,
-            y: pointInReference.y - insets.top
-        )
+        return recognizer.location(in: referenceView)
     }
 }
 
@@ -310,6 +326,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         self.hostingControllers = (0..<safeCount).map { index in
             let hostingController = UIHostingController(rootView: pageContent(index))
             hostingController.view.backgroundColor = .clear
+            hostingController.view.isOpaque = false
             hostingController.view.autoresizingMask = []
             return hostingController
         }
@@ -323,6 +340,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.isOpaque = false
 
         scrollView.delegate = self
         scrollView.activePageViewProvider = { [weak self] in
@@ -345,6 +363,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+
+        configureHostedNavigationControllers(isSwipeEnabled: scrollView.isSwipeEnabled)
 
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0 else {
@@ -417,6 +437,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         let previousSwipeEnabled = scrollView.isSwipeEnabled
         scrollView.isSwipeEnabled = isSwipeEnabled
         scrollView.exclusionRects = exclusionRects
+        configureHostedNavigationControllers(isSwipeEnabled: isSwipeEnabled)
 
         let clampedSelectedIndex = clampedIndex(selectedIndex)
         let previousScrubProgress = currentScrubProgress
@@ -611,6 +632,43 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     }
 
     // MARK: - Helpers
+
+    private func configureHostedNavigationControllers(isSwipeEnabled: Bool) {
+        for hostingController in hostingControllers {
+            configureHostedNavigationControllers(
+                in: hostingController,
+                isSwipeEnabled: isSwipeEnabled
+            )
+        }
+    }
+
+    private func configureHostedNavigationControllers(
+        in controller: UIViewController,
+        isSwipeEnabled: Bool
+    ) {
+        if let navController = controller as? UINavigationController {
+            if navController.isViewLoaded {
+                navController.view.backgroundColor = .clear
+                navController.view.isOpaque = false
+            }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let shouldEnableContentPop = navController.viewControllers.count > 1 || !isSwipeEnabled
+                if let contentPopGesture = navController.interactiveContentPopGestureRecognizer,
+                   contentPopGesture.isEnabled != shouldEnableContentPop {
+                    contentPopGesture.isEnabled = shouldEnableContentPop
+                }
+            }
+            #endif
+        }
+
+        for child in controller.children {
+            configureHostedNavigationControllers(
+                in: child,
+                isSwipeEnabled: isSwipeEnabled
+            )
+        }
+    }
 
     func recoverStuckUserInteractionIfNeeded() {
         guard isUserInteracting,
