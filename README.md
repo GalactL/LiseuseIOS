@@ -4,9 +4,10 @@ Liseuse **EPUB et PDF** minimaliste, chiffrée et 100 % locale pour iPhone et iP
 
 ## Fonctionnalités
 
-- **Bibliothèque locale chiffrée** : import depuis *Fichiers* ou *Partager*, étagères personnalisées, favoris, filtres et miniatures stockés uniquement sur l'appareil.
-- **Lecteur EPUB & PDF façon Kindle** : thèmes *Papier*, *Sépia* et *Nuit*, réglages typographiques (EPUB), recadrage des marges (PDF), mode double page sur iPad en paysage et reprise exacte.
-- **Confort de lecture** : marque-pages en 1 geste, sommaire hiérarchique, recherche plein texte asynchrone avec surbrillance temporaire et statistiques de lecture locales (temps actif et série de jours).
+- **Interface iOS Liquid Glass** : barre d'onglets flottante navigable par balayage, synchronisation clair/sombre, mode *verre réduit* et filtre de protection visuelle.
+- **Bibliothèque locale chiffrée** : import depuis *Fichiers* ou *Partager*, étagères personnalisées, sélection multiple, favoris, filtres et miniatures stockés uniquement sur l'appareil.
+- **Lecteur EPUB & PDF façon Kindle** : thèmes *Papier*, *Sépia* et *Nuit*, réglages typographiques (EPUB), recadrage des marges (PDF), mode double page sur iPad en paysage, double-tap pour le HUD et reprise exacte.
+- **Confort de lecture** : dictionnaire hors-ligne intégré, temps de lecture restant estimé (masquable en un geste), marque-pages, sommaire hiérarchique, recherche plein texte avec surbrillance et statistiques locales (temps actif et série de jours).
 - **Sources web sécurisées** : accès rapide aux catalogues publics (ex. Internet Archive) et sites HTTPS autorisés dans un navigateur cloisonné.
 
 ---
@@ -87,3 +88,11 @@ open Liseuse.xcodeproj
 
 1. Dans Xcode, sélectionnez la cible **Liseuse** → onglet **Signing & Capabilities** → choisissez votre **Team** (compte Apple personnel) et adaptez le *Bundle Identifier* si nécessaire.
 2. Branchez votre iPhone/iPad (iOS 18.0+), sélectionnez-le comme destination puis lancez avec **`⌘R`**.
+
+---
+
+## Branches du dépôt
+
+- **`main`** : code source de l'application iOS uniquement et pipeline de build/publication automatique du fichier `Liseuse.ipa` (les captures d'écran iOS restent disponibles à la demande via le workflow manuel *Capture iOS Screenshots (Manual)*).
+- **`windows-simulation`** : simulateur interactif de l'application pour Windows 11 (`preview/`).
+- **`altstore`** : flux `altstore-source.json` mis à jour automatiquement pour AltStore Classic.
