@@ -54,8 +54,26 @@ enum EPUBPackageParser {
     private static let maxOutlineDepth = 12
     private static let maxOutlineNodes = 5_000
 
-    static func parse(data: Data) throws -> (package: EPUBPackage, archive: ZIPArchiveReader) {
-        let validated = try EPUBValidator.validate(data)
+    static func parse(
+        data: Data,
+        skipFullValidation: Bool = false
+    ) throws -> (package: EPUBPackage, archive: ZIPArchiveReader) {
+        let validatedTitle: String?
+        let validatedAuthor: String?
+        if skipFullValidation {
+            guard !data.isEmpty else {
+                throw VaultError.emptyData
+            }
+            guard EPUBValidator.hasValidZIPHeader(data) else {
+                throw VaultError.invalidEPUBArchive
+            }
+            validatedTitle = nil
+            validatedAuthor = nil
+        } else {
+            let validated = try EPUBValidator.validate(data)
+            validatedTitle = validated.title
+            validatedAuthor = validated.author
+        }
         let archive = try ZIPArchiveReader(data: data)
 
         let containerPath = "META-INF/container.xml"
@@ -129,8 +147,8 @@ enum EPUBPackageParser {
         let outline = buildOutline(from: parsedTOC, chapters: chapters, archive: archive)
 
         let package = EPUBPackage(
-            title: parsedOPF.title ?? validated.title,
-            author: parsedOPF.author ?? validated.author,
+            title: parsedOPF.title ?? validatedTitle,
+            author: parsedOPF.author ?? validatedAuthor,
             opfPath: opfPath,
             chapters: chapters,
             manifestByPath: manifestByPath,
@@ -1132,6 +1150,18 @@ enum EPUBPackageParser {
 }
 
 final class DecryptedEPUBSession: @unchecked Sendable {
+    struct PreparedChapterResource: Equatable, Sendable {
+        let data: Data
+        let contentType: String
+    }
+
+    private struct PreparedChapterCacheKey: Hashable {
+        let archivePath: String
+        let typography: EPUBTypographySettings
+    }
+
+    private static let maxPreparedChapterCacheEntries = 6
+
     let bookID: UUID
     let sessionToken: String
 
@@ -1139,9 +1169,14 @@ final class DecryptedEPUBSession: @unchecked Sendable {
     private var _package: EPUBPackage?
     private var _archive: ZIPArchiveReader?
     private var _isClosed = false
+    private var _preparedChapterCache: [PreparedChapterCacheKey: PreparedChapterResource] = [:]
+    private var _preparedChapterCacheOrder: [PreparedChapterCacheKey] = []
 
-    init(bookID: UUID, data: Data) throws {
-        let parsed = try EPUBPackageParser.parse(data: data)
+    init(bookID: UUID, data: Data, skipFullValidation: Bool = false) throws {
+        let parsed = try EPUBPackageParser.parse(
+            data: data,
+            skipFullValidation: skipFullValidation
+        )
         self.bookID = bookID
         self.sessionToken = UUID().uuidString.lowercased()
         self._package = parsed.package
@@ -1161,12 +1196,14 @@ final class DecryptedEPUBSession: @unchecked Sendable {
     }
 
     func resourceData(at archivePath: String, maxBytes: Int = 15 * 1024 * 1024) throws -> Data {
+        let archive: ZIPArchiveReader
         lock.lock()
-        defer { lock.unlock() }
-
-        guard !_isClosed, let archive = _archive else {
+        guard !_isClosed, let activeArchive = _archive else {
+            lock.unlock()
             throw VaultError.fileNotFound
         }
+        archive = activeArchive
+        lock.unlock()
 
         guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath),
               archive.containsEntry(named: normalized) else {
@@ -1176,11 +1213,66 @@ final class DecryptedEPUBSession: @unchecked Sendable {
         return try archive.extractEntry(named: normalized, maxBytes: maxBytes)
     }
 
+    func cachedPreparedChapter(
+        at archivePath: String,
+        typography: EPUBTypographySettings
+    ) -> PreparedChapterResource? {
+        guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath) else {
+            return nil
+        }
+        let key = PreparedChapterCacheKey(archivePath: normalized, typography: typography)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !_isClosed else {
+            return nil
+        }
+        return _preparedChapterCache[key]
+    }
+
+    func storePreparedChapter(
+        _ resource: PreparedChapterResource,
+        at archivePath: String,
+        typography: EPUBTypographySettings
+    ) {
+        guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath) else {
+            return
+        }
+        let key = PreparedChapterCacheKey(archivePath: normalized, typography: typography)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !_isClosed else {
+            return
+        }
+        if _preparedChapterCache[key] == nil {
+            if _preparedChapterCacheOrder.count >= Self.maxPreparedChapterCacheEntries {
+                let oldest = _preparedChapterCacheOrder.removeFirst()
+                _preparedChapterCache.removeValue(forKey: oldest)
+            }
+            _preparedChapterCacheOrder.append(key)
+        }
+        _preparedChapterCache[key] = resource
+    }
+
+    func clearPreparedChapterCache() {
+        lock.lock()
+        _preparedChapterCache.removeAll()
+        _preparedChapterCacheOrder.removeAll()
+        lock.unlock()
+    }
+
+    internal var preparedChapterCacheCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _preparedChapterCache.count
+    }
+
     func close() {
         lock.lock()
         _isClosed = true
         _package = nil
         _archive = nil
+        _preparedChapterCache.removeAll()
+        _preparedChapterCacheOrder.removeAll()
         lock.unlock()
     }
 

@@ -6,7 +6,7 @@ import WebKit
 /// CSS multi-column horizontal pagination, live reflow preserving reading position,
 /// and Kindle-style 25/50/25 taps and horizontal swipes.
 struct EPUBPageWebView: UIViewRepresentable {
-    nonisolated static let pageTurnTransitionDuration: TimeInterval = 0.16
+    nonisolated static let pageTurnTransitionDuration: TimeInterval = 0.09
 
     let state: EPUBReaderState
     let session: DecryptedEPUBSession?
@@ -16,6 +16,7 @@ struct EPUBPageWebView: UIViewRepresentable {
     let totalPagesInChapter: Int
     let pendingChapterLoadStartsAtEnd: Bool
     let typography: EPUBTypographySettings
+    let isPinchingFontSize: Bool
     let previousPageTrigger: Int
     let pendingFragmentJump: EPUBFragmentJumpRequest?
     let pendingSearchHighlight: EPUBSearchHighlightRequest?
@@ -46,6 +47,7 @@ struct EPUBPageWebView: UIViewRepresentable {
         self.totalPagesInChapter = state.totalPagesInChapter
         self.pendingChapterLoadStartsAtEnd = state.pendingChapterLoadStartsAtEnd
         self.typography = state.typographySettings(twoColumns: twoColumns)
+        self.isPinchingFontSize = state.isPinchingFontSize
         self.previousPageTrigger = previousPageTrigger
         self.pendingFragmentJump = state.pendingFragmentJump
         self.pendingSearchHighlight = state.pendingSearchHighlight
@@ -106,7 +108,7 @@ struct EPUBPageWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: EPUBPageContainerView, context: Context) {
-        context.coordinator.state = state
+        context.coordinator.updateStateReference(state)
         context.coordinator.onRequestDictionaryLookup = onRequestDictionaryLookup
         context.coordinator.apply(
             session: session,
@@ -321,6 +323,10 @@ extension EPUBPageWebView {
         private var lastHapticFontSize: Double = ReaderPreferences.default.fontSizePoints
         private var pendingLoadIsUserNavigation: Bool = false
 
+        private var chapterHasLinks: Bool = true
+        private var cachedLinkRects: [CGRect] = []
+        private var linkRectsOverflow: Bool = false
+
         private weak var loadedSession: DecryptedEPUBSession?
         private var loadedChapterIndex: Int?
         private var currentlyLoadingChapterPath: String?
@@ -390,9 +396,46 @@ extension EPUBPageWebView {
 
             installGestureRecognizers(on: container.webView)
             installOfflineContentRuleList(on: container.webView)
+            wireDirectPreviousPageHandler()
+        }
+
+        func updateStateReference(_ newState: EPUBReaderState) {
+            if state !== newState {
+                state.onDirectPreviousPageTap = nil
+                state = newState
+            }
+            wireDirectPreviousPageHandler()
+        }
+
+        private func wireDirectPreviousPageHandler() {
+            state.onDirectPreviousPageTap = { [weak self] in
+                guard let self else {
+                    return false
+                }
+                return self.handleImmediateLeftEdgePreviousPage()
+            }
+        }
+
+        private func handleImmediateLeftEdgePreviousPage() -> Bool {
+            guard isChapterLoaded, !state.isPinchingFontSize else {
+                return false
+            }
+            cancelPendingTaps()
+            if shouldSuppressPageTurnForSelection() {
+                Task { @MainActor [weak self] in
+                    await self?.clearDOMSelection()
+                }
+                return true
+            }
+            if state.isHUDVisible {
+                state.isHUDVisible = false
+            }
+            turnToPreviousPage()
+            return true
         }
 
         func tearDown() {
+            state.onDirectPreviousPageTap = nil
             cancelPendingTaps()
             loadGeneration &+= 1
             highlightCleanupTask?.cancel()
@@ -460,9 +503,14 @@ extension EPUBPageWebView {
 
             applyThemeBackground(typography.theme, to: webView, container: containerView)
 
-            let typographyChanged = currentTypography != typography
-            currentTypography = typography
-            schemeHandler.update(session: session, typography: typography)
+            let isActivePinch = state.isPinchingFontSize
+            let typographyChanged = !isActivePinch && currentTypography != typography
+            if !isActivePinch {
+                currentTypography = typography
+                schemeHandler.update(session: session, typography: typography)
+            } else {
+                schemeHandler.update(session: session, typography: currentTypography)
+            }
 
             guard let session, !session.isClosed, let package = session.package else {
                 cancelPendingTaps()
@@ -569,20 +617,7 @@ extension EPUBPageWebView {
 
             if previousPageTrigger != lastPreviousPageTrigger {
                 lastPreviousPageTrigger = previousPageTrigger
-                Task { @MainActor [weak self] in
-                    guard let self else {
-                        return
-                    }
-                    self.cancelPendingTaps()
-                    if self.shouldSuppressPageTurnForSelection() {
-                        await self.clearDOMSelection()
-                        return
-                    }
-                    if self.state.isHUDVisible {
-                        self.state.isHUDVisible = false
-                    }
-                    self.turnToPreviousPage()
-                }
+                _ = handleImmediateLeftEdgePreviousPage()
             }
         }
 
@@ -668,9 +703,12 @@ extension EPUBPageWebView {
             needsInitialPaginationAfterLayout = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            chapterHasLinks = true
+            cachedLinkRects.removeAll(keepingCapacity: true)
+            linkRectsOverflow = false
             (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
             currentlyLoadingChapterPath = chapter.archivePath
-            webView.alpha = 0.0
+            webView.alpha = 1.0
             webView.load(URLRequest(url: chapterURL))
         }
 
@@ -798,15 +836,11 @@ extension EPUBPageWebView {
                         recordJumpOrigin: false
                     )
                 }
-                guard self.loadGeneration == capturedGeneration, let webView = self.webView else {
+                guard self.loadGeneration == capturedGeneration else {
                     return
                 }
-                if UIAccessibility.isReduceMotionEnabled {
-                    webView.alpha = 1.0
-                } else {
-                    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut]) {
-                        webView.alpha = 1.0
-                    }
+                if let chapterIdx = self.loadedChapterIndex {
+                    self.schemeHandler.prefetchAdjacentChapters(around: chapterIdx)
                 }
             }
         }
@@ -938,6 +972,12 @@ extension EPUBPageWebView {
                     didAdvancePosition: false,
                     generation: capturedGeneration
                 )
+                guard self.loadGeneration == capturedGeneration else {
+                    return
+                }
+                if let chapterIdx = self.loadedChapterIndex {
+                    self.schemeHandler.prefetchAdjacentChapters(around: chapterIdx)
+                }
             }
         }
 
@@ -1069,11 +1109,28 @@ extension EPUBPageWebView {
               }
 
               body.style.transition = 'none';
+              body.style.transformOrigin = '';
               body.style.transform = 'translate3d(0px, 0px, 0px)';
 
               var measuredScrollWidth = Math.max(body.scrollWidth || 0, pageStride);
               var totalPages = Math.max(1, Math.ceil((measuredScrollWidth - 4) / pageStride));
               var targetPage = 0;
+
+              var links = document.querySelectorAll('a[href]');
+              var hasLinks = links.length > 0;
+              var linkRectsOverflow = links.length > 256;
+              var linkRects = [];
+              if (hasLinks && !linkRectsOverflow) {
+                for (var li = 0; li < links.length; li++) {
+                  var rects = links[li].getClientRects();
+                  for (var ri = 0; ri < rects.length; ri++) {
+                    var r = rects[ri];
+                    if (r.width > 0 && r.height > 0) {
+                      linkRects.push([r.left, r.top, r.width, r.height]);
+                    }
+                  }
+                }
+              }
 
               if (typeof params.fragment === 'string' && params.fragment.length > 0) {
                 var targetElement = document.getElementById(params.fragment);
@@ -1105,7 +1162,14 @@ extension EPUBPageWebView {
               }
 
               body.style.transform = 'translate3d(' + (-targetPage * pageStride) + 'px, 0px, 0px)';
-              return { page: targetPage, totalPages: totalPages, stride: pageStride };
+              return {
+                page: targetPage,
+                totalPages: totalPages,
+                stride: pageStride,
+                hasLinks: hasLinks,
+                linkRectsOverflow: linkRectsOverflow,
+                linkRects: linkRects
+              };
             })(\(jsonPayload));
             """
 
@@ -1121,6 +1185,26 @@ extension EPUBPageWebView {
                 let resolvedTotal = max(1, (dict["totalPages"] as? NSNumber)?.intValue ?? 1)
                 let resolvedPage = min(max((dict["page"] as? NSNumber)?.intValue ?? 0, 0), resolvedTotal - 1)
                 let resolvedStride = max(1.0, (dict["stride"] as? NSNumber)?.doubleValue ?? Double(boundsSize.width))
+
+                chapterHasLinks = (dict["hasLinks"] as? Bool) ?? true
+                linkRectsOverflow = (dict["linkRectsOverflow"] as? Bool) ?? false
+                if let rawRects = dict["linkRects"] as? [[NSNumber]] {
+                    var parsedRects: [CGRect] = []
+                    parsedRects.reserveCapacity(rawRects.count)
+                    for entry in rawRects where entry.count == 4 {
+                        parsedRects.append(
+                            CGRect(
+                                x: entry[0].doubleValue,
+                                y: entry[1].doubleValue,
+                                width: entry[2].doubleValue,
+                                height: entry[3].doubleValue
+                            )
+                        )
+                    }
+                    cachedLinkRects = parsedRects
+                } else {
+                    cachedLinkRects = []
+                }
 
                 currentPageIndex = resolvedPage
                 totalPages = resolvedTotal
@@ -1565,6 +1649,7 @@ extension EPUBPageWebView {
             (function(params) {
               var body = document.body;
               if (!body) { return false; }
+              body.style.transformOrigin = '';
               body.style.transition = params.animated
                 ? 'transform ' + params.duration + 's cubic-bezier(0.22, 1, 0.36, 1)'
                 : 'none';
@@ -1573,9 +1658,7 @@ extension EPUBPageWebView {
             })(\(jsonPayload));
             """
 
-            Task { @MainActor in
-                _ = try? await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
-            }
+            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
         }
 
         func turnToNextPage() {
@@ -1715,6 +1798,56 @@ extension EPUBPageWebView {
             }
         }
 
+        private func tapMayIntersectCachedLink(at location: CGPoint) -> Bool {
+            guard chapterHasLinks else {
+                return false
+            }
+            if linkRectsOverflow {
+                return true
+            }
+            let contentPoint = CGPoint(
+                x: location.x + CGFloat(currentPageIndex) * CGFloat(currentPageStride),
+                y: location.y
+            )
+            let hitPadding: CGFloat = 6.0
+            for rect in cachedLinkRects {
+                if rect.insetBy(dx: -hitPadding, dy: -hitPadding).contains(contentPoint) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private func executeResolvedTapAction(_ action: ReaderTapAction) {
+            guard !state.isPinchingFontSize, !shouldSuppressPageTurnForSelection() else {
+                return
+            }
+
+            switch action {
+            case .toggleHUD:
+                state.handleDoubleTap()
+
+            case .previousPage:
+                state.handleEdgeTap(
+                    zone: .previousPage,
+                    onPreviousPage: { [weak self] in
+                        self?.turnToPreviousPage()
+                    }
+                )
+
+            case .nextPage:
+                state.handleEdgeTap(
+                    zone: .nextPage,
+                    onNextPage: { [weak self] in
+                        self?.turnToNextPage()
+                    }
+                )
+
+            case .none:
+                break
+            }
+        }
+
         @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended, !state.isPinchingFontSize, let webView else {
                 return
@@ -1727,6 +1860,19 @@ extension EPUBPageWebView {
 
             let location = recognizer.location(in: webView)
             let containerWidth = webView.bounds.width
+            let needsLiveLinkHitTest = tapMayIntersectCachedLink(at: location)
+
+            if !needsLiveLinkHitTest {
+                tapResolver.registerTap(
+                    at: location,
+                    containerWidth: containerWidth,
+                    isZoomed: false
+                ) { [weak self] action in
+                    self?.executeResolvedTapAction(action)
+                }
+                return
+            }
+
             let capturedGeneration = loadGeneration
             let capturedInteractionGeneration = interactionGeneration
 
@@ -1765,48 +1911,12 @@ extension EPUBPageWebView {
                     guard let self,
                           self.loadGeneration == capturedGeneration,
                           self.interactionGeneration == capturedInteractionGeneration,
-                          !self.state.isPinchingFontSize else {
+                          !self.state.isPinchingFontSize,
+                          !result.isLink,
+                          !result.hasSelection else {
                         return
                     }
-
-                    switch action {
-                    case .toggleHUD:
-                        guard !result.isLink,
-                              !result.hasSelection,
-                              !self.shouldSuppressPageTurnForSelection() else {
-                            return
-                        }
-                        self.state.handleDoubleTap()
-
-                    case .previousPage:
-                        guard !result.isLink,
-                              !result.hasSelection,
-                              !self.shouldSuppressPageTurnForSelection() else {
-                            return
-                        }
-                        self.state.handleEdgeTap(
-                            zone: .previousPage,
-                            onPreviousPage: { [weak self] in
-                                self?.turnToPreviousPage()
-                            }
-                        )
-
-                    case .nextPage:
-                        guard !result.isLink,
-                              !result.hasSelection,
-                              !self.shouldSuppressPageTurnForSelection() else {
-                            return
-                        }
-                        self.state.handleEdgeTap(
-                            zone: .nextPage,
-                            onNextPage: { [weak self] in
-                                self?.turnToNextPage()
-                            }
-                        )
-
-                    case .none:
-                        break
-                    }
+                    self.executeResolvedTapAction(action)
                 }
             }
         }
@@ -1888,6 +1998,11 @@ extension EPUBPageWebView {
                     state.beginPinchFontResize()
                 }
 
+                let previewScale = pinchBaseFontSize > 0
+                    ? min(max(resolved.fontSize / pinchBaseFontSize, 0.5), 2.5)
+                    : 1.0
+                applyPinchScalePreview(previewScale)
+
                 if abs(resolved.fontSize - lastPinchSnappedSize) >= 0.01 {
                     let hitLowerBound = resolved.fontSize <= EPUBTypographyLimits.minFontSizePoints + 0.01
                         && lastPinchSnappedSize > EPUBTypographyLimits.minFontSizePoints + 0.01
@@ -1908,12 +2023,75 @@ extension EPUBPageWebView {
             case .ended, .cancelled, .failed:
                 pinchExitedDeadZone = false
                 if state.isPinchingFontSize {
+                    clearPinchScalePreview()
                     state.endPinchFontResize()
+                    var committedTypography = currentTypography
+                    committedTypography.fontSizePoints = state.fontSizePoints
+                    if currentTypography != committedTypography {
+                        currentTypography = committedTypography
+                        schemeHandler.update(session: loadedSession, typography: committedTypography)
+                        if isChapterLoaded {
+                            reapplyTypographyAndLayout()
+                        }
+                    }
                 }
 
             default:
                 break
             }
+        }
+
+        private func applyPinchScalePreview(_ scale: Double) {
+            guard let webView, let containerView, isChapterLoaded else {
+                return
+            }
+            let viewportWidth = Double(max(1, containerView.bounds.width))
+            let viewportHeight = Double(max(1, containerView.bounds.height))
+            let originX = Double(currentPageIndex) * currentPageStride + (viewportWidth * 0.5)
+            let originY = viewportHeight * 0.5
+            let payload: [String: Any] = [
+                "tx": -Double(currentPageIndex) * currentPageStride,
+                "scale": scale,
+                "originX": originX,
+                "originY": originY
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                return
+            }
+            let script = """
+            (function(p) {
+              var body = document.body;
+              if (!body) { return false; }
+              body.style.transition = 'none';
+              body.style.transformOrigin = p.originX + 'px ' + p.originY + 'px';
+              body.style.transform = 'translate3d(' + p.tx + 'px, 0px, 0px) scale(' + p.scale + ')';
+              return true;
+            })(\(jsonPayload));
+            """
+            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
+        }
+
+        private func clearPinchScalePreview() {
+            guard let webView, isChapterLoaded else {
+                return
+            }
+            let payload: [String: Any] = [
+                "tx": -Double(currentPageIndex) * currentPageStride
+            ]
+            guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
+                return
+            }
+            let script = """
+            (function(p) {
+              var body = document.body;
+              if (!body) { return false; }
+              body.style.transition = 'none';
+              body.style.transformOrigin = '';
+              body.style.transform = 'translate3d(' + p.tx + 'px, 0px, 0px)';
+              return true;
+            })(\(jsonPayload));
+            """
+            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
         }
 
         @objc private func handleSwipeLeft(_ recognizer: UISwipeGestureRecognizer) {

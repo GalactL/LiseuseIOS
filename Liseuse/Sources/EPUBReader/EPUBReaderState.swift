@@ -50,9 +50,12 @@ final class EPUBReaderState {
     var errorMessage: String? = nil
 
     @ObservationIgnored var onUserActivity: (@MainActor () -> Void)? = nil
+    @ObservationIgnored var onDirectPreviousPageTap: (@MainActor () -> Bool)? = nil
 
     @ObservationIgnored private let userDefaults: UserDefaults
     private let openSessionClosure: @MainActor (UUID) throws -> DecryptedEPUBSession
+    private let openSessionAsyncClosure: (@MainActor (UUID) async throws -> DecryptedEPUBSession)?
+    private let flushPendingSavesClosure: (@MainActor () -> Void)?
     private let persistBookStateClosure: @MainActor (
         _ bookID: UUID,
         _ chapterIndex: Int,
@@ -73,6 +76,9 @@ final class EPUBReaderState {
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
     @ObservationIgnored private weak var wordCountedSession: DecryptedEPUBSession? = nil
+    @ObservationIgnored private var sessionLifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var wordCountTask: Task<Void, Never>? = nil
 
     var package: EPUBPackage? {
         session?.package
@@ -139,6 +145,15 @@ final class EPUBReaderState {
                 }
                 return try store.openEPUBSession(for: bookID)
             },
+            openSessionAsync: { [weak store] bookID in
+                guard let store else {
+                    throw VaultError.ioFailure
+                }
+                return try await store.openEPUBSessionAsync(for: bookID)
+            },
+            flushPendingSaves: { [weak store] in
+                store?.flushPendingReadingStateSaves()
+            },
             persistBookState: { [weak store] bookID, chapterIndex, chapterProgressFraction, theme, openedAt, didAdvancePosition in
                 store?.saveEPUBReadingState(
                     bookID: bookID,
@@ -177,6 +192,8 @@ final class EPUBReaderState {
         brightness: Double = 0.5,
         userDefaults: UserDefaults = .standard,
         openSession: @escaping @MainActor (UUID) throws -> DecryptedEPUBSession,
+        openSessionAsync: (@MainActor (UUID) async throws -> DecryptedEPUBSession)? = nil,
+        flushPendingSaves: (@MainActor () -> Void)? = nil,
         persistBookState: @escaping @MainActor (
             _ bookID: UUID,
             _ chapterIndex: Int,
@@ -210,6 +227,8 @@ final class EPUBReaderState {
         self.userDefaults = userDefaults
         self.isPinchFontResizeEnabled = EPUBPinchFontResizePolicy.isEnabled(in: userDefaults)
         self.openSessionClosure = openSession
+        self.openSessionAsyncClosure = openSessionAsync
+        self.flushPendingSavesClosure = flushPendingSaves
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
         self.nowProvider = nowProvider
@@ -237,6 +256,10 @@ final class EPUBReaderState {
 
     func open() {
         isClosedByUser = false
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        sessionLifecycleGeneration &+= 1
+
         if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
             refreshChapterWordCountsIfNeeded()
             return
@@ -244,37 +267,37 @@ final class EPUBReaderState {
 
         do {
             let openedSession = try openSessionClosure(bookID)
-            guard !openedSession.isClosed, let epubPackage = openedSession.package else {
-                openedSession.close()
-                throw VaultError.corruptedEPUB
-            }
-            guard !epubPackage.chapters.isEmpty else {
-                openedSession.close()
-                throw VaultError.emptyEPUBSpine
-            }
-
-            session = openedSession
-            chapterCount = epubPackage.chapters.count
-            currentChapterIndex = Self.clampedChapterIndex(currentChapterIndex, chapterCount: chapterCount)
-            chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
-            hasOpenedSession = true
-            errorMessage = nil
-            refreshChapterWordCountsIfNeeded()
-            persistCurrentBookState(didAdvancePosition: false)
+            try finishOpeningSession(openedSession, persistInitialOpen: true)
         } catch {
-            session = nil
-            chapterWordCounts = []
-            wordCountedSession = nil
-            errorMessage = Self.localizedMessage(for: error)
-            VaultLogger.error("Failed to open decrypted EPUB session", code: "epub_open")
+            handleOpenFailure(error, code: "epub_open")
         }
+    }
+
+    /// Offloads vault decryption and EPUB ZIP/OPF parsing off `@MainActor` via
+    /// `Task.detached(priority: .userInitiated)` so the reader opens without main-thread stalls,
+    /// while chapter word counts populate lazily in a cancellable utility task.
+    func openAsync() {
+        isClosedByUser = false
+        if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
+            refreshChapterWordCountsIfNeeded()
+            return
+        }
+
+        startAsyncOpen(persistInitialOpen: true, failureCode: "epub_open")
     }
 
     func closeSession() {
         isClosedByUser = true
+        sessionLifecycleGeneration &+= 1
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        wordCountTask?.cancel()
+        wordCountTask = nil
+
         if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
             persistCurrentBookState(didAdvancePosition: false)
         }
+        flushPendingSavesClosure?()
         session?.close()
         session = nil
         chapterWordCounts = []
@@ -286,9 +309,16 @@ final class EPUBReaderState {
     }
 
     func handleScenePhaseBackground() {
+        sessionLifecycleGeneration &+= 1
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        wordCountTask?.cancel()
+        wordCountTask = nil
+
         if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
             persistCurrentBookState(didAdvancePosition: false)
         }
+        flushPendingSavesClosure?()
         session?.close()
         session = nil
         chapterWordCounts = []
@@ -300,31 +330,109 @@ final class EPUBReaderState {
             return
         }
 
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        sessionLifecycleGeneration &+= 1
+
         do {
             let reopenedSession = try openSessionClosure(bookID)
-            guard !reopenedSession.isClosed, let epubPackage = reopenedSession.package else {
-                reopenedSession.close()
-                throw VaultError.corruptedEPUB
-            }
-            guard !epubPackage.chapters.isEmpty else {
-                reopenedSession.close()
-                throw VaultError.emptyEPUBSpine
+            try finishOpeningSession(reopenedSession, persistInitialOpen: false)
+        } catch {
+            handleOpenFailure(error, code: "epub_reopen")
+        }
+    }
+
+    func handleScenePhaseActiveAsync() {
+        guard !isClosedByUser, session == nil || session?.isClosed == true else {
+            return
+        }
+        startAsyncOpen(persistInitialOpen: false, failureCode: "epub_reopen")
+    }
+
+    internal func waitForOpenCompletion() async {
+        await openSessionTask?.value
+    }
+
+    internal func waitForWordCountsCompletion() async {
+        await wordCountTask?.value
+    }
+
+    private func startAsyncOpen(persistInitialOpen: Bool, failureCode: String) {
+        openSessionTask?.cancel()
+        sessionLifecycleGeneration &+= 1
+        let generation = sessionLifecycleGeneration
+        let targetBookID = bookID
+        let asyncOpener = openSessionAsyncClosure
+
+        openSessionTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
             }
 
-            session = reopenedSession
-            chapterCount = epubPackage.chapters.count
-            currentChapterIndex = Self.clampedChapterIndex(currentChapterIndex, chapterCount: chapterCount)
-            chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
-            hasOpenedSession = true
-            errorMessage = nil
-            refreshChapterWordCountsIfNeeded()
-        } catch {
-            session = nil
-            chapterWordCounts = []
-            wordCountedSession = nil
-            errorMessage = Self.localizedMessage(for: error)
-            VaultLogger.error("Failed to reopen decrypted EPUB session on foreground", code: "epub_reopen")
+            do {
+                let openedSession: DecryptedEPUBSession
+                if let asyncOpener {
+                    openedSession = try await asyncOpener(targetBookID)
+                } else {
+                    openedSession = try self.openSessionClosure(targetBookID)
+                }
+
+                guard !Task.isCancelled,
+                      !self.isClosedByUser,
+                      self.sessionLifecycleGeneration == generation else {
+                    openedSession.close()
+                    return
+                }
+
+                try self.finishOpeningSession(openedSession, persistInitialOpen: persistInitialOpen)
+            } catch {
+                guard !Task.isCancelled,
+                      !self.isClosedByUser,
+                      self.sessionLifecycleGeneration == generation else {
+                    return
+                }
+                self.handleOpenFailure(error, code: failureCode)
+            }
+
+            if self.sessionLifecycleGeneration == generation {
+                self.openSessionTask = nil
+            }
         }
+    }
+
+    private func finishOpeningSession(
+        _ openedSession: DecryptedEPUBSession,
+        persistInitialOpen: Bool
+    ) throws {
+        guard !openedSession.isClosed, let epubPackage = openedSession.package else {
+            openedSession.close()
+            throw VaultError.corruptedEPUB
+        }
+        guard !epubPackage.chapters.isEmpty else {
+            openedSession.close()
+            throw VaultError.emptyEPUBSpine
+        }
+
+        session = openedSession
+        chapterCount = epubPackage.chapters.count
+        currentChapterIndex = Self.clampedChapterIndex(currentChapterIndex, chapterCount: chapterCount)
+        chapterProgressFraction = Self.clampedFraction(chapterProgressFraction)
+        hasOpenedSession = true
+        errorMessage = nil
+        refreshChapterWordCountsIfNeeded()
+        if persistInitialOpen {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
+    }
+
+    private func handleOpenFailure(_ error: Error, code: String) {
+        wordCountTask?.cancel()
+        wordCountTask = nil
+        session = nil
+        chapterWordCounts = []
+        wordCountedSession = nil
+        errorMessage = Self.localizedMessage(for: error)
+        VaultLogger.error("Failed to open decrypted EPUB session", code: code)
     }
 
     // MARK: - Reading ETA Word Counts
@@ -333,6 +441,8 @@ final class EPUBReaderState {
         guard let session,
               !session.isClosed,
               let epubPackage = session.package else {
+            wordCountTask?.cancel()
+            wordCountTask = nil
             chapterWordCounts = []
             wordCountedSession = nil
             return
@@ -343,20 +453,46 @@ final class EPUBReaderState {
             return
         }
 
-        var counts: [Int] = []
-        counts.reserveCapacity(epubPackage.chapters.count)
-        for chapter in epubPackage.chapters {
-            if let data = try? session.resourceData(at: chapter.archivePath),
-               let html = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1) {
-                let plainText = BookSearchEngine.extractPlainText(fromHTML: html)
-                counts.append(ReadingETACalculator.wordCount(inPlainText: plainText))
-            } else {
-                counts.append(0)
+        wordCountTask?.cancel()
+        let generation = sessionLifecycleGeneration
+        let targetSession = session
+        let chapters = epubPackage.chapters
+
+        wordCountTask = Task.detached(priority: .utility) { [weak self] in
+            var counts: [Int] = []
+            counts.reserveCapacity(chapters.count)
+
+            for chapter in chapters {
+                guard !Task.isCancelled, !targetSession.isClosed else {
+                    return
+                }
+                if let data = try? targetSession.resourceData(at: chapter.archivePath),
+                   let html = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .isoLatin1) {
+                    let plainText = BookSearchEngine.extractPlainText(fromHTML: html)
+                    counts.append(ReadingETACalculator.wordCount(inPlainText: plainText))
+                } else {
+                    counts.append(0)
+                }
+            }
+
+            guard !Task.isCancelled, !targetSession.isClosed else {
+                return
+            }
+
+            let finalCounts = counts
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.sessionLifecycleGeneration == generation,
+                      self.session === targetSession,
+                      !targetSession.isClosed else {
+                    return
+                }
+                self.chapterWordCounts = finalCounts
+                self.wordCountedSession = targetSession
+                self.wordCountTask = nil
             }
         }
-        chapterWordCounts = counts
-        wordCountedSession = session
     }
 
     func readingETAEstimate(
@@ -722,6 +858,7 @@ final class EPUBReaderState {
 
     func persistReadingState() {
         persistCurrentBookState(didAdvancePosition: false)
+        flushPendingSavesClosure?()
     }
 
     // MARK: - Private Helpers

@@ -773,12 +773,14 @@ final class PDFReaderCoreTests: XCTestCase {
 
     @MainActor
     func testFastTapConstantsAndSnappyPDFTransitionDurations() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.28, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.25, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
-        XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.18, accuracy: 0.0001)
-        XCTAssertLessThanOrEqual(PDFPageCanvasView.curlTransitionDuration, 0.18)
-        XCTAssertGreaterThan(PDFPageCanvasView.slideTransitionDuration, 0.0)
-        XCTAssertLessThanOrEqual(PDFPageCanvasView.slideTransitionDuration, 0.18)
+        XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(PDFPageCanvasView.slideTransitionDuration, 0.09, accuracy: 0.0001)
+        XCTAssertEqual(
+            ReaderCenterTapHintPill.hintText,
+            "Touchez le centre pour afficher les menus"
+        )
     }
 
     @MainActor
@@ -787,7 +789,7 @@ final class PDFReaderCoreTests: XCTestCase {
         let store = makeStore(keyStore: keyStore)
         let book = try XCTUnwrap(
             store.importData(
-                PDFTestFixture.makeValidPDF(pageCount: 5, title: "Tap Rapide PDF"),
+                PDFTestFixture.makeValidPDF(pageCount: 6, title: "Tap Rapide PDF"),
                 fileExtension: "pdf"
             )
         )
@@ -828,34 +830,24 @@ final class PDFReaderCoreTests: XCTestCase {
             }
         }
 
-        // Double-tap on left edge (x = 1) within 280 ms toggles HUD cleanly without turning a page
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.20)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        XCTAssertFalse(state.isHUDVisible)
-
-        dispatchTap(CGPoint(x: 1, y: 0))
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        scheduler.advance(by: 0.35)
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        // Single-tap on left edge turns previous page after 280 ms and hides HUD
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.27)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        scheduler.advance(by: 0.01)
-        XCTAssertEqual(state.currentPageIndex, 1)
-        XCTAssertFalse(state.isHUDVisible)
-
-        // Single-tap on right edge turns next page after 280 ms
+        // Rapid consecutive right-edge taps advance immediately at 0 ms (never hijacked as HUD)
         dispatchTap(CGPoint(x: 360, y: 200))
-        scheduler.advance(by: 0.28)
+        XCTAssertEqual(state.currentPageIndex, 3)
+        XCTAssertFalse(state.isHUDVisible)
+
+        scheduler.advance(by: 0.05)
+        dispatchTap(CGPoint(x: 360, y: 200))
+        XCTAssertEqual(state.currentPageIndex, 4)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Rapid consecutive left-edge taps turn backward immediately at 0 ms
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertEqual(state.currentPageIndex, 3)
+        scheduler.advance(by: 0.05)
+        dispatchTap(CGPoint(x: 1, y: 0))
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        // Single-tap center toggles HUD immediately (0 ms) and absorbs rapid 2nd tap
+        // Single-tap center toggles HUD immediately (0 ms) and absorbs rapid 2nd tap within 250 ms
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertTrue(state.isHUDVisible)
@@ -864,45 +856,34 @@ final class PDFReaderCoreTests: XCTestCase {
         dispatchTap(CGPoint(x: 204, y: 204))
         XCTAssertTrue(state.isHUDVisible)
 
-        // Second center tap > 280 ms closes HUD
-        scheduler.advance(by: 0.30)
+        // Second center tap > 250 ms closes HUD
+        scheduler.advance(by: 0.26)
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertFalse(state.isHUDVisible)
 
-        // Zoomed PDF: single-tap on left/right edges is suppressed, center tap & edge double-tap toggle HUD
+        // Zoomed PDF: left/right edge taps return .none immediately, center tap still toggles HUD
         state.isZoomed = true
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.28)
+        dispatchTap(CGPoint(x: 1, y: 0))
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
         dispatchTap(CGPoint(x: 380, y: 200))
-        scheduler.advance(by: 0.28)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Center single-tap toggles HUD while zoomed
+        // Center single-tap toggles HUD while zoomed and absorbs rapid 2nd tap
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        scheduler.advance(by: 0.30)
+        scheduler.advance(by: 0.10)
+        dispatchTap(CGPoint(x: 204, y: 204))
+        XCTAssertTrue(state.isHUDVisible)
+
+        scheduler.advance(by: 0.26)
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertFalse(state.isHUDVisible)
-
-        // Edge double-tap toggles HUD while zoomed
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.18)
-        dispatchTap(CGPoint(x: 1, y: 0))
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        // Cancelling pending tap prevents stale page turn
-        state.isZoomed = false
-        dispatchTap(CGPoint(x: 1, y: 0))
-        resolver.cancel()
-        scheduler.advance(by: 0.35)
-        XCTAssertEqual(state.currentPageIndex, 2)
 
         state.closeSession()
     }
@@ -994,7 +975,7 @@ final class PDFReaderCoreTests: XCTestCase {
         }
     }
 
-    func testDecryptedPDFSessionIsolatedCGPDFDocumentLifecycleAndEphemeralExclusion() throws {
+    func testDecryptedPDFSessionIsolatedCGPDFDocumentLifecycleAndEphemeralCloseCoordination() throws {
         let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Session Isolée")
         let document = try XCTUnwrap(PDFDocument(data: pdfData))
 
@@ -1011,6 +992,7 @@ final class PDFReaderCoreTests: XCTestCase {
         directInMemorySession.close()
         XCTAssertTrue(directInMemorySession.isClosed)
         XCTAssertNil(directInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertNil(directInMemorySession.acquireIsolatedCGPDFDocument())
 
         // Backward-compatible initializer with default nil inMemoryData safely returns nil
         let sessionWithoutData = DecryptedPDFSession(
@@ -1021,16 +1003,16 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertNil(sessionWithoutData.makeIsolatedCGPDFDocument())
         sessionWithoutData.close()
 
-        // Direct .ephemeralFile session never retains or exposes inMemoryData
-        let directEphemeralSession = DecryptedPDFSession(
+        // Direct .ephemeralFile session without a backing file URL safely returns nil
+        let directEphemeralSessionWithoutURL = DecryptedPDFSession(
             bookID: UUID(),
             document: document,
             storageMode: .ephemeralFile,
             ephemeralFileURL: nil,
             inMemoryData: pdfData
         )
-        XCTAssertNil(directEphemeralSession.makeIsolatedCGPDFDocument())
-        directEphemeralSession.close()
+        XCTAssertNil(directEphemeralSessionWithoutURL.makeIsolatedCGPDFDocument())
+        directEphemeralSessionWithoutURL.close()
 
         // EncryptedVault.openPDF(bookID:) populates inMemoryData for .inMemory sessions
         let inMemoryVault = try EncryptedVault(
@@ -1048,7 +1030,8 @@ final class PDFReaderCoreTests: XCTestCase {
         vaultInMemorySession.close()
         XCTAssertNil(vaultInMemorySession.makeIsolatedCGPDFDocument())
 
-        // EncryptedVault.openPDF(bookID:) keeps .ephemeralFile sessions excluded from isolated CGPDFDocument
+        // EncryptedVault.openPDF(bookID:) supports safe isolated CGPDFDocument(url) for .ephemeralFile
+        // and defers temp-file unlink while an active handle is in use so the file is never read after deletion
         let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-session-vault", isDirectory: true)
         defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
         let ephemeralVault = try EncryptedVault(
@@ -1059,9 +1042,29 @@ final class PDFReaderCoreTests: XCTestCase {
         let ephemeralBook = try ephemeralVault.importPDF(data: pdfData)
         let vaultEphemeralSession = try ephemeralVault.openPDF(bookID: ephemeralBook.id)
         XCTAssertEqual(vaultEphemeralSession.storageMode, .ephemeralFile)
-        XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+
+        let ephemeralFileURL = try XCTUnwrap(vaultEphemeralSession.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+
+        let handle = try XCTUnwrap(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 1)
+        XCTAssertEqual(handle.document?.numberOfPages, 3)
+
+        // Closing the session marks it closed immediately, prevents new readers, but keeps the file
+        // alive until the active reader releases its handle.
         vaultEphemeralSession.close()
+        XCTAssertTrue(vaultEphemeralSession.isClosed)
+        XCTAssertNil(vaultEphemeralSession.document)
+        XCTAssertNil(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
         XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+        XCTAssertNotNil(handle.document?.page(at: 1))
+
+        // Releasing the handle drops CGPDFDocument and immediately unlinks the ephemeral file
+        handle.release()
+        XCTAssertNil(handle.document)
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
     }
 
     func testPDFMarginCropperCGPDFPageMatchesPDFPageAndPopulatesCache() throws {
@@ -1187,10 +1190,10 @@ final class PDFReaderCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testPDFPageCanvasCoordinatorLookaheadAutoCropInMemoryAndEphemeralExclusion() async throws {
+    func testPDFPageCanvasCoordinatorOffMainActorAutoCropForInMemoryAndEphemeralSessions() async throws {
         let marginPDFData = makeMarginPDFData(pageCount: 5)
 
-        // 1. .inMemory session: enabling Auto-Crop crops visible page immediately and pre-crops lookahead pages asynchronously
+        // 1. .inMemory session: enabling Auto-Crop offloads ALL pixel analysis (visible + lookahead) off MainActor
         let inMemoryStore = makeStore(keyStore: InMemoryVaultKeyStore())
         let inMemoryBook = try XCTUnwrap(inMemoryStore.importData(marginPDFData, fileExtension: "pdf"))
         let state = PDFReaderState(book: inMemoryBook, store: inMemoryStore)
@@ -1231,10 +1234,8 @@ final class PDFReaderCoreTests: XCTestCase {
             previousPageTrigger: 0
         )
 
-        let visiblePage1Crop = try XCTUnwrap(document.page(at: 1)?.bounds(for: .cropBox))
-        XCTAssertLessThan(visiblePage1Crop.width, mediaBox.width)
-        XCTAssertLessThan(visiblePage1Crop.height, mediaBox.height)
-        XCTAssertGreaterThanOrEqual(state.marginCropper.cachedEntryCount, 1)
+        // Zero synchronous pixel analysis on MainActor; background task analyzes visible + lookahead
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 0)
         XCTAssertTrue(coordinator.isLookaheadTaskActive)
 
         await coordinator.waitForLookaheadCropCompletion()
@@ -1265,7 +1266,7 @@ final class PDFReaderCoreTests: XCTestCase {
             XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
         }
 
-        // Immediate toggle OFF cancels in-flight lookahead cleanly without re-cropping pages
+        // Immediate toggle OFF cancels in-flight task cleanly without re-cropping pages
         state.marginCropper.clearCache()
         coordinator.apply(
             document: document,
@@ -1296,7 +1297,7 @@ final class PDFReaderCoreTests: XCTestCase {
             XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
         }
 
-        // tearDown() cancels lookahead and restores all crop boxes
+        // tearDown() cancels task and restores all crop boxes
         state.marginCropper.clearCache()
         coordinator.apply(
             document: document,
@@ -1318,7 +1319,7 @@ final class PDFReaderCoreTests: XCTestCase {
         }
         state.closeSession()
 
-        // 2. .ephemeralFile session: visible page crops synchronously, but background lookahead is skipped
+        // 2. .ephemeralFile session: ALSO runs ALL auto-crop analysis off MainActor via coordinated CGPDFDocument(url)
         let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-lookahead-vault", isDirectory: true)
         defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
         let ephemeralKeyStore = InMemoryVaultKeyStore()
@@ -1340,7 +1341,7 @@ final class PDFReaderCoreTests: XCTestCase {
         ephemeralState.goToPage(1)
 
         XCTAssertEqual(ephemeralState.session?.storageMode, .ephemeralFile)
-        XCTAssertNil(ephemeralState.session?.makeIsolatedCGPDFDocument())
+        XCTAssertNotNil(ephemeralState.session?.makeIsolatedCGPDFDocument())
         let ephemeralDocument = try XCTUnwrap(ephemeralState.document)
 
         let ephemeralContainer = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -1359,18 +1360,46 @@ final class PDFReaderCoreTests: XCTestCase {
             previousPageTrigger: 0
         )
 
-        XCTAssertFalse(ephemeralCoordinator.isLookaheadTaskActive)
+        XCTAssertTrue(ephemeralCoordinator.isLookaheadTaskActive)
         await ephemeralCoordinator.waitForLookaheadCropCompletion()
+        XCTAssertFalse(ephemeralCoordinator.isLookaheadTaskActive)
 
-        // Only visible page 1 was evaluated; adjacent pages were not pre-cropped in background
-        XCTAssertEqual(ephemeralState.marginCropper.cachedEntryCount, 1)
-        let ephemeralPage1Crop = try XCTUnwrap(ephemeralDocument.page(at: 1)?.bounds(for: .cropBox))
-        XCTAssertLessThan(ephemeralPage1Crop.width, mediaBox.width)
-        for uncroppedIndex in [0, 2, 3, 4] {
-            XCTAssertEqual(ephemeralDocument.page(at: uncroppedIndex)?.bounds(for: .cropBox), mediaBox)
+        // Visible page 1 + adjacent pages [2, 3, 0] are cropped asynchronously off MainActor
+        XCTAssertEqual(ephemeralState.marginCropper.cachedEntryCount, 4)
+        for croppedIndex in [0, 1, 2, 3] {
+            let bounds = try XCTUnwrap(ephemeralDocument.page(at: croppedIndex)?.bounds(for: .cropBox))
+            XCTAssertLessThan(bounds.width, mediaBox.width)
+            XCTAssertLessThan(bounds.height, mediaBox.height)
         }
+        XCTAssertEqual(ephemeralDocument.page(at: 4)?.bounds(for: .cropBox), mediaBox)
 
         ephemeralCoordinator.tearDown()
         ephemeralState.closeSession()
+    }
+
+    @MainActor
+    func testAsyncPDFOpenLoadsSessionOffMainActorAndCleansUpOnClose() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 4, title: "PDF Asynchrone")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        let state = PDFReaderState(book: book, store: store)
+        state.openAsync()
+        await state.waitForOpenCompletion()
+
+        XCTAssertNil(state.errorMessage)
+        XCTAssertEqual(state.pageCount, 4)
+        let session = try XCTUnwrap(state.session)
+        XCTAssertEqual(session.storageMode, .ephemeralFile)
+        XCTAssertFalse(session.isClosed)
+
+        state.closeSession()
+        XCTAssertTrue(session.isClosed)
+        XCTAssertNil(state.session)
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
     }
 }

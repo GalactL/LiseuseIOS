@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import UniformTypeIdentifiers
 
 struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
@@ -41,19 +42,38 @@ enum BatchShelfSelectionState: Equatable, Hashable, Sendable {
 @Observable
 final class LibraryStore {
     static let sortOptionKey = "liseuse.library.sortOption"
+    static let defaultReadingStateSaveDebounceInterval: TimeInterval = 0.5
 
-    private(set) var books: [Book] = []
+    private(set) var books: [Book] = [] {
+        didSet {
+            invalidateFilteredBooksCache()
+            invalidateContinueReadingCache()
+        }
+    }
     private(set) var shelves: [Shelf] = []
     private(set) var bookmarks: [Bookmark] = []
     private(set) var readingSessions: [ReadingSession] = []
     private(set) var readerPreferences: ReaderPreferences = .default
-    var selectedFilter: LibraryStatusFilter = .all
-    var selectedShelfID: UUID? = nil
-    var searchQuery: String = ""
+    var selectedFilter: LibraryStatusFilter = .all {
+        didSet {
+            invalidateFilteredBooksCache()
+        }
+    }
+    var selectedShelfID: UUID? = nil {
+        didSet {
+            invalidateFilteredBooksCache()
+        }
+    }
+    var searchQuery: String = "" {
+        didSet {
+            invalidateFilteredBooksCache()
+        }
+    }
     var displayMode: LibraryDisplayMode = .grid
     var sortOption: LibrarySortOption {
         didSet {
             userDefaults.set(sortOption.rawValue, forKey: Self.sortOptionKey)
+            invalidateFilteredBooksCache()
         }
     }
     var selectedBookToOpen: Book? = nil
@@ -69,6 +89,24 @@ final class LibraryStore {
     private let temporaryDirectoryProvider: () -> URL
     @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
     @ObservationIgnored private var missingThumbnailIDs: Set<UUID> = []
+
+    @ObservationIgnored private let persistenceQueue = DispatchQueue(
+        label: "com.galactl.liseuse.library.persistence",
+        qos: .utility
+    )
+    @ObservationIgnored internal var readingStateSaveDebounceInterval: TimeInterval = LibraryStore.defaultReadingStateSaveDebounceInterval
+    @ObservationIgnored private var pendingReadingStateBooks: [UUID: Book] = [:]
+    @ObservationIgnored private var pendingSaveWorkItem: DispatchWorkItem? = nil
+    @ObservationIgnored private var persistenceGeneration: UInt64 = 0
+
+    @ObservationIgnored private var cachedFilteredBooks: [Book]? = nil
+    @ObservationIgnored private var cachedContinueReadingBook: Book?? = nil
+    @ObservationIgnored internal private(set) var filteredBooksComputationCount: Int = 0
+    @ObservationIgnored internal private(set) var continueReadingComputationCount: Int = 0
+
+    internal var hasPendingReadingStateSaves: Bool {
+        !pendingReadingStateBooks.isEmpty || pendingSaveWorkItem != nil
+    }
 
     static var supportedImportTypes: [UTType] {
         [.epub, .pdf]
@@ -114,6 +152,72 @@ final class LibraryStore {
     // MARK: - Computed Properties
 
     var continueReadingBook: Book? {
+        // Touch observed `books` so `@Observable` always registers dependency even on cache hits.
+        let currentBooks = books
+        if let cached = cachedContinueReadingBook {
+            return cached
+        }
+        let computed = Self.computeContinueReadingBook(from: currentBooks)
+        cachedContinueReadingBook = .some(computed)
+        continueReadingComputationCount &+= 1
+        return computed
+    }
+
+    var hasActiveSearchOrFilter: Bool {
+        selectedFilter != .all
+            || selectedShelfID != nil
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func resetFilters() {
+        selectedFilter = .all
+        selectedShelfID = nil
+        searchQuery = ""
+    }
+
+    var filteredBooks: [Book] {
+        // Touch observed properties so `@Observable` registers dependencies even on cache hits.
+        let currentBooks = books
+        let filter = selectedFilter
+        let shelfID = selectedShelfID
+        let query = searchQuery
+        let sort = sortOption
+
+        if let cached = cachedFilteredBooks {
+            return cached
+        }
+
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let matching = currentBooks.filter { book in
+            guard filter.matches(book) else {
+                return false
+            }
+            if let shelfID, !book.shelfIDs.contains(shelfID) {
+                return false
+            }
+            if !trimmedQuery.isEmpty,
+               !Self.matchesSearchQuery(trimmedQuery, in: book) {
+                return false
+            }
+            return true
+        }
+
+        let sorted = sort.sort(matching)
+        cachedFilteredBooks = sorted
+        filteredBooksComputationCount &+= 1
+        return sorted
+    }
+
+    private func invalidateFilteredBooksCache() {
+        cachedFilteredBooks = nil
+    }
+
+    private func invalidateContinueReadingCache() {
+        cachedContinueReadingBook = nil
+    }
+
+    private static func computeContinueReadingBook(from books: [Book]) -> Book? {
         if let activeReading = books
             .filter({ $0.status == .reading })
             .sorted(by: { lhs, rhs in
@@ -144,41 +248,10 @@ final class LibraryStore {
             .first
     }
 
-    var hasActiveSearchOrFilter: Bool {
-        selectedFilter != .all
-            || selectedShelfID != nil
-            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    func resetFilters() {
-        selectedFilter = .all
-        selectedShelfID = nil
-        searchQuery = ""
-    }
-
-    var filteredBooks: [Book] {
-        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let matching = books.filter { book in
-            guard selectedFilter.matches(book) else {
-                return false
-            }
-            if let selectedShelfID, !book.shelfIDs.contains(selectedShelfID) {
-                return false
-            }
-            if !trimmedQuery.isEmpty,
-               !Self.matchesSearchQuery(trimmedQuery, in: book) {
-                return false
-            }
-            return true
-        }
-
-        return sortOption.sort(matching)
-    }
-
     // MARK: - Catalog & Import Operations
 
     func reload() {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return
         }
@@ -247,6 +320,7 @@ final class LibraryStore {
         suggestedTitle: String? = nil,
         allowDuplicate: Bool = false
     ) -> Book? {
+        flushPendingReadingStateSaves()
         guard let vault else {
             if isKeyMismatch {
                 errorMessage = VaultError.keyMismatch.localizedDescription
@@ -385,6 +459,7 @@ final class LibraryStore {
     }
 
     func syncReadingThemes(for mode: AppAppearanceMode) {
+        flushPendingReadingStateSaves()
         guard let vault else {
             errorMessage = isKeyMismatch
                 ? VaultError.keyMismatch.localizedDescription
@@ -425,6 +500,15 @@ final class LibraryStore {
         return try vault.openPDF(bookID: bookID)
     }
 
+    func openPDFSessionAsync(for bookID: UUID) async throws -> DecryptedPDFSession {
+        guard let vault else {
+            throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try vault.openPDF(bookID: bookID)
+        }.value
+    }
+
     func savePDFReadingState(
         bookID: UUID,
         currentPageIndex: Int,
@@ -433,7 +517,7 @@ final class LibraryStore {
         openedAt: Date = Date(),
         didAdvancePosition: Bool = false
     ) {
-        mutateBook(id: bookID) { book in
+        mutateBookDebounced(id: bookID) { book in
             let clampedPage = min(max(currentPageIndex, 0), max(0, book.pageCount - 1))
             book.currentPageIndex = clampedPage
             book.preferredTheme = preferredTheme
@@ -456,7 +540,17 @@ final class LibraryStore {
             throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
         }
         let data = try vault.loadEPUBData(bookID: bookID)
-        return try DecryptedEPUBSession(bookID: bookID, data: data)
+        return try DecryptedEPUBSession(bookID: bookID, data: data, skipFullValidation: true)
+    }
+
+    func openEPUBSessionAsync(for bookID: UUID) async throws -> DecryptedEPUBSession {
+        guard let vault else {
+            throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            let data = try vault.loadEPUBData(bookID: bookID)
+            return try DecryptedEPUBSession(bookID: bookID, data: data, skipFullValidation: true)
+        }.value
     }
 
     func saveEPUBReadingState(
@@ -467,7 +561,7 @@ final class LibraryStore {
         openedAt: Date = Date(),
         didAdvancePosition: Bool = false
     ) {
-        mutateBook(id: bookID) { book in
+        mutateBookDebounced(id: bookID) { book in
             let clampedChapter = min(max(currentChapterIndex, 0), max(0, book.pageCount - 1))
             let clampedFraction = chapterProgressFraction.isFinite
                 ? min(max(chapterProgressFraction, 0.0), 1.0)
@@ -487,7 +581,41 @@ final class LibraryStore {
         }
     }
 
+    /// Immediately persists all pending debounced reading progress updates to the encrypted
+    /// catalog and waits for any in-flight background catalog writes to complete.
+    func flushPendingReadingStateSaves() {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+
+        let pendingBatch = Array(pendingReadingStateBooks.values)
+        pendingReadingStateBooks.removeAll()
+
+        let currentVault = vault
+        let writeError: Error? = persistenceQueue.sync {
+            guard let currentVault, !pendingBatch.isEmpty else {
+                return nil
+            }
+            var capturedError: Error?
+            for book in pendingBatch {
+                do {
+                    try currentVault.updateBook(book)
+                } catch VaultError.fileNotFound {
+                    continue
+                } catch {
+                    capturedError = error
+                }
+            }
+            return capturedError
+        }
+
+        if let writeError {
+            errorMessage = Self.localizedMessage(for: writeError)
+            VaultLogger.error("Failed to flush debounced reading state", code: "flush_reading_state")
+        }
+    }
+
     func updateReaderPreferences(_ transform: (inout ReaderPreferences) -> Void) {
+        flushPendingReadingStateSaves()
         guard let vault else {
             errorMessage = isKeyMismatch
                 ? VaultError.keyMismatch.localizedDescription
@@ -511,6 +639,8 @@ final class LibraryStore {
     }
 
     func deleteBook(id: UUID) {
+        pendingReadingStateBooks.removeValue(forKey: id)
+        flushPendingReadingStateSaves()
         guard let vault else {
             return
         }
@@ -535,7 +665,14 @@ final class LibraryStore {
     }
 
     func deleteBooks(ids: Set<UUID>) {
-        guard !ids.isEmpty, let vault else {
+        guard !ids.isEmpty else {
+            return
+        }
+        for id in ids {
+            pendingReadingStateBooks.removeValue(forKey: id)
+        }
+        flushPendingReadingStateSaves()
+        guard let vault else {
             return
         }
 
@@ -640,6 +777,7 @@ final class LibraryStore {
         excerpt: String? = nil,
         createdAt: Date = Date()
     ) -> Bookmark? {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return nil
         }
@@ -685,6 +823,7 @@ final class LibraryStore {
         excerpt: String? = nil,
         createdAt: Date = Date()
     ) -> Bookmark? {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return nil
         }
@@ -739,6 +878,7 @@ final class LibraryStore {
     }
 
     func deleteBookmark(id: UUID) {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return
         }
@@ -759,6 +899,7 @@ final class LibraryStore {
         endedAt: Date,
         activeDurationSeconds: TimeInterval
     ) -> ReadingSession? {
+        flushPendingReadingStateSaves()
         guard let vault,
               activeDurationSeconds.isFinite,
               activeDurationSeconds >= 1.0 else {
@@ -789,6 +930,7 @@ final class LibraryStore {
 
     @discardableResult
     func createShelf(name: String) -> Shelf? {
+        flushPendingReadingStateSaves()
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, let vault else {
             return nil
@@ -806,6 +948,7 @@ final class LibraryStore {
     }
 
     func renameShelf(id: UUID, name: String) {
+        flushPendingReadingStateSaves()
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, let vault else {
             return
@@ -821,6 +964,7 @@ final class LibraryStore {
     }
 
     func deleteShelf(id: UUID) {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return
         }
@@ -838,6 +982,7 @@ final class LibraryStore {
     }
 
     func toggleShelf(_ shelfID: UUID, forBook bookID: UUID) {
+        flushPendingReadingStateSaves()
         guard let vault,
               let book = books.first(where: { $0.id == bookID }) else {
             return
@@ -859,6 +1004,7 @@ final class LibraryStore {
     }
 
     func setShelves(_ shelfIDs: [UUID], forBook bookID: UUID) {
+        flushPendingReadingStateSaves()
         guard let vault else {
             return
         }
@@ -895,6 +1041,7 @@ final class LibraryStore {
         addShelfIDs: Set<UUID>,
         removeShelfIDs: Set<UUID>
     ) {
+        flushPendingReadingStateSaves()
         guard !bookIDs.isEmpty,
               !addShelfIDs.isEmpty || !removeShelfIDs.isEmpty,
               let vault else {
@@ -930,6 +1077,80 @@ final class LibraryStore {
 
     // MARK: - Thumbnails & Recovery
 
+    func cachedDownsampledThumbnail(for bookID: UUID, targetPixelSize: Int) -> UIImage? {
+        BookCoverImageCache.shared.cachedImage(
+            for: bookID,
+            targetPixelSize: targetPixelSize,
+            data: thumbnailCache[bookID]
+        )
+    }
+
+    func loadDownsampledThumbnail(for bookID: UUID, targetPixelSize: Int) async -> UIImage? {
+        let safePixelSize = max(1, targetPixelSize)
+        if let cached = cachedDownsampledThumbnail(for: bookID, targetPixelSize: safePixelSize) {
+            return cached
+        }
+        if missingThumbnailIDs.contains(bookID) {
+            return nil
+        }
+        if books.first(where: { $0.id == bookID })?.hasThumbnail == false {
+            return nil
+        }
+
+        if let cachedData = thumbnailCache[bookID] {
+            return await BookCoverImageCache.shared.loadDownsampledImage(
+                for: bookID,
+                data: cachedData,
+                targetPixelSize: safePixelSize
+            )
+        }
+
+        guard let currentVault = vault else {
+            return nil
+        }
+        let capturedGeneration = persistenceGeneration
+
+        let result: (data: Data?, image: UIImage?, failed: Bool) = await Task.detached(
+            priority: .userInitiated
+        ) {
+            do {
+                guard let rawData = try currentVault.loadThumbnail(for: bookID),
+                      !rawData.isEmpty else {
+                    return (nil, nil, true)
+                }
+                let image = BookCoverImageCache.downsampleAndPrepare(
+                    data: rawData,
+                    maxPixelSize: safePixelSize
+                )
+                return (rawData, image, image == nil)
+            } catch {
+                return (nil, nil, true)
+            }
+        }.value
+
+        guard !Task.isCancelled, persistenceGeneration == capturedGeneration else {
+            return nil
+        }
+
+        if let data = result.data {
+            thumbnailCache[bookID] = data
+            if let image = result.image {
+                BookCoverImageCache.shared.storeDownsampledImage(
+                    image,
+                    for: bookID,
+                    targetPixelSize: safePixelSize,
+                    data: data
+                )
+                return image
+            }
+        }
+
+        if result.failed {
+            missingThumbnailIDs.insert(bookID)
+        }
+        return nil
+    }
+
     func thumbnailData(for bookID: UUID) -> Data? {
         if let cached = thumbnailCache[bookID] {
             return cached
@@ -958,6 +1179,12 @@ final class LibraryStore {
     }
 
     func resetVault() {
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        pendingReadingStateBooks.removeAll()
+        persistenceGeneration &+= 1
+        persistenceQueue.sync {}
+
         thumbnailCache.removeAll()
         BookCoverImageCache.shared.removeAll()
         missingThumbnailIDs.removeAll()
@@ -1015,6 +1242,7 @@ final class LibraryStore {
     }
 
     private func mutateBook(id: UUID, _ transform: (inout Book) -> Void) {
+        flushPendingReadingStateSaves()
         guard let vault,
               let index = books.firstIndex(where: { $0.id == id }) else {
             return
@@ -1037,6 +1265,79 @@ final class LibraryStore {
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to persist book update", code: "update_book")
+        }
+    }
+
+    private func mutateBookDebounced(id: UUID, _ transform: (inout Book) -> Void) {
+        guard vault != nil,
+              let index = books.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        var book = books[index]
+        transform(&book)
+
+        books[index] = book
+        if selectedBookToOpen?.id == id, selectedBookToOpen != book {
+            selectedBookToOpen = book
+        }
+        if errorMessage != nil {
+            errorMessage = nil
+        }
+
+        pendingReadingStateBooks[id] = book
+        scheduleDebouncedReadingStateSave()
+    }
+
+    private func scheduleDebouncedReadingStateSave() {
+        pendingSaveWorkItem?.cancel()
+
+        let delay = readingStateSaveDebounceInterval.isFinite
+            ? max(0, readingStateSaveDebounceInterval)
+            : Self.defaultReadingStateSaveDebounceInterval
+
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.dispatchPendingReadingStateSavesAsync()
+            }
+        }
+        pendingSaveWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private func dispatchPendingReadingStateSavesAsync() {
+        pendingSaveWorkItem = nil
+        guard !pendingReadingStateBooks.isEmpty,
+              let currentVault = vault else {
+            return
+        }
+
+        let batch = Array(pendingReadingStateBooks.values)
+        pendingReadingStateBooks.removeAll()
+        let generation = persistenceGeneration
+
+        persistenceQueue.async { [weak self] in
+            var capturedError: Error?
+            for book in batch {
+                do {
+                    try currentVault.updateBook(book)
+                } catch VaultError.fileNotFound {
+                    continue
+                } catch {
+                    capturedError = error
+                }
+            }
+
+            if let capturedError {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.persistenceGeneration == generation else {
+                            return
+                        }
+                        self.errorMessage = Self.localizedMessage(for: capturedError)
+                        VaultLogger.error("Failed to persist debounced reading state", code: "update_book_debounced")
+                    }
+                }
+            }
         }
     }
 

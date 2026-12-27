@@ -1469,6 +1469,9 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.bookmarks.count, 1)
         XCTAssertEqual(store.readingSessions.count, 1)
 
+        // Flush debounced reading progress before reloading from encrypted vault
+        store.flushPendingReadingStateSaves()
+
         // Fresh store reloaded from encrypted vault confirms full persistence
         let reloadedStore = makeStore(keyStore: keyStore)
         XCTAssertEqual(reloadedStore.books.map(\.id), expectedOrder)
@@ -1554,6 +1557,206 @@ final class LibraryStoreTests: XCTestCase {
             )
         )
         XCTAssertNotNil(store.thumbnailData(for: postResetBook.id))
+    }
+
+    // MARK: - 15. Debounced Reading State Persistence, Flush Durability, Memoization & Async Covers
+
+    @MainActor
+    func testDebouncedReadingStatePersistenceFlushDurabilityAndMetadataEditCoherence() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+
+        let pdfBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 10, title: "Lecture Fluide PDF"),
+                fileExtension: "pdf"
+            )
+        )
+        let epubBook = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Lecture Fluide EPUB", chapterCount: 5),
+                fileExtension: "epub"
+            )
+        )
+
+        // Keep debounce comfortably above synchronous assertions
+        store.readingStateSaveDebounceInterval = 2.0
+
+        // Rapid page turns update in-memory state immediately without blocking MainActor on disk writes
+        for page in 1...4 {
+            store.savePDFReadingState(
+                bookID: pdfBook.id,
+                currentPageIndex: page,
+                preferredTheme: .sepia,
+                autoCropMargins: true,
+                didAdvancePosition: true
+            )
+        }
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.currentPageIndex, 4)
+        XCTAssertEqual(store.books.first { $0.id == pdfBook.id }?.status, .reading)
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+
+        // Before flush/debounce fires, encrypted catalog on disk still holds page 0
+        let directVault = try EncryptedVault(rootDirectory: vaultDirectory, keyStore: keyStore)
+        let preFlushCatalog = try directVault.loadCatalog()
+        XCTAssertEqual(preFlushCatalog.books.first { $0.id == pdfBook.id }?.currentPageIndex, 0)
+
+        // Explicit flush immediately writes coalesced progress durably to disk
+        store.flushPendingReadingStateSaves()
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+
+        let postFlushCatalog = try directVault.loadCatalog()
+        let flushedPDF = try XCTUnwrap(postFlushCatalog.books.first { $0.id == pdfBook.id })
+        XCTAssertEqual(flushedPDF.currentPageIndex, 4)
+        XCTAssertEqual(flushedPDF.preferredTheme, .sepia)
+        XCTAssertTrue(flushedPDF.autoCropMargins)
+        XCTAssertEqual(flushedPDF.status, .reading)
+
+        // Metadata edit following a debounced progress update flushes pending progress first (no lost progress)
+        store.saveEPUBReadingState(
+            bookID: epubBook.id,
+            currentChapterIndex: 3,
+            chapterProgressFraction: 0.72,
+            preferredTheme: .nuit,
+            didAdvancePosition: true
+        )
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+
+        store.renameBook(id: epubBook.id, title: "EPUB Renommé Sans Perte", author: "Auteur Préservé")
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+
+        let reloadedAfterMetadata = makeStore(keyStore: keyStore)
+        let persistedEPUB = try XCTUnwrap(reloadedAfterMetadata.books.first { $0.id == epubBook.id })
+        XCTAssertEqual(persistedEPUB.title, "EPUB Renommé Sans Perte")
+        XCTAssertEqual(persistedEPUB.author, "Auteur Préservé")
+        XCTAssertEqual(persistedEPUB.currentChapterIndex, 3)
+        XCTAssertEqual(persistedEPUB.chapterProgressFraction, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(persistedEPUB.preferredTheme, .nuit)
+        XCTAssertEqual(persistedEPUB.status, .reading)
+
+        // Debounce timer persists automatically off MainActor after interval elapses
+        store.readingStateSaveDebounceInterval = 0.04
+        store.savePDFReadingState(
+            bookID: pdfBook.id,
+            currentPageIndex: 7,
+            preferredTheme: .nuit,
+            autoCropMargins: false,
+            didAdvancePosition: true
+        )
+        try await Task.sleep(nanoseconds: 250_000_000)
+        store.flushPendingReadingStateSaves()
+
+        let reloadedAfterDebounce = makeStore(keyStore: keyStore)
+        let debouncedPDF = try XCTUnwrap(reloadedAfterDebounce.books.first { $0.id == pdfBook.id })
+        XCTAssertEqual(debouncedPDF.currentPageIndex, 7)
+        XCTAssertEqual(debouncedPDF.preferredTheme, .nuit)
+    }
+
+    @MainActor
+    func testFilteredBooksAndContinueReadingMemoizationAndInvalidationFreshness() throws {
+        let store = makeStore()
+
+        let bookAlpha = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 4, title: "Alpha", author: "Zola"),
+                fileExtension: "pdf"
+            )
+        )
+        let bookBeta = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Beta", author: "Camus", chapterCount: 3),
+                fileExtension: "epub"
+            )
+        )
+        let shelf = try XCTUnwrap(store.createShelf(name: "Favoris Lecture"))
+        store.toggleShelf(shelf.id, forBook: bookBeta.id)
+
+        // Repeated reads of filteredBooks reuse memoized array without recomputing
+        let initialCount = store.filteredBooksComputationCount
+        let firstRead = store.filteredBooks
+        let secondRead = store.filteredBooks
+        let thirdRead = store.filteredBooks
+        XCTAssertEqual(firstRead.map(\.id), secondRead.map(\.id))
+        XCTAssertEqual(secondRead.map(\.id), thirdRead.map(\.id))
+        XCTAssertEqual(store.filteredBooksComputationCount, initialCount + 1)
+
+        // Changing sortOption invalidates memoization cleanly
+        store.sortOption = .title
+        XCTAssertEqual(store.filteredBooks.map(\.id), [bookAlpha.id, bookBeta.id])
+        XCTAssertEqual(store.filteredBooksComputationCount, initialCount + 2)
+        _ = store.filteredBooks
+        XCTAssertEqual(store.filteredBooksComputationCount, initialCount + 2)
+
+        // Changing selectedFilter invalidates memoization cleanly
+        store.toggleFavorite(id: bookBeta.id)
+        store.selectedFilter = .favorites
+        XCTAssertEqual(store.filteredBooks.map(\.id), [bookBeta.id])
+
+        // Changing searchQuery invalidates memoization cleanly
+        store.selectedFilter = .all
+        store.searchQuery = "alpha"
+        XCTAssertEqual(store.filteredBooks.map(\.id), [bookAlpha.id])
+
+        // Changing selectedShelfID invalidates memoization cleanly
+        store.searchQuery = ""
+        store.selectedShelfID = shelf.id
+        XCTAssertEqual(store.filteredBooks.map(\.id), [bookBeta.id])
+
+        // Repeated reads of continueReadingBook reuse memoized value and invalidate on books change
+        let continueStartCount = store.continueReadingComputationCount
+        XCTAssertNil(store.continueReadingBook)
+        XCTAssertNil(store.continueReadingBook)
+        XCTAssertEqual(store.continueReadingComputationCount, continueStartCount + 1)
+
+        store.savePDFReadingState(
+            bookID: bookAlpha.id,
+            currentPageIndex: 1,
+            preferredTheme: .papier,
+            autoCropMargins: false,
+            didAdvancePosition: true
+        )
+        XCTAssertEqual(store.continueReadingBook?.id, bookAlpha.id)
+        XCTAssertEqual(store.continueReadingComputationCount, continueStartCount + 2)
+        _ = store.continueReadingBook
+        XCTAssertEqual(store.continueReadingComputationCount, continueStartCount + 2)
+        store.flushPendingReadingStateSaves()
+    }
+
+    @MainActor
+    func testAsyncDownsampledThumbnailLoaderCachesBySizeAndEvictsOnDelete() async throws {
+        BookCoverImageCache.shared.removeAll()
+        defer { BookCoverImageCache.shared.removeAll() }
+
+        let store = makeStore()
+        let book = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Couverture Async", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+
+        // Strictly O(1) miss before async load
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224))
+
+        let loadedCompact = try XCTUnwrap(
+            await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 224)
+        )
+        let cachedCompact = try XCTUnwrap(
+            store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224)
+        )
+        XCTAssertTrue(loadedCompact === cachedCompact)
+
+        // Different pixel size caches independently without clobbering compact entry
+        let loadedGrid = try XCTUnwrap(
+            await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 570)
+        )
+        XCTAssertTrue(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 570) === loadedGrid)
+        XCTAssertTrue(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224) === cachedCompact)
+
+        // Deleting book evicts all downsampled sizes
+        store.deleteBook(id: book.id)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224))
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 570))
     }
 
     private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {

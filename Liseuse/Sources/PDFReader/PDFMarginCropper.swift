@@ -3,6 +3,11 @@ import Foundation
 import PDFKit
 
 final class PDFMarginCropper: @unchecked Sendable {
+    enum CachedCropResult: Equatable, Sendable {
+        case hit(CGRect?)
+        case miss
+    }
+
     static let maxAnalysisWidth: Int = 240
     static let whiteLuminanceThreshold: UInt8 = 245
     static let breathingMarginFraction: CGFloat = 0.02
@@ -33,6 +38,16 @@ final class PDFMarginCropper: @unchecked Sendable {
         cache.removeAll()
         cacheOrder.removeAll()
         lock.unlock()
+    }
+
+    /// O(1) synchronous cache lookup for `pageIndex` that never performs pixel rendering.
+    func cachedCropRect(forPageIndex pageIndex: Int) -> CachedCropResult {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = cache[pageIndex] {
+            return .hit(entry.cropRect)
+        }
+        return .miss
     }
 
     /// Analyzes a top-down 8-bit grayscale bitmap buffer (`row = 0` at top, `row = height - 1` at bottom)

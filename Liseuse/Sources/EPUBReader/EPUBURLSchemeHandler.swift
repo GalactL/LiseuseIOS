@@ -1,8 +1,14 @@
 import Foundation
 import WebKit
 
+private struct SchemeTaskBox: @unchecked Sendable {
+    let task: any WKURLSchemeTask
+    let id: ObjectIdentifier
+}
+
 /// 100%-offline in-memory `WKURLSchemeHandler` serving EPUB chapters and manifest
-/// resources directly from a `DecryptedEPUBSession` with zero disk or network I/O.
+/// resources directly from a `DecryptedEPUBSession` with background ZIP extraction
+/// and sanitization plus an in-memory per-session adjacent chapter cache.
 @MainActor
 final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
     private(set) var session: DecryptedEPUBSession?
@@ -13,32 +19,44 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
     private var activeTaskIDs: Set<ObjectIdentifier> = []
     private var stoppedTaskIDs: Set<ObjectIdentifier> = []
 
-    private static let svgForeignObjectRegex = try! NSRegularExpression(
+    nonisolated private static let workerQueue = DispatchQueue(
+        label: "com.galactl.liseuse.epub.scheme-worker",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    nonisolated private static let prefetchQueue = DispatchQueue(
+        label: "com.galactl.liseuse.epub.chapter-prefetch",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
+    nonisolated private static let svgForeignObjectRegex = try! NSRegularExpression(
         pattern: #"<foreignObject(?:\s[^>]*)?>[\s\S]*?</foreignObject\s*>"#,
         options: [.caseInsensitive]
     )
 
-    private static let svgSelfClosingForeignObjectRegex = try! NSRegularExpression(
+    nonisolated private static let svgSelfClosingForeignObjectRegex = try! NSRegularExpression(
         pattern: #"<foreignObject(?:\s[^>]*)?/>"#,
         options: [.caseInsensitive]
     )
 
-    private static let svgDoctypeRegex = try! NSRegularExpression(
+    nonisolated private static let svgDoctypeRegex = try! NSRegularExpression(
         pattern: #"<!DOCTYPE\b(?:\[[\s\S]*?\]|[^>])*>"#,
         options: [.caseInsensitive]
     )
 
-    private static let svgAnimationContainerRegex = try! NSRegularExpression(
+    nonisolated private static let svgAnimationContainerRegex = try! NSRegularExpression(
         pattern: #"<(?:animate|animateTransform|animateMotion|set)(?:\s[^>]*)?>[\s\S]*?</(?:animate|animateTransform|animateMotion|set)\s*>"#,
         options: [.caseInsensitive]
     )
 
-    private static let svgAnimationSelfClosingRegex = try! NSRegularExpression(
+    nonisolated private static let svgAnimationSelfClosingRegex = try! NSRegularExpression(
         pattern: #"<(?:animate|animateTransform|animateMotion|set)(?:\s[^>]*)?/?>"#,
         options: [.caseInsensitive]
     )
 
-    private static let svgUnsafeHrefRegex = try! NSRegularExpression(
+    nonisolated private static let svgUnsafeHrefRegex = try! NSRegularExpression(
         pattern: #"\s+(?:xlink:)?href\s*=\s*(?:"[^"]*(?::|//|&)[^"]*"|'[^']*(?::|//|&)[^']*')"#,
         options: [.caseInsensitive]
     )
@@ -53,6 +71,8 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func update(session: DecryptedEPUBSession?, typography: EPUBTypographySettings) {
+        let typographyChanged = self.typography != typography
+        let sessionChanged = self.session !== session
         self.session = session
         self.typography = typography
 
@@ -60,6 +80,9 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
             let chapterPaths = Set(package.chapters.map(\.archivePath))
             self.knownChapterPaths = chapterPaths
             self.allowedResourcePaths = Set(package.manifestByPath.keys).union(chapterPaths)
+            if typographyChanged && !sessionChanged {
+                session.clearPreparedChapterCache()
+            }
         } else {
             self.knownChapterPaths = []
             self.allowedResourcePaths = []
@@ -67,7 +90,10 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func updateTypography(_ typography: EPUBTypographySettings) {
-        self.typography = typography
+        if self.typography != typography {
+            self.typography = typography
+            session?.clearPreparedChapterCache()
+        }
     }
 
     func detachSession() {
@@ -76,22 +102,74 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
         self.allowedResourcePaths = []
     }
 
+    /// Pre-extracts and sanitizes adjacent chapters (`N+1`, `N-1`) off `@MainActor`
+    /// into the session's bounded in-memory cache so chapter crossings render immediately.
+    func prefetchAdjacentChapters(around chapterIndex: Int) {
+        guard let session,
+              !session.isClosed,
+              let package = session.package else {
+            return
+        }
+
+        let currentTypography = typography
+        let sessionToken = session.sessionToken
+        let candidateIndices = [chapterIndex + 1, chapterIndex - 1]
+
+        for candidateIndex in candidateIndices where package.chapters.indices.contains(candidateIndex) {
+            let chapter = package.chapters[candidateIndex]
+            let archivePath = chapter.archivePath
+            guard !archivePath.lowercased().hasPrefix("meta-inf/"),
+                  allowedResourcePaths.contains(archivePath),
+                  session.cachedPreparedChapter(at: archivePath, typography: currentTypography) == nil else {
+                continue
+            }
+
+            let manifestMediaType = package.manifestByPath[archivePath]?.mediaType ?? chapter.mediaType
+            Self.prefetchQueue.async {
+                guard !session.isClosed else {
+                    return
+                }
+                if session.cachedPreparedChapter(at: archivePath, typography: currentTypography) != nil {
+                    return
+                }
+                guard let rawData = try? session.resourceData(at: archivePath) else {
+                    return
+                }
+                guard !session.isClosed else {
+                    return
+                }
+                let transformed = Self.transformResource(
+                    rawData: rawData,
+                    archivePath: archivePath,
+                    isChapterRoute: true,
+                    manifestMediaType: manifestMediaType,
+                    sessionToken: sessionToken,
+                    typography: currentTypography
+                )
+                session.storePreparedChapter(
+                    DecryptedEPUBSession.PreparedChapterResource(
+                        data: transformed.data,
+                        contentType: transformed.contentType
+                    ),
+                    at: archivePath,
+                    typography: currentTypography
+                )
+            }
+        }
+    }
+
     // MARK: - WKURLSchemeHandler
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let taskID = ObjectIdentifier(urlSchemeTask)
         stoppedTaskIDs.remove(taskID)
         activeTaskIDs.insert(taskID)
-        defer {
-            activeTaskIDs.remove(taskID)
-            stoppedTaskIDs.remove(taskID)
-        }
 
         guard let session,
               !session.isClosed,
               let package = session.package,
               let requestURL = urlSchemeTask.request.url else {
-            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
+            failAndCleanupTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
             return
         }
 
@@ -106,7 +184,7 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
 
         switch decision {
         case .blockExternal:
-            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
+            failAndCleanupTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
             return
         case .navigateToChapter(let archivePath, _):
             targetArchivePath = archivePath
@@ -118,58 +196,82 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
 
         guard !targetArchivePath.lowercased().hasPrefix("meta-inf/"),
               allowedResourcePaths.contains(targetArchivePath) else {
-            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
+            failAndCleanupTask(urlSchemeTask, taskID: taskID, code: NSURLErrorNoPermissionsToReadFile)
             return
         }
 
-        let rawData: Data
-        do {
-            rawData = try session.resourceData(at: targetArchivePath)
-        } catch {
-            VaultLogger.error("Failed to extract in-memory EPUB resource", code: "epub_scheme_read")
-            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorFileDoesNotExist)
+        let currentTypography = typography
+        if isChapterRoute,
+           let cached = session.cachedPreparedChapter(
+               at: targetArchivePath,
+               typography: currentTypography
+           ) {
+            deliverResponseAndCleanup(
+                urlSchemeTask,
+                taskID: taskID,
+                requestURL: requestURL,
+                responseData: cached.data,
+                contentType: cached.contentType
+            )
             return
         }
 
-        let (responseData, contentType) = transformResource(
-            rawData: rawData,
-            archivePath: targetArchivePath,
-            isChapterRoute: isChapterRoute,
-            manifestMediaType: package.manifestByPath[targetArchivePath]?.mediaType,
-            sessionToken: session.sessionToken
-        )
+        let taskBox = SchemeTaskBox(task: urlSchemeTask, id: taskID)
+        let manifestMediaType = package.manifestByPath[targetArchivePath]?.mediaType
+        let sessionToken = session.sessionToken
 
-        let headerFields: [String: String] = [
-            "Content-Type": contentType,
-            "Content-Length": "\(responseData.count)",
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": EPUBContentSanitizer.strictContentSecurityPolicy
-        ]
+        Self.workerQueue.async { [weak self] in
+            let outcome: Result<(data: Data, contentType: String), Error>
+            do {
+                let rawData = try session.resourceData(at: targetArchivePath)
+                let transformed = Self.transformResource(
+                    rawData: rawData,
+                    archivePath: targetArchivePath,
+                    isChapterRoute: isChapterRoute,
+                    manifestMediaType: manifestMediaType,
+                    sessionToken: sessionToken,
+                    typography: currentTypography
+                )
+                if isChapterRoute {
+                    session.storePreparedChapter(
+                        DecryptedEPUBSession.PreparedChapterResource(
+                            data: transformed.data,
+                            contentType: transformed.contentType
+                        ),
+                        at: targetArchivePath,
+                        typography: currentTypography
+                    )
+                }
+                outcome = .success(transformed)
+            } catch {
+                outcome = .failure(error)
+            }
 
-        guard let response = HTTPURLResponse(
-            url: requestURL,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: headerFields
-        ) else {
-            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorCannotDecodeRawData)
-            return
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        return
+                    }
+                    switch outcome {
+                    case .success(let transformed):
+                        self.deliverResponseAndCleanup(
+                            taskBox.task,
+                            taskID: taskBox.id,
+                            requestURL: requestURL,
+                            responseData: transformed.data,
+                            contentType: transformed.contentType
+                        )
+                    case .failure:
+                        VaultLogger.error("Failed to extract in-memory EPUB resource", code: "epub_scheme_read")
+                        self.failAndCleanupTask(
+                            taskBox.task,
+                            taskID: taskBox.id,
+                            code: NSURLErrorFileDoesNotExist
+                        )
+                    }
+                }
+            }
         }
-
-        guard isTaskActive(taskID) else {
-            return
-        }
-        urlSchemeTask.didReceive(response)
-
-        guard isTaskActive(taskID) else {
-            return
-        }
-        urlSchemeTask.didReceive(responseData)
-
-        guard isTaskActive(taskID) else {
-            return
-        }
-        urlSchemeTask.didFinish()
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
@@ -181,12 +283,13 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
 
     // MARK: - Content Transformation
 
-    private func transformResource(
+    nonisolated private static func transformResource(
         rawData: Data,
         archivePath: String,
         isChapterRoute: Bool,
         manifestMediaType: String?,
-        sessionToken: String
+        sessionToken: String,
+        typography: EPUBTypographySettings
     ) -> (data: Data, contentType: String) {
         let pathExtension = (archivePath as NSString).pathExtension.lowercased()
         let lowerMediaType = manifestMediaType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -222,7 +325,7 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
         return (rawData, EPUBResourceRequestPolicy.mimeType(for: archivePath))
     }
 
-    static func sanitizeSVG(_ rawSVG: String, sessionToken: String) -> String {
+    nonisolated static func sanitizeSVG(_ rawSVG: String, sessionToken: String) -> String {
         let fallbackSVG = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
 
         var precleaned = replaceMatches(of: svgDoctypeRegex, in: rawSVG, with: "")
@@ -260,6 +363,63 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
 
     // MARK: - Private Helpers
 
+    private func deliverResponseAndCleanup(
+        _ urlSchemeTask: WKURLSchemeTask,
+        taskID: ObjectIdentifier,
+        requestURL: URL,
+        responseData: Data,
+        contentType: String
+    ) {
+        defer {
+            activeTaskIDs.remove(taskID)
+            stoppedTaskIDs.remove(taskID)
+        }
+
+        let headerFields: [String: String] = [
+            "Content-Type": contentType,
+            "Content-Length": "\(responseData.count)",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": EPUBContentSanitizer.strictContentSecurityPolicy
+        ]
+
+        guard let response = HTTPURLResponse(
+            url: requestURL,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headerFields
+        ) else {
+            failTask(urlSchemeTask, taskID: taskID, code: NSURLErrorCannotDecodeRawData)
+            return
+        }
+
+        guard isTaskActive(taskID) else {
+            return
+        }
+        urlSchemeTask.didReceive(response)
+
+        guard isTaskActive(taskID) else {
+            return
+        }
+        urlSchemeTask.didReceive(responseData)
+
+        guard isTaskActive(taskID) else {
+            return
+        }
+        urlSchemeTask.didFinish()
+    }
+
+    private func failAndCleanupTask(
+        _ urlSchemeTask: WKURLSchemeTask,
+        taskID: ObjectIdentifier,
+        code: Int
+    ) {
+        defer {
+            activeTaskIDs.remove(taskID)
+            stoppedTaskIDs.remove(taskID)
+        }
+        failTask(urlSchemeTask, taskID: taskID, code: code)
+    }
+
     private func isTaskActive(_ taskID: ObjectIdentifier) -> Bool {
         activeTaskIDs.contains(taskID) && !stoppedTaskIDs.contains(taskID)
     }
@@ -276,7 +436,7 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
         urlSchemeTask.didFailWithError(error)
     }
 
-    private static func decodeText(from data: Data) -> String {
+    nonisolated private static func decodeText(from data: Data) -> String {
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
         }
@@ -286,7 +446,7 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func replaceMatches(
+    nonisolated private static func replaceMatches(
         of regex: NSRegularExpression,
         in text: String,
         with template: String

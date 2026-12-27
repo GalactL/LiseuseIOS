@@ -26,7 +26,6 @@ struct EPUBReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
-    @State private var leftEdgeTapResolver = FastReaderTapResolver()
     @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
@@ -148,7 +147,7 @@ struct EPUBReaderView: View {
 
                     if isDoubleTapHintVisible && !readerState.isHUDVisible {
                         VStack(spacing: 0) {
-                            ReaderDoubleTapHintPill(glass: glass)
+                            ReaderCenterTapHintPill(glass: glass)
                                 .padding(.top, 16)
                                 .padding(.horizontal, 20)
                             Spacer(minLength: 0)
@@ -254,7 +253,6 @@ struct EPUBReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
-                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 dismissPinchPill()
@@ -403,7 +401,7 @@ struct EPUBReaderView: View {
             readerState.onUserActivity = { [weak tracker] in
                 tracker?.registerActivity()
             }
-            readerState.open()
+            readerState.openAsync()
             sessionTracker.start()
             if readerState.session != nil {
                 maybeShowDoubleTapHint()
@@ -411,7 +409,6 @@ struct EPUBReaderView: View {
         }
         .onDisappear {
             isDismissing = true
-            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             dismissPinchPill()
@@ -421,27 +418,28 @@ struct EPUBReaderView: View {
             if !readerState.didDeleteCurrentBook {
                 sessionTracker.stopAndFlush()
                 readerState.closeSession()
+                store.flushPendingReadingStateSaves()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                leftEdgeTapResolver.cancel()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
+                    store.flushPendingReadingStateSaves()
                 }
             case .background:
-                leftEdgeTapResolver.cancel()
                 dismissDoubleTapHint()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
                 epubSearchTextCache.removeAll()
                 readerState.handleScenePhaseBackground()
+                store.flushPendingReadingStateSaves()
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
-                    readerState.handleScenePhaseActive()
+                    readerState.handleScenePhaseActiveAsync()
                     sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
@@ -477,11 +475,8 @@ struct EPUBReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { location in
-                    handleLeftEdgeTap(
-                        at: location,
-                        containerWidth: containerSize.width
-                    )
+                .onTapGesture {
+                    handleLeftEdgeTap()
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -502,35 +497,17 @@ struct EPUBReaderView: View {
         }
     }
 
-    private func handleLeftEdgeTap(at location: CGPoint, containerWidth: CGFloat) {
-        guard containerWidth.isFinite, containerWidth > 0 else {
+    private func handleLeftEdgeTap() {
+        if let handled = readerState.onDirectPreviousPageTap?(), handled {
             return
         }
-        let resolvedLocation = CGPoint(
-            x: min(max(location.x, 1), PDFBrightnessGesture.leftEdgeWidth),
-            y: location.y
-        )
-        leftEdgeTapResolver.registerTap(
-            at: resolvedLocation,
-            containerWidth: containerWidth,
-            isZoomed: false
-        ) { action in
-            switch action {
-            case .previousPage:
-                previousPageTrigger &+= 1
-            case .toggleHUD:
-                readerState.handleDoubleTap()
-            case .nextPage, .none:
-                break
-            }
-        }
+        previousPageTrigger &+= 1
     }
 
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
-        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -570,7 +547,7 @@ struct EPUBReaderView: View {
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
         if value.translation.width > 36, absWidth > absHeight * 1.25 {
-            previousPageTrigger &+= 1
+            handleLeftEdgeTap()
         }
     }
 
@@ -755,7 +732,7 @@ struct EPUBReaderView: View {
 
             HStack(spacing: 12) {
                 Button {
-                    readerState.open()
+                    readerState.openAsync()
                 } label: {
                     Text("Réessayer")
                         .font(.subheadline.weight(.semibold))
@@ -931,7 +908,6 @@ struct EPUBReaderView: View {
 
     private func closeReader() {
         isDismissing = true
-        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         dismissPinchPill()
@@ -942,6 +918,9 @@ struct EPUBReaderView: View {
         }
         readerState.onUserActivity = nil
         readerState.closeSession()
+        if !readerState.didDeleteCurrentBook {
+            store.flushPendingReadingStateSaves()
+        }
         dismiss()
     }
 

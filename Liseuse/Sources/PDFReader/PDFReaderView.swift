@@ -27,7 +27,6 @@ struct PDFReaderView: View {
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
-    @State private var leftEdgeTapResolver = FastReaderTapResolver()
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -165,7 +164,7 @@ struct PDFReaderView: View {
 
                 if isDoubleTapHintVisible && !readerState.isHUDVisible {
                     VStack(spacing: 0) {
-                        ReaderDoubleTapHintPill(glass: glass)
+                        ReaderCenterTapHintPill(glass: glass)
                             .padding(.top, 16)
                             .padding(.horizontal, 20)
                         Spacer(minLength: 0)
@@ -278,7 +277,6 @@ struct PDFReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
-                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 dismissDoubleTapHint()
@@ -411,7 +409,7 @@ struct PDFReaderView: View {
             readerState.onUserActivity = { [weak tracker] in
                 tracker?.registerActivity()
             }
-            readerState.open()
+            readerState.openAsync()
             sessionTracker.start()
             if readerState.document != nil {
                 maybeShowDoubleTapHint()
@@ -419,7 +417,6 @@ struct PDFReaderView: View {
         }
         .onDisappear {
             isDismissing = true
-            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             dismissDoubleTapHint()
@@ -429,33 +426,29 @@ struct PDFReaderView: View {
             if !readerState.didDeleteCurrentBook {
                 sessionTracker.stopAndFlush()
                 readerState.closeSession()
-            }
-        }
-        .onChange(of: readerState.isZoomed) { _, isZoomed in
-            if isZoomed {
-                leftEdgeTapResolver.cancel()
+                store.flushPendingReadingStateSaves()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                leftEdgeTapResolver.cancel()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
+                    store.flushPendingReadingStateSaves()
                 }
             case .background:
-                leftEdgeTapResolver.cancel()
                 dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
+                    store.flushPendingReadingStateSaves()
                 }
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
-                    readerState.handleScenePhaseActive()
+                    readerState.handleScenePhaseActiveAsync()
                     sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
@@ -484,11 +477,8 @@ struct PDFReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { location in
-                    handleLeftEdgeTap(
-                        at: location,
-                        containerWidth: containerSize.width
-                    )
+                .onTapGesture {
+                    handleLeftEdgeTap(spreadMode: spreadMode)
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -512,38 +502,24 @@ struct PDFReaderView: View {
         }
     }
 
-    private func handleLeftEdgeTap(at location: CGPoint, containerWidth: CGFloat) {
-        guard containerWidth.isFinite, containerWidth > 0 else {
+    private func handleLeftEdgeTap(spreadMode: PDFSpreadMode) {
+        guard !readerState.isZoomed else {
             return
         }
-        let resolvedLocation = CGPoint(
-            x: min(max(location.x, 1), PDFBrightnessGesture.leftEdgeWidth),
-            y: location.y
-        )
-        leftEdgeTapResolver.registerTap(
-            at: resolvedLocation,
-            containerWidth: containerWidth,
-            isZoomed: readerState.isZoomed
-        ) { action in
-            switch action {
-            case .previousPage:
-                guard !readerState.isZoomed else {
-                    return
-                }
-                previousPageTrigger &+= 1
-            case .toggleHUD:
-                readerState.handleDoubleTap()
-            case .nextPage, .none:
-                break
-            }
+        if let handled = readerState.onDirectLeftEdgeTap?(), handled {
+            return
         }
+        if readerState.isHUDVisible {
+            readerState.isHUDVisible = false
+        }
+        let step = spreadMode == .twoUp ? 2 : 1
+        readerState.previousPage(step: step)
     }
 
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
-        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -588,8 +564,7 @@ struct PDFReaderView: View {
         if !readerState.isZoomed,
            value.translation.width > 36,
            absWidth > absHeight * 1.25 {
-            let step = spreadMode == .twoUp ? 2 : 1
-            readerState.previousPage(step: step)
+            handleLeftEdgeTap(spreadMode: spreadMode)
         }
     }
 
@@ -731,7 +706,7 @@ struct PDFReaderView: View {
 
             HStack(spacing: 12) {
                 Button {
-                    readerState.open()
+                    readerState.openAsync()
                 } label: {
                     Text("Réessayer")
                         .font(.subheadline.weight(.semibold))
@@ -924,7 +899,6 @@ struct PDFReaderView: View {
 
     private func closeReader() {
         isDismissing = true
-        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         dismissDoubleTapHint()
@@ -934,6 +908,7 @@ struct PDFReaderView: View {
         if !readerState.didDeleteCurrentBook {
             sessionTracker.stopAndFlush()
             readerState.closeSession()
+            store.flushPendingReadingStateSaves()
         }
         dismiss()
     }

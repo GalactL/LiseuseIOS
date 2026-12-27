@@ -626,20 +626,22 @@ final class EPUBReaderStateTests: XCTestCase {
 
     @MainActor
     func testFastTapConstantsAndSnappyEPUBTransitionDuration() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.28, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.25, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
-        XCTAssertEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16, accuracy: 0.0001)
-        XCTAssertGreaterThanOrEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16)
-        XCTAssertLessThanOrEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.18)
+        XCTAssertEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.09, accuracy: 0.0001)
+        XCTAssertEqual(
+            ReaderCenterTapHintPill.hintText,
+            "Touchez le centre pour afficher les menus"
+        )
     }
 
     @MainActor
-    func testFastTapResolverWithEPUBReaderStateCenterSingleTapEdgeDoubleTapAndSingleTap() throws {
-        let epubData = EPUBTestFixture.makeEPUB(title: "Tap Rapide EPUB", chapterCount: 4)
+    func testFastTapResolverWithEPUBReaderStateInstantEdgeTurnsAndCenterHUDToggle() throws {
+        let epubData = EPUBTestFixture.makeEPUB(title: "Tap Rapide EPUB", chapterCount: 5)
         let state = EPUBReaderState(
             bookID: UUID(),
             bookTitle: "Tap Rapide EPUB",
-            chapterCount: 4,
+            chapterCount: 5,
             openSession: { id in try DecryptedEPUBSession(bookID: id, data: epubData) },
             persistBookState: { _, _, _, _, _, _ in },
             persistPreferences: { _, _, _, _, _ in }
@@ -676,54 +678,94 @@ final class EPUBReaderStateTests: XCTestCase {
             }
         }
 
-        // Left-edge double-tap (x = 1) within 280 ms toggles HUD cleanly without turning a page
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.20)
-        XCTAssertEqual(state.currentChapterIndex, 1)
-        XCTAssertFalse(state.isHUDVisible)
-
-        dispatchTap(CGPoint(x: 1, y: 0))
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentChapterIndex, 1)
-
-        scheduler.advance(by: 0.35)
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentChapterIndex, 1)
-
-        // Left-edge single tap turns previous chapter after 280 ms and hides HUD
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.27)
-        XCTAssertEqual(state.currentChapterIndex, 1)
-        scheduler.advance(by: 0.01)
-        XCTAssertEqual(state.currentChapterIndex, 0)
-        XCTAssertFalse(state.isHUDVisible)
-
-        // Right-edge single tap turns next chapter after 280 ms
+        // Rapid consecutive right-edge taps advance chapters immediately at 0 ms (never hijacked as HUD)
         dispatchTap(CGPoint(x: 360, y: 200))
-        scheduler.advance(by: 0.28)
-        XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertEqual(state.currentChapterIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
 
-        // Center single tap immediately toggles HUD (0 ms latency) and absorbs rapid 2nd tap
+        scheduler.advance(by: 0.05)
+        dispatchTap(CGPoint(x: 360, y: 200))
+        XCTAssertEqual(state.currentChapterIndex, 3)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Left-edge single tap turns previous chapter immediately at 0 ms
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertEqual(state.currentChapterIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Center single tap immediately toggles HUD (0 ms latency) and absorbs rapid 2nd tap within 250 ms
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertEqual(state.currentChapterIndex, 2)
 
         scheduler.advance(by: 0.15)
         dispatchTap(CGPoint(x: 205, y: 205))
         XCTAssertTrue(state.isHUDVisible)
 
-        // Center single tap after > 280 ms toggles HUD off
-        scheduler.advance(by: 0.30)
+        // Center single tap after > 250 ms toggles HUD off
+        scheduler.advance(by: 0.26)
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertFalse(state.isHUDVisible)
 
-        // Cancelling pending tap (e.g., brightness drag / swipe / pinch) drops it
+        // Left-edge tap while HUD is open hides HUD and turns page immediately at 0 ms
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertTrue(state.isHUDVisible)
         dispatchTap(CGPoint(x: 1, y: 0))
-        resolver.cancel()
-        scheduler.advance(by: 0.35)
         XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertFalse(state.isHUDVisible)
 
         state.closeSession()
+    }
+
+    @MainActor
+    func testAsyncEPUBOpenLazyWordCountsAndPerSessionAdjacentChapterCache() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let epubData = EPUBTestFixture.makeEPUB(
+            title: "Ouverture Asynchrone EPUB",
+            author: "Clara Dev",
+            chapterCount: 4,
+            compressionMethod: 8,
+            includeCover: true
+        )
+        let book = try XCTUnwrap(store.importData(epubData, fileExtension: "epub"))
+
+        let state = EPUBReaderState(book: book, store: store)
+        state.openAsync()
+        await state.waitForOpenCompletion()
+
+        let session = try XCTUnwrap(state.session)
+        XCTAssertNil(state.errorMessage)
+        XCTAssertEqual(state.chapterCount, 4)
+
+        // Lazy word counts populate asynchronously off MainActor
+        await state.waitForWordCountsCompletion()
+        XCTAssertEqual(state.chapterWordCounts.count, 4)
+        XCTAssertTrue(state.chapterWordCounts.allSatisfy { $0 > 0 })
+        XCTAssertNotNil(state.readingETAEstimate(book: book, readingSessions: []))
+
+        // Adjacent chapter prefetch populates per-session cache off MainActor and wipes on close
+        let typography = state.typographySettings(twoColumns: false)
+        let handler = EPUBURLSchemeHandler(session: session, typography: typography)
+        handler.prefetchAdjacentChapters(around: 1)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while session.preparedChapterCacheCount < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(session.preparedChapterCacheCount, 2)
+
+        let chapters = try XCTUnwrap(session.package?.chapters)
+        XCTAssertNotNil(
+            session.cachedPreparedChapter(at: chapters[2].archivePath, typography: typography)
+        )
+        XCTAssertNotNil(
+            session.cachedPreparedChapter(at: chapters[0].archivePath, typography: typography)
+        )
+
+        state.closeSession()
+        XCTAssertTrue(session.isClosed)
+        XCTAssertEqual(session.preparedChapterCacheCount, 0)
     }
 
     // MARK: - 8. Jump-Back History Integration
