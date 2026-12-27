@@ -87,8 +87,8 @@ final class FastReaderTapResolver {
         if let previous = pendingTap {
             let elapsed = now - previous.timestamp
             let distance = hypot(point.x - previous.point.x, point.y - previous.point.y)
-            let isWithinTimeWindow = elapsed.isFinite && elapsed >= 0 && elapsed <= doubleTapWindow
-            let isWithinSpatialRadius = distance.isFinite && distance <= maxDoubleTapDistance
+            let isWithinTimeWindow = elapsed.isFinite && elapsed >= 0 && elapsed <= doubleTapWindow + 1e-9
+            let isWithinSpatialRadius = distance.isFinite && distance <= maxDoubleTapDistance + 1e-9
 
             previous.cancelTimer?()
             pendingTap = nil

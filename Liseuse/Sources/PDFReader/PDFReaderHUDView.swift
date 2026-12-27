@@ -100,7 +100,7 @@ struct PDFReaderHUDView: View {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(glass.textPrimary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -112,24 +112,15 @@ struct PDFReaderHUDView: View {
                 .foregroundStyle(glass.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 0) {
-                Button(action: onOpenBookActions) {
-                    Image(systemName: "info.circle")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Actions et détails du livre")
-
                 Button(action: onToggleBookmark) {
                     Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(isCurrentPageBookmarked ? glass.bookmarkAccent : glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -147,39 +138,52 @@ struct PDFReaderHUDView: View {
                     Image(systemName: "list.bullet")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Sommaire et marque-pages")
 
-                Button(action: onOpenSearch) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rechercher dans le livre")
-
                 Button(action: onOpenDisplaySettings) {
                     Image(systemName: "textformat.size")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Réglages d'affichage")
                 .accessibilityHint("Choisir le thème de lecture, le recadrage des marges et les transitions")
+
+                Menu {
+                    Button {
+                        onOpenSearch()
+                    } label: {
+                        Label("Rechercher dans le livre", systemImage: "magnifyingglass")
+                    }
+
+                    Button {
+                        onOpenBookActions()
+                    } label: {
+                        Label("Actions et détails du livre", systemImage: "info.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(glass.textPrimary)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Plus d'options")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 
     // MARK: - Bottom Bar

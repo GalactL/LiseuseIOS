@@ -547,9 +547,12 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertEqual(persistedFontSizes, [21.5])
 
         // Double tap toggles HUD; single center tap is strict no-op; edge taps turn page & hide HUD
+        let displayPrefs = ReadingDisplayPreferencesStore(userDefaults: defaults)
         XCTAssertFalse(state.isHUDVisible)
+        XCTAssertTrue(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
         state.handleDoubleTap()
         XCTAssertTrue(state.isHUDVisible)
+        XCTAssertFalse(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
 
         let handledCenter = state.handleEdgeTap(zone: .toggleHUD)
         XCTAssertFalse(handledCenter)

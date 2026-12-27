@@ -9,6 +9,7 @@ import UIKit
 final class ReadingDisplayPreferencesStore {
     static let isRemainingTimeEnabledKey = "liseuse.reader.isRemainingTimeEnabled"
     static let footerDisplayModeKey = "liseuse.reader.footerDisplayMode"
+    static let hasSeenDoubleTapHintKey = "liseuse.reader.hasSeenDoubleTapHint"
 
     @ObservationIgnored private let userDefaults: UserDefaults
 
@@ -21,6 +22,12 @@ final class ReadingDisplayPreferencesStore {
     var footerDisplayMode: ReaderFooterDisplayMode {
         didSet {
             userDefaults.set(footerDisplayMode.rawValue, forKey: Self.footerDisplayModeKey)
+        }
+    }
+
+    var hasSeenDoubleTapHint: Bool {
+        didSet {
+            userDefaults.set(hasSeenDoubleTapHint, forKey: Self.hasSeenDoubleTapHintKey)
         }
     }
 
@@ -39,6 +46,26 @@ final class ReadingDisplayPreferencesStore {
         } else {
             self.footerDisplayMode = .chapterTimeRemaining
         }
+
+        if let storedSeenHint = userDefaults.object(forKey: Self.hasSeenDoubleTapHintKey) as? Bool {
+            self.hasSeenDoubleTapHint = storedSeenHint
+        } else {
+            self.hasSeenDoubleTapHint = false
+        }
+    }
+
+    func markDoubleTapHintSeen() {
+        guard !hasSeenDoubleTapHint else {
+            return
+        }
+        hasSeenDoubleTapHint = true
+    }
+
+    func shouldShowDoubleTapHint(
+        isScreenshotMode: Bool,
+        isHUDVisible: Bool
+    ) -> Bool {
+        !isScreenshotMode && !isHUDVisible && !hasSeenDoubleTapHint
     }
 
     func cycleFooterDisplayMode() {
@@ -180,45 +207,73 @@ struct ReaderDiscreteFooterBar: View {
         self.onCycleTap = onCycleTap
     }
 
-    var body: some View {
-        if !isHUDVisible && preferences.isRemainingTimeEnabled {
-            let currentText = preferences.footerText(
-                estimate: estimate,
-                progressText: progressText
-            )
+    static func shouldRenderInteractiveButton(
+        isHUDVisible: Bool,
+        isRemainingTimeEnabled: Bool,
+        footerText: String?
+    ) -> Bool {
+        guard !isHUDVisible, isRemainingTimeEnabled, let footerText else {
+            return false
+        }
+        return !footerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
+    var body: some View {
+        let currentText = preferences.footerText(
+            estimate: estimate,
+            progressText: progressText
+        )
+
+        if Self.shouldRenderInteractiveButton(
+            isHUDVisible: isHUDVisible,
+            isRemainingTimeEnabled: preferences.isRemainingTimeEnabled,
+            footerText: currentText
+        ), let currentText {
             Button {
                 let feedback = UISelectionFeedbackGenerator()
                 feedback.selectionChanged()
                 preferences.cycleFooterDisplayMode()
                 onCycleTap?()
             } label: {
-                Group {
-                    if let currentText {
-                        Text(currentText)
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(textColor.opacity(0.62))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 12)
-                    } else {
-                        Color.clear
-                            .frame(width: 180, height: 28)
-                    }
-                }
-                .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
-                .contentShape(Rectangle())
+                Text(currentText)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .foregroundStyle(textColor.opacity(0.62))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityLabel(for: currentText))
+            .accessibilityLabel(currentText)
             .accessibilityHint("Touchez pour changer l'affichage ou masquer le temps restant")
         }
     }
+}
 
-    private func accessibilityLabel(for currentText: String?) -> String {
-        if let currentText {
-            return currentText
+/// Subtle one-time floating pill shown on first reader open to explain the double-tap HUD gesture.
+/// Strictly non-interactive so it never intercepts single taps or double-taps.
+struct ReaderDoubleTapHintPill: View {
+    let glass: ReaderGlassPalette
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "hand.tap")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(glass.accentText)
+                .accessibilityHidden(true)
+
+            Text("Double-tapez pour afficher les menus")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(glass.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
-        return "Temps restant masqué"
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Double-tapez pour afficher les menus")
     }
 }
