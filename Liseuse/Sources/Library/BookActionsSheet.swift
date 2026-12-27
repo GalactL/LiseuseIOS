@@ -247,11 +247,6 @@ private struct BookActionsMenuSheet: View {
         appearanceStore?.palette ?? .light
     }
 
-    private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
-            ?? systemReduceTransparency
-    }
-
     private var readerPalette: ReaderGlassPalette? {
         readerTheme.map { ReaderGlassPalette.forTheme($0) }
     }
