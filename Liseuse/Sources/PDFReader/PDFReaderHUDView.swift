@@ -376,7 +376,7 @@ struct PDFReaderHUDView: View {
                 }
         } else {
             content
-                .readerGlassCapsule(.hud, palette: glass)
+                .readerGlassCapsule(.card, palette: glass)
         }
     }
 }

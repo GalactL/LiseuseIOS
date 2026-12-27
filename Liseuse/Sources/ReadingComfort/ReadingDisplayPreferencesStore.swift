@@ -250,30 +250,3 @@ struct ReaderDiscreteFooterBar: View {
         }
     }
 }
-
-/// Subtle one-time floating pill shown on first reader open to explain the double-tap HUD gesture.
-/// Strictly non-interactive so it never intercepts single taps or double-taps.
-struct ReaderDoubleTapHintPill: View {
-    let glass: ReaderGlassPalette
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "hand.tap")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(glass.accentText)
-                .accessibilityHidden(true)
-
-            Text("Touchez le centre ou double-tapez pour afficher les menus")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(glass.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Touchez le centre ou double-tapez pour afficher les menus")
-    }
-}

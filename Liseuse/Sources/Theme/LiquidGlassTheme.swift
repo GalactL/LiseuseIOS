@@ -1167,6 +1167,45 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
     }
 }
 
+private struct ReaderSheetScrollHeaderModifier: ViewModifier {
+    let opaqueColor: Color
+    let isReducedGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .background {
+                    if isReducedGlass {
+                        Color.clear
+                            .toolbarBackground(opaqueColor, for: .navigationBar)
+                    } else {
+                        Color.clear
+                            .toolbarBackground(.automatic, for: .navigationBar)
+                    }
+                }
+        } else {
+            content
+                .toolbarBackground(
+                    isReducedGlass
+                        ? AnyShapeStyle(opaqueColor)
+                        : AnyShapeStyle(Material.ultraThinMaterial),
+                    for: .navigationBar
+                )
+        }
+        #else
+        content
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(opaqueColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
+        #endif
+    }
+}
+
 private struct LiquidGlassAccentCapsuleRimModifier: ViewModifier {
     let palette: LiquidGlassPalette
 
@@ -1293,6 +1332,18 @@ extension View {
     /// to a solid opaque background when reduced glass or Reduce Transparency is active.
     func liquidGlassScrollHeader(palette: LiquidGlassPalette) -> some View {
         modifier(LiquidGlassScrollHeaderModifier(palette: palette))
+    }
+
+    /// Configures a reader settings sheet navigation bar header that uses the system Liquid Glass
+    /// scroll edge on iOS 26+, ultra-thin material on iOS 18-25, and the opaque theme color when
+    /// reduced glass is active.
+    func readerSheetScrollHeader(opaqueColor: Color, isReducedGlass: Bool) -> some View {
+        modifier(
+            ReaderSheetScrollHeaderModifier(
+                opaqueColor: opaqueColor,
+                isReducedGlass: isReducedGlass
+            )
+        )
     }
 
     /// Adds a subtle diagonal specular highlight rim to accent-filled capsule buttons and chips

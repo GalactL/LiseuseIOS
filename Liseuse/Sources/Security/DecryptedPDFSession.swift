@@ -179,8 +179,8 @@ final class DecryptedPDFSession: @unchecked Sendable {
                 return nil
             }
 
-            return IsolatedCGPDFHandle(document: cgDocument) { [weak self] in
-                self?.releaseEphemeralReader()
+            return IsolatedCGPDFHandle(document: cgDocument) {
+                self.releaseEphemeralReader()
             }
         }
     }

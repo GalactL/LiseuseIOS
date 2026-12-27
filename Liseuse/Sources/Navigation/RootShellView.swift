@@ -682,58 +682,64 @@ private struct FloatingLiquidGlassTabBar: View {
         let highlightedIndex = highlightedTabIndex
 
         LiquidGlassContainer(spacing: 8) {
-            GeometryReader { proxy in
-                let barWidth = max(proxy.size.width, 1)
-                let slotWidth = max(
-                    0,
-                    (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
-                        / CGFloat(max(1, sections.count))
-                )
-                let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
-                let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
-                let bubbleAnimation: Animation? = {
-                    if isInteracting {
-                        return nil
-                    }
-                    return reduceMotion
-                        ? Animation.easeInOut(duration: 0.16)
-                        : Animation.spring(response: 0.32, dampingFraction: 0.78)
-                }()
-
-                ZStack(alignment: .leading) {
-                    floatingGlassBubble(
-                        width: slotWidth,
-                        height: bubbleHeight,
-                        isInteracting: isInteracting
+            ZStack {
+                Color.clear
+                    .liquidGlassSurface(
+                        .nav,
+                        cornerRadius: LiquidGlassRadii.tabBar,
+                        palette: palette,
+                        interactive: false
                     )
-                    .offset(x: bubbleOffsetX)
-                    .animation(bubbleAnimation, value: bubbleProgress)
                     .allowsHitTesting(false)
 
-                    HStack(spacing: slotSpacing) {
-                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                            floatingTabButton(
-                                for: section,
-                                isHighlighted: index == highlightedIndex
-                            )
+                GeometryReader { proxy in
+                    let barWidth = max(proxy.size.width, 1)
+                    let slotWidth = max(
+                        0,
+                        (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
+                            / CGFloat(max(1, sections.count))
+                    )
+                    let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
+                    let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+                    let bubbleAnimation: Animation? = {
+                        if isInteracting {
+                            return nil
                         }
+                        return reduceMotion
+                            ? Animation.easeInOut(duration: 0.16)
+                            : Animation.spring(response: 0.32, dampingFraction: 0.78)
+                    }()
+
+                    ZStack(alignment: .leading) {
+                        floatingGlassBubble(
+                            width: slotWidth,
+                            height: bubbleHeight,
+                            isInteracting: isInteracting
+                        )
+                        .offset(x: bubbleOffsetX)
+                        .animation(bubbleAnimation, value: bubbleProgress)
+                        .allowsHitTesting(false)
+
+                        HStack(spacing: slotSpacing) {
+                            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                                floatingTabButton(
+                                    for: section,
+                                    isHighlighted: index == highlightedIndex
+                                )
+                            }
+                        }
+                        .padding(innerPadding)
                     }
-                    .padding(innerPadding)
+                    .contentShape(
+                        RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
+                    )
+                    .simultaneousGesture(
+                        tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
+                    )
                 }
-                .contentShape(
-                    RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
-                )
-                .simultaneousGesture(
-                    tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
-                )
             }
             .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
             .frame(height: LiquidGlassRadii.tabBarHeight)
-            .liquidGlassSurface(
-                .nav,
-                cornerRadius: LiquidGlassRadii.tabBar,
-                palette: palette
-            )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Navigation principale")
         }

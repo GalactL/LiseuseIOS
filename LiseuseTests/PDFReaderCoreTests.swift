@@ -1580,4 +1580,31 @@ final class PDFReaderCoreTests: XCTestCase {
             try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
         )
     }
+
+    @MainActor
+    func testEphemeralPDFFileIsUnlinkedWhenHandleReleasesAfterSessionCloseAndDeinit() throws {
+        let store = makeStore(keyStore: InMemoryVaultKeyStore(), inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 2, title: "PDF Éphémère")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        var session: DecryptedPDFSession? = try store.openPDFSession(for: book.id)
+        XCTAssertEqual(session?.storageMode, .ephemeralFile)
+
+        let ephemeralURL = try XCTUnwrap(session?.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralURL.path))
+
+        let handle = try XCTUnwrap(session?.acquireIsolatedCGPDFDocument())
+        XCTAssertEqual(session?.activeEphemeralReaderCount, 1)
+
+        // Closing the session and dropping the owner's reference while an isolated handle
+        // is still active must keep the backing file until the handle releases, then unlink it.
+        session?.close()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralURL.path))
+        session = nil
+
+        XCTAssertEqual(handle.withDocument { $0.numberOfPages }, 2)
+        handle.release()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ephemeralURL.path))
+    }
 }

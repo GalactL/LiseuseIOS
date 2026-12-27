@@ -400,16 +400,28 @@ struct LibraryView: View {
 
     // MARK: - Glass Toolbar Icon
 
+    @ViewBuilder
     private func glassToolbarCircleIcon(
         systemName: String,
         tint: Color,
         weight: Font.Weight = .medium
     ) -> some View {
-        Image(systemName: systemName)
+        let icon = Image(systemName: systemName)
             .font(.system(size: 16, weight: weight))
             .foregroundStyle(tint)
             .frame(width: 36, height: 36)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            icon
+        } else {
+            icon
+                .liquidGlassCapsule(.nav, palette: palette)
+        }
+        #else
+        icon
             .liquidGlassCapsule(.nav, palette: palette)
+        #endif
     }
 
     // MARK: - Key Mismatch Recovery
