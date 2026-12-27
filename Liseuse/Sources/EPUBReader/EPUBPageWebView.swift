@@ -499,6 +499,9 @@ extension EPUBPageWebView {
             pinchRecognizer = nil
             pinchExitedDeadZone = false
             lastAppliedPinchPreviewScale = 1.0
+            if state.isPinchingFontSize {
+                state.endPinchFontResize()
+            }
             pendingLoadIsUserNavigation = false
             contentProcessCrashRecoveryCount = 0
             lastContentProcessCrashAt = nil
@@ -815,6 +818,18 @@ extension EPUBPageWebView {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            pinchExitedDeadZone = false
+            lastAppliedPinchPreviewScale = 1.0
+            if state.isPinchingFontSize {
+                state.endPinchFontResize()
+                var committedTypography = currentTypography
+                committedTypography.fontSizePoints = state.fontSizePoints
+                if currentTypography != committedTypography {
+                    currentTypography = committedTypography
+                    schemeHandler.update(session: state.session, typography: committedTypography)
+                }
+            }
+
             guard let session = state.session,
                   !session.isClosed,
                   let package = session.package else {

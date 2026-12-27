@@ -722,7 +722,7 @@ enum EPUBPackageParser {
         from chapters: [EPUBSpineChapter]
     ) -> [ReaderOutlineItem] {
         chapters.enumerated().map { index, chapter in
-            let resolvedTitle = chapter.title.flatMap(normalizedTitle) ?? "Chapitre \(index + 1)"
+            let resolvedTitle = chapter.title.flatMap(normalizedTitle) ?? "Section \(index + 1)"
 
             return ReaderOutlineItem(
                 id: "epub-spine.\(index)",

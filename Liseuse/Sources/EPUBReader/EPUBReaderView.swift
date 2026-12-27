@@ -20,12 +20,15 @@ struct EPUBReaderView: View {
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
-    @State private var pinchPillSizePoints: Double? = nil
+    @State private var isPinchPillVisible: Bool = false
+    @State private var pinchPillFallbackSize: Double = ReaderPreferences.default.fontSizePoints
     @State private var pinchPillDismissTask: Task<Void, Never>? = nil
     @State private var isDoubleTapHintVisible: Bool = false
     @State private var doubleTapHintDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
+    @State private var brightnessDragScreen: UIScreen? = nil
+    @GestureState private var isBrightnessDragActive: Bool = false
     @State private var previousPageTrigger: Int = 0
     @State private var hudBottomBarHeight: CGFloat = 100
     @State private var isHUDScrubbing: Bool = false
@@ -153,11 +156,15 @@ struct EPUBReaderView: View {
                     }
 
                     if readerState.isAdjustingBrightness {
-                        brightnessIndicatorPill
+                        EPUBBrightnessIndicatorPillView(readerState: readerState, glass: glass)
                             .transition(.opacity)
-                    } else if let previewSize = pinchPillSizePoints {
-                        pinchFontSizeIndicatorPill(fontSizePoints: previewSize)
-                            .transition(.opacity)
+                    } else if isPinchPillVisible {
+                        EPUBPinchFontSizePillView(
+                            readerState: readerState,
+                            glass: glass,
+                            fallbackSize: pinchPillFallbackSize
+                        )
+                        .transition(.opacity)
                     }
 
                     if isDoubleTapHintVisible && !readerState.isHUDVisible {
@@ -259,7 +266,7 @@ struct EPUBReaderView: View {
                     }
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isPinchPillVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isHUDScrubbing)
@@ -282,6 +289,7 @@ struct EPUBReaderView: View {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
                 exitOrientationLockIfNeeded()
+                endBrightnessDragAdjustment()
                 dismissBookmarkToast()
                 dismissPinchPill()
                 dismissDoubleTapHint()
@@ -398,17 +406,16 @@ struct EPUBReaderView: View {
             if isPinching {
                 pinchPillDismissTask?.cancel()
                 pinchPillDismissTask = nil
-                pinchPillSizePoints = readerState.pinchPreviewFontSizePoints ?? readerState.fontSizePoints
-            } else if pinchPillSizePoints != nil {
-                pinchPillSizePoints = readerState.fontSizePoints
+                pinchPillFallbackSize = readerState.pinchPreviewFontSizePoints ?? readerState.fontSizePoints
+                isPinchPillVisible = true
+            } else if isPinchPillVisible {
+                pinchPillFallbackSize = readerState.fontSizePoints
                 schedulePinchPillDismiss()
             }
         }
-        .onChange(of: readerState.pinchPreviewFontSizePoints) { _, newSize in
-            if let newSize, readerState.isPinchingFontSize {
-                pinchPillDismissTask?.cancel()
-                pinchPillDismissTask = nil
-                pinchPillSizePoints = newSize
+        .onChange(of: isBrightnessDragActive) { _, isActive in
+            if !isActive && (readerState.isAdjustingBrightness || brightnessGestureStart != nil || brightnessDragScreen != nil) {
+                endBrightnessDragAdjustment()
             }
         }
         .onChange(of: readerState.session != nil) { _, isLoaded in
@@ -440,6 +447,7 @@ struct EPUBReaderView: View {
         .onDisappear {
             isDismissing = true
             exitOrientationLockIfNeeded()
+            endBrightnessDragAdjustment()
             dismissBookmarkToast()
             dismissPinchPill()
             dismissDoubleTapHint()
@@ -459,11 +467,15 @@ struct EPUBReaderView: View {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
+                endBrightnessDragAdjustment()
+                dismissPinchPill()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
                 }
             case .background:
+                endBrightnessDragAdjustment()
+                dismissPinchPill()
                 dismissDoubleTapHint()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
@@ -514,6 +526,9 @@ struct EPUBReaderView: View {
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                        .updating($isBrightnessDragActive) { _, active, _ in
+                            active = true
+                        }
                         .onChanged { value in
                             handleBrightnessDragChanged(
                                 value: value,
@@ -550,7 +565,9 @@ struct EPUBReaderView: View {
                   absHeight > absWidth * 1.2 else {
                 return
             }
-            let currentBrightness = activeScreen().map { Double($0.brightness) } ?? readerState.brightness
+            let screen = activeScreen()
+            brightnessDragScreen = screen
+            let currentBrightness = screen.map { Double($0.brightness) } ?? readerState.brightness
             brightnessGestureStart = currentBrightness
             readerState.brightness = currentBrightness
             readerState.isAdjustingBrightness = true
@@ -567,14 +584,17 @@ struct EPUBReaderView: View {
             verticalDelta: value.translation.height,
             trackHeight: trackHeight
         )
-        readerState.brightness = updated
-        activeScreen()?.brightness = CGFloat(updated)
+        if abs(readerState.brightness - updated) >= 0.004
+            || (updated == 0.0 && readerState.brightness != 0.0)
+            || (updated == 1.0 && readerState.brightness != 1.0) {
+            readerState.brightness = updated
+        }
+        brightnessDragScreen?.brightness = CGFloat(updated)
     }
 
     private func handleBrightnessDragEnded(value: DragGesture.Value) {
         if readerState.isAdjustingBrightness {
-            readerState.isAdjustingBrightness = false
-            brightnessGestureStart = nil
+            endBrightnessDragAdjustment()
             return
         }
 
@@ -585,29 +605,12 @@ struct EPUBReaderView: View {
         }
     }
 
-    private var brightnessIndicatorPill: some View {
-        let percentage = Int((min(max(readerState.brightness, 0.0), 1.0) * 100.0).rounded())
-
-        return HStack(spacing: 10) {
-            Image(systemName: "sun.max.fill")
-                .font(.subheadline)
-                .foregroundStyle(glass.accentText)
-
-            ProgressView(value: min(max(readerState.brightness, 0.0), 1.0))
-                .tint(glass.accentFill)
-                .frame(width: 96)
-
-            Text("\(percentage) %")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(glass.textPrimary)
-                .frame(minWidth: 36, alignment: .trailing)
+    private func endBrightnessDragAdjustment() {
+        if readerState.isAdjustingBrightness {
+            readerState.isAdjustingBrightness = false
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Luminosité \(percentage) pour cent")
+        brightnessGestureStart = nil
+        brightnessDragScreen = nil
     }
 
     // MARK: - Jump-Back Pill
@@ -661,27 +664,7 @@ struct EPUBReaderView: View {
         .padding(.horizontal, 16)
     }
 
-    // MARK: - Pinch Font-Size Indicator Pill
-
-    private func pinchFontSizeIndicatorPill(fontSizePoints: Double) -> some View {
-        let formatted = Self.formattedFontSize(fontSizePoints)
-
-        return HStack(spacing: 8) {
-            Image(systemName: "textformat.size")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(glass.accentText)
-
-            Text(formatted)
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-                .foregroundStyle(glass.textPrimary)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Taille du texte \(formatted)")
-    }
+    // MARK: - Pinch Font-Size Indicator Helpers
 
     private func schedulePinchPillDismiss() {
         pinchPillDismissTask?.cancel()
@@ -690,7 +673,7 @@ struct EPUBReaderView: View {
             guard !Task.isCancelled else {
                 return
             }
-            pinchPillSizePoints = nil
+            isPinchPillVisible = false
             pinchPillDismissTask = nil
         }
     }
@@ -698,7 +681,7 @@ struct EPUBReaderView: View {
     private func dismissPinchPill() {
         pinchPillDismissTask?.cancel()
         pinchPillDismissTask = nil
-        pinchPillSizePoints = nil
+        isPinchPillVisible = false
     }
 
     private func maybeShowDoubleTapHint() {
@@ -727,14 +710,6 @@ struct EPUBReaderView: View {
         doubleTapHintDismissTask?.cancel()
         doubleTapHintDismissTask = nil
         isDoubleTapHintVisible = false
-    }
-
-    private static func formattedFontSize(_ sizePoints: Double) -> String {
-        let rounded = (sizePoints * 2.0).rounded() / 2.0
-        if abs(rounded.rounded() - rounded) < 0.01 {
-            return "\(Int(rounded.rounded())) pt"
-        }
-        return String(format: "%.1f pt", rounded)
     }
 
     // MARK: - Loading & Error Fallbacks
@@ -945,6 +920,7 @@ struct EPUBReaderView: View {
     private func closeReader() {
         isDismissing = true
         exitOrientationLockIfNeeded()
+        endBrightnessDragAdjustment()
         dismissBookmarkToast()
         dismissPinchPill()
         dismissDoubleTapHint()
@@ -966,5 +942,71 @@ struct EPUBReaderView: View {
             .compactMap { $0 as? UIWindowScene }
         return windowScenes.first(where: { $0.activationState == .foregroundActive })?.screen
             ?? windowScenes.first?.screen
+    }
+}
+
+private struct EPUBBrightnessIndicatorPillView: View {
+    let readerState: EPUBReaderState
+    let glass: ReaderGlassPalette
+
+    var body: some View {
+        let clampedBrightness = min(max(readerState.brightness, 0.0), 1.0)
+        let percentage = Int((clampedBrightness * 100.0).rounded())
+
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max.fill")
+                .font(.subheadline)
+                .foregroundStyle(glass.accentText)
+
+            ProgressView(value: clampedBrightness)
+                .tint(glass.accentFill)
+                .frame(width: 96)
+
+            Text("\(percentage) %")
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
+                .frame(minWidth: 36, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Luminosité \(percentage) pour cent")
+    }
+}
+
+private struct EPUBPinchFontSizePillView: View {
+    let readerState: EPUBReaderState
+    let glass: ReaderGlassPalette
+    let fallbackSize: Double
+
+    var body: some View {
+        let activeSize = readerState.pinchPreviewFontSizePoints ?? fallbackSize
+        let formatted = Self.formattedFontSize(activeSize)
+
+        HStack(spacing: 8) {
+            Image(systemName: "textformat.size")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(glass.accentText)
+
+            Text(formatted)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Taille du texte \(formatted)")
+    }
+
+    private static func formattedFontSize(_ sizePoints: Double) -> String {
+        let rounded = (sizePoints * 2.0).rounded() / 2.0
+        if abs(rounded.rounded() - rounded) < 0.01 {
+            return "\(Int(rounded.rounded())) pt"
+        }
+        return String(format: "%.1f pt", rounded)
     }
 }

@@ -19,6 +19,7 @@ struct PDFReaderHUDView: View {
     @State private var scrubbedPageIndex: Int? = nil
     @State private var activeScrubTooltipTitle: String? = nil
     @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
+    @State private var measuredBottomBarWidth: CGFloat = 390
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -77,7 +78,7 @@ struct PDFReaderHUDView: View {
     }
 
     private var isStackedLayout: Bool {
-        dynamicTypeSize >= .xxLarge
+        dynamicTypeSize >= .xLarge || measuredBottomBarWidth < 348
     }
 
     private var trimmedRemainingTimeText: String? {
@@ -337,10 +338,13 @@ struct PDFReaderHUDView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: activeScrubTooltipTitle != nil)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { newHeight in
-            onBottomBarHeightChange?(newHeight)
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            if newSize.width.isFinite && newSize.width > 0 && abs(newSize.width - measuredBottomBarWidth) > 0.5 {
+                measuredBottomBarWidth = newSize.width
+            }
+            onBottomBarHeightChange?(newSize.height)
         }
     }
 
@@ -362,7 +366,7 @@ struct PDFReaderHUDView: View {
                     .foregroundStyle(glass.textSecondary)
                     .lineLimit(1)
             }
-            .fixedSize(horizontal: !isStackedLayout, vertical: false)
+            .lineLimit(1)
             .minimumScaleFactor(0.85)
 
             HStack(spacing: 6) {

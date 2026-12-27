@@ -271,6 +271,9 @@ extension PDFPageCanvasView {
         private var autoCropGeneration: UInt64 = 0
         private var lookaheadTaskID: UInt64 = 0
         private var lookaheadCropTask: Task<Void, Never>? = nil
+        private var reusableLookaheadHandle: IsolatedCGPDFHandle? = nil
+        private var reusableLookaheadHandleGeneration: UInt64 = 0
+        private weak var reusableLookaheadHandleSession: DecryptedPDFSession? = nil
         private var queuedLookaheadPageIndices: Set<Int> = []
         private var inFlightLookaheadPageIndex: Int? = nil
         private var inFlightLookaheadTaskID: UInt64? = nil
@@ -317,6 +320,7 @@ extension PDFPageCanvasView {
 
             installGestureRecognizers(on: container.pdfView)
             installNotifications(for: container.pdfView)
+            hideScrollIndicators(in: container.pdfView)
             wireDirectLeftEdgeTapHandler()
         }
 
@@ -417,6 +421,7 @@ extension PDFPageCanvasView {
                     applySpreadMode(spreadMode, to: pdfView)
                 }
                 pdfView.document = document
+                hideScrollIndicators(in: pdfView)
 
                 if let document {
                     if autoCropMargins {
@@ -473,6 +478,7 @@ extension PDFPageCanvasView {
                     }
                 } else {
                     cancelLookaheadCrop(invalidateDocumentGeneration: false)
+                    releaseReusableLookaheadHandle()
                     restoreAllOriginalCropBoxes()
                     refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
                     needsRefit = true
@@ -793,6 +799,17 @@ extension PDFPageCanvasView {
             observerBag.add(pageToken)
             observerBag.add(scaleToken)
 
+            let memoryWarningToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleDidReceiveMemoryWarning()
+                }
+            }
+            observerBag.add(memoryWarningToken)
+
             for notificationName in [
                 UIScene.didEnterBackgroundNotification,
                 UIApplication.didEnterBackgroundNotification
@@ -833,9 +850,16 @@ extension PDFPageCanvasView {
             }
         }
 
+        private func handleDidReceiveMemoryWarning() {
+            releaseReusableLookaheadHandle()
+        }
+
         private func handlePageChanged() {
+            guard let pdfView else {
+                return
+            }
+            hideScrollIndicators(in: pdfView)
             guard !isApplyingProgrammaticChange,
-                  let pdfView,
                   let document = pdfView.document,
                   let currentPage = pdfView.currentPage else {
                 return
@@ -866,6 +890,7 @@ extension PDFPageCanvasView {
             guard let pdfView else {
                 return
             }
+            hideScrollIndicators(in: pdfView)
             let previouslyZoomed = wasZoomed
             let previousRatio = state.zoomScaleRatio
             syncZoomState(for: pdfView)
@@ -965,6 +990,17 @@ extension PDFPageCanvasView {
                 pdfView.displayDirection = .horizontal
                 pdfView.displayMode = .twoUp
                 pdfView.displaysAsBook = true
+            }
+            hideScrollIndicators(in: pdfView)
+        }
+
+        private func hideScrollIndicators(in rootView: UIView) {
+            if let scrollView = rootView as? UIScrollView {
+                scrollView.showsVerticalScrollIndicator = false
+                scrollView.showsHorizontalScrollIndicator = false
+            }
+            for subview in rootView.subviews {
+                hideScrollIndicators(in: subview)
             }
         }
 
@@ -1087,8 +1123,10 @@ extension PDFPageCanvasView {
             }
 
             let resolvedRatio = zoomed ? ratio : 1.0
+            let resolvedPercentage = Int((resolvedRatio * 100.0).rounded())
             if (!zoomed && state.zoomScaleRatio != 1.0)
-                || abs(state.zoomScaleRatio - resolvedRatio) > 0.005 {
+                || resolvedPercentage != state.zoomPercentage
+                || abs(state.zoomScaleRatio - resolvedRatio) >= 0.01 {
                 state.zoomScaleRatio = resolvedRatio
             }
             if state.isZoomed != zoomed {
@@ -1243,14 +1281,40 @@ extension PDFPageCanvasView {
                     }
                     return
                 }
-                guard let cgHandle = session.acquireIsolatedCGPDFDocument() else {
-                    await MainActor.run {
-                        self?.finishLookaheadCrop(taskID: taskID)
-                    }
-                    return
+
+                let existingHandle: IsolatedCGPDFHandle? = await MainActor.run {
+                    self?.existingReusableLookaheadHandle(for: generation, session: session)
                 }
-                defer {
-                    cgHandle.release()
+
+                let cgHandle: IsolatedCGPDFHandle
+                if let existingHandle {
+                    cgHandle = existingHandle
+                } else {
+                    guard !Task.isCancelled,
+                          let acquiredHandle = session.acquireIsolatedCGPDFDocument() else {
+                        await MainActor.run {
+                            self?.finishLookaheadCrop(taskID: taskID)
+                        }
+                        return
+                    }
+                    let didStore: Bool = await MainActor.run {
+                        guard !Task.isCancelled, let coordinator = self else {
+                            acquiredHandle.release()
+                            return false
+                        }
+                        return coordinator.storeReusableLookaheadHandle(
+                            acquiredHandle,
+                            for: generation,
+                            session: session
+                        )
+                    }
+                    guard didStore else {
+                        await MainActor.run {
+                            self?.finishLookaheadCrop(taskID: taskID)
+                        }
+                        return
+                    }
+                    cgHandle = acquiredHandle
                 }
 
                 lookaheadLoop: for pageIndex in orderedTargetIndices {
@@ -1270,14 +1334,18 @@ extension PDFPageCanvasView {
                     }) {
                     case .render:
                         let cgPageNumber = pageIndex + 1
-                        cropRect = cgHandle.withDocument { cgDocument -> CGRect? in
+                        let evaluatedResult: CGRect?? = cgHandle.withDocument { cgDocument -> CGRect? in
                             guard cgPageNumber >= 1,
                                   cgPageNumber <= cgDocument.numberOfPages,
                                   let cgPage = cgDocument.page(at: cgPageNumber) else {
                                 return nil
                             }
                             return cropper.cropRect(for: cgPage, pageIndex: pageIndex)
-                        }.flatMap { $0 }
+                        }
+                        guard let resolvedCropRect = evaluatedResult else {
+                            break lookaheadLoop
+                        }
+                        cropRect = resolvedCropRect
                     case .skip:
                         continue
                     case .stop:
@@ -1304,6 +1372,49 @@ extension PDFPageCanvasView {
                     self?.finishLookaheadCrop(taskID: taskID)
                 }
             }
+        }
+
+        private func existingReusableLookaheadHandle(
+            for generation: UInt64,
+            session: DecryptedPDFSession
+        ) -> IsolatedCGPDFHandle? {
+            guard autoCropGeneration == generation,
+                  currentAutoCropEnabled,
+                  state.session === session,
+                  !session.isClosed,
+                  reusableLookaheadHandleGeneration == generation,
+                  reusableLookaheadHandleSession === session else {
+                return nil
+            }
+            return reusableLookaheadHandle
+        }
+
+        private func storeReusableLookaheadHandle(
+            _ handle: IsolatedCGPDFHandle,
+            for generation: UInt64,
+            session: DecryptedPDFSession
+        ) -> Bool {
+            guard autoCropGeneration == generation,
+                  currentAutoCropEnabled,
+                  state.session === session,
+                  !session.isClosed else {
+                handle.release()
+                return false
+            }
+            if reusableLookaheadHandle !== handle {
+                reusableLookaheadHandle?.release()
+                reusableLookaheadHandle = handle
+            }
+            reusableLookaheadHandleGeneration = generation
+            reusableLookaheadHandleSession = session
+            return true
+        }
+
+        private func releaseReusableLookaheadHandle() {
+            reusableLookaheadHandle?.release()
+            reusableLookaheadHandle = nil
+            reusableLookaheadHandleGeneration = 0
+            reusableLookaheadHandleSession = nil
         }
 
         private func beginLookaheadCrop(
@@ -1387,15 +1498,15 @@ extension PDFPageCanvasView {
         }
 
         private func finishLookaheadCrop(taskID: UInt64) {
+            if inFlightLookaheadTaskID == taskID {
+                inFlightLookaheadPageIndex = nil
+                inFlightLookaheadTaskID = nil
+            }
             guard lookaheadTaskID == taskID else {
                 return
             }
             lookaheadCropTask = nil
             queuedLookaheadPageIndices.removeAll()
-            if inFlightLookaheadTaskID == taskID {
-                inFlightLookaheadPageIndex = nil
-                inFlightLookaheadTaskID = nil
-            }
         }
 
         private func cancelLookaheadCrop(invalidateDocumentGeneration: Bool = true) {
@@ -1406,6 +1517,7 @@ extension PDFPageCanvasView {
                 autoCropGeneration &+= 1
                 inFlightLookaheadPageIndex = nil
                 inFlightLookaheadTaskID = nil
+                releaseReusableLookaheadHandle()
             }
         }
 

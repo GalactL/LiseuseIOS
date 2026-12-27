@@ -34,6 +34,7 @@ final class EPUBReaderState {
     var theme: ReadingTheme
     var fontFamily: ReaderFontFamily
     var fontSizePoints: Double
+    private(set) var committedFontSizePoints: Double
     var lineSpacing: ReaderLineSpacing
     var prefersTwoColumnsInLandscape: Bool
 
@@ -222,7 +223,9 @@ final class EPUBReaderState {
         self.chapterProgressFraction = Self.clampedFraction(initialChapterProgressFraction)
         self.theme = theme
         self.fontFamily = fontFamily
-        self.fontSizePoints = EPUBTypographyLimits.clampFontSize(fontSizePoints)
+        let clampedFontSize = EPUBTypographyLimits.clampFontSize(fontSizePoints)
+        self.fontSizePoints = clampedFontSize
+        self.committedFontSizePoints = clampedFontSize
         self.lineSpacing = lineSpacing
         self.prefersTwoColumnsInLandscape = prefersTwoColumnsInLandscape
         self.brightness = brightness.isFinite ? min(max(brightness, 0.0), 1.0) : 0.5
@@ -248,7 +251,7 @@ final class EPUBReaderState {
         EPUBTypographySettings(
             theme: theme,
             fontFamily: fontFamily,
-            fontSizePoints: fontSizePoints,
+            fontSizePoints: isPinchingFontSize ? committedFontSizePoints : fontSizePoints,
             lineSpacing: lineSpacing,
             twoColumns: twoColumns
         )
@@ -298,6 +301,10 @@ final class EPUBReaderState {
         wordCountTask?.cancel()
         wordCountTask = nil
 
+        if isPinchingFontSize {
+            endPinchFontResize()
+        }
+
         if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
         }
@@ -319,6 +326,10 @@ final class EPUBReaderState {
         openSessionTask = nil
         wordCountTask?.cancel()
         wordCountTask = nil
+
+        if isPinchingFontSize {
+            endPinchFontResize()
+        }
 
         if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
@@ -831,7 +842,9 @@ final class EPUBReaderState {
 
     func setFontSizePoints(_ newSize: Double) {
         onUserActivity?()
-        fontSizePoints = EPUBTypographyLimits.clampFontSize(newSize)
+        let clamped = EPUBTypographyLimits.clampFontSize(newSize)
+        fontSizePoints = clamped
+        committedFontSizePoints = clamped
         persistCurrentPreferences()
     }
 

@@ -445,7 +445,7 @@ final class ReadingComfortCoreTests: XCTestCase {
         let (noTOCPackage, _) = try EPUBPackageParser.parse(data: noTOCEPUB)
         XCTAssertEqual(noTOCPackage.outline.count, 1)
         XCTAssertEqual(noTOCPackage.outline[0].id, "epub-spine.0")
-        XCTAssertEqual(noTOCPackage.outline[0].title, "Chapitre 1")
+        XCTAssertEqual(noTOCPackage.outline[0].title, "Section 1")
         XCTAssertEqual(noTOCPackage.outline[0].level, 0)
         XCTAssertEqual(
             noTOCPackage.outline[0].destination,
@@ -494,9 +494,9 @@ final class ReadingComfortCoreTests: XCTestCase {
 
         let expectedTitles = [
             "L’Aurore d’été",
-            "Chapitre 2",
-            "Chapitre 3",
-            "Chapitre 4"
+            "Section 2",
+            "Section 3",
+            "Section 4"
         ]
         for (index, expectedTitle) in expectedTitles.enumerated() {
             let item = package.outline[index]

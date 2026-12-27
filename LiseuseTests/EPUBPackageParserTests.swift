@@ -403,8 +403,8 @@ final class EPUBPackageParserTests: XCTestCase {
         XCTAssertNil(package.chapters[0].title)
         XCTAssertNil(package.chapters[1].title)
         XCTAssertEqual(package.outline.count, 2)
-        XCTAssertEqual(package.outline[0].title, "Chapitre 1")
-        XCTAssertEqual(package.outline[1].title, "Chapitre 2")
+        XCTAssertEqual(package.outline[0].title, "Section 1")
+        XCTAssertEqual(package.outline[1].title, "Section 2")
     }
 
     // MARK: - 3. Relative Path Resolution & Anti-Path-Traversal
