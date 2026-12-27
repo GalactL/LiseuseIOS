@@ -145,7 +145,6 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         XCTAssertTrue(dark.isDark)
 
         assertColor(light.canvasBg, matchesHex: 0xE6ECF4)
-        assertColor(light.canvasBaseBottom, matchesHex: 0xE6ECF4)
         assertColor(light.textPrimary, matchesHex: 0x1D1D1F)
         assertColor(light.textSecondary, matchesHex: 0x464A54)
         assertColor(light.accentFill, matchesHex: 0x007AFF)
@@ -162,7 +161,6 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         assertColor(light.reducedTransparencyActivePillBg, matchesHex: 0xDCE9FA)
 
         assertColor(dark.canvasBg, matchesHex: 0x0E1117)
-        assertColor(dark.canvasBaseBottom, matchesHex: 0x0E1117)
         assertColor(dark.textPrimary, matchesHex: 0xF5F5F7)
         assertColor(dark.textSecondary, matchesHex: 0xBFC0C7)
         assertColor(dark.accentFill, matchesHex: 0x0A84FF)

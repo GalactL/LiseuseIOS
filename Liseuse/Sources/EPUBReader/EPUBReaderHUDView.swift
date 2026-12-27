@@ -31,7 +31,7 @@ struct EPUBReaderHUDView: View {
     @State private var scrubSnapshot: ScrubDisplaySnapshot? = nil
     @State private var isScrubbing: Bool = false
     @State private var activeScrubTooltipTitle: String? = nil
-    @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
+    @State private var cachedScrubberSegments: [ChapterScrubberSegment]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -63,6 +63,9 @@ struct EPUBReaderHUDView: View {
         self.remainingTimeText = remainingTimeText
         self.onBottomBarHeightChange = onBottomBarHeightChange
         self.onScrubbingChanged = onScrubbingChanged
+        _cachedScrubberSegments = State(
+            initialValue: ChapterScrubberSegment.forEPUB(chapters: state.package?.chapters ?? [])
+        )
     }
 
     private var glass: ReaderGlassPalette {

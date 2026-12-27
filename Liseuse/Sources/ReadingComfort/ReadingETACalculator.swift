@@ -164,16 +164,35 @@ enum ReadingETACalculator {
         return pageIndices
     }
 
+    static func prefixWordCounts(for chapterWordCounts: [Int]) -> [Int] {
+        var prefix = Array(repeating: 0, count: chapterWordCounts.count + 1)
+        var runningTotal = 0
+        for (index, count) in chapterWordCounts.enumerated() {
+            runningTotal += max(0, count)
+            prefix[index + 1] = runningTotal
+        }
+        return prefix
+    }
+
     static func estimateEPUB(
         chapterWordCounts: [Int],
         currentChapterIndex: Int,
         chapterProgressFraction: Double,
         recentSessions: [ReadingSession],
-        book: Book
+        book: Book,
+        prefixWordCounts: [Int]? = nil
     ) -> ReadingETAEstimate {
-        let sanitizedCounts = chapterWordCounts.map { max(0, $0) }
-        let totalBookWords = sanitizedCounts.reduce(0, +)
-        guard !sanitizedCounts.isEmpty, totalBookWords > 0 else {
+        let chapterCount = chapterWordCounts.count
+        let usePrefixSums = prefixWordCounts?.count == chapterCount + 1
+
+        let totalBookWords: Int
+        if usePrefixSums, let prefixWordCounts {
+            totalBookWords = max(0, prefixWordCounts[chapterCount])
+        } else {
+            totalBookWords = chapterWordCounts.reduce(0) { $0 + max(0, $1) }
+        }
+
+        guard chapterCount > 0, totalBookWords > 0 else {
             return ReadingETAEstimate(
                 chapterRemainingSeconds: nil,
                 bookRemainingSeconds: nil,
@@ -182,11 +201,32 @@ enum ReadingETACalculator {
             )
         }
 
-        let clampedChapter = min(max(currentChapterIndex, 0), sanitizedCounts.count - 1)
+        let clampedChapter = min(max(currentChapterIndex, 0), chapterCount - 1)
         let clampedFraction = clampProgress(chapterProgressFraction)
 
-        let wordsReadBeforeCurrent = sanitizedCounts.prefix(clampedChapter).reduce(0, +)
-        let currentChapterWords = sanitizedCounts[clampedChapter]
+        let wordsReadBeforeCurrent: Int
+        let currentChapterWords: Int
+        let remainingSubsequentWords: Int
+        if usePrefixSums, let prefixWordCounts {
+            wordsReadBeforeCurrent = max(0, prefixWordCounts[clampedChapter])
+            currentChapterWords = max(0, chapterWordCounts[clampedChapter])
+            remainingSubsequentWords = max(0, totalBookWords - prefixWordCounts[clampedChapter + 1])
+        } else {
+            var before = 0
+            for idx in 0..<clampedChapter {
+                before += max(0, chapterWordCounts[idx])
+            }
+            wordsReadBeforeCurrent = before
+            currentChapterWords = max(0, chapterWordCounts[clampedChapter])
+            var after = 0
+            if clampedChapter + 1 < chapterCount {
+                for idx in (clampedChapter + 1)..<chapterCount {
+                    after += max(0, chapterWordCounts[idx])
+                }
+            }
+            remainingSubsequentWords = after
+        }
+
         let wordsReadInCurrent = Double(currentChapterWords) * clampedFraction
         let totalWordsRead = Double(wordsReadBeforeCurrent) + wordsReadInCurrent
 
@@ -207,12 +247,6 @@ enum ReadingETACalculator {
         }
 
         let remainingChapterWords = max(0.0, Double(currentChapterWords) * (1.0 - clampedFraction))
-        let remainingSubsequentWords: Int
-        if clampedChapter + 1 < sanitizedCounts.count {
-            remainingSubsequentWords = sanitizedCounts[(clampedChapter + 1)...].reduce(0, +)
-        } else {
-            remainingSubsequentWords = 0
-        }
         let remainingBookWords = remainingChapterWords + Double(remainingSubsequentWords)
 
         let chapterRemainingSeconds = (remainingChapterWords / effectiveWPM) * 60.0

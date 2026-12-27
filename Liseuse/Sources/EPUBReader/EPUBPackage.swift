@@ -487,7 +487,18 @@ enum EPUBPackageParser {
     )
 
     private static let maxExtractedSectionTitleLength = 120
+    private static let maxChapterTitleExtractBytes = 512 * 1024
     private static let maxChapterHeaderInspectBytes = 65_536
+
+    private static func isHTMLChapterMediaType(_ mediaType: String) -> Bool {
+        let normalized = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.isEmpty {
+            return true
+        }
+        return normalized == "application/xhtml+xml"
+            || normalized == "text/html"
+            || normalized == "application/html"
+    }
 
     private static func resolveSpineChapterTitle(
         manifestItem: EPUBManifestItem,
@@ -498,6 +509,14 @@ enum EPUBPackageParser {
         // 1. Prefer TOC title (zero extra XHTML reads when present)
         if let tocTitle, let normalized = normalizedTitle(tocTitle) {
             return normalized
+        }
+
+        // Skip extracting non-HTML spine items (e.g. SVG/image cover pages)
+        guard isHTMLChapterMediaType(manifestItem.mediaType) else {
+            return resolveSemanticSectionTitle(
+                manifestItem: manifestItem,
+                epubTypes: []
+            )
         }
 
         // Load chapter XHTML once for heading / <title> / epub:type inspection
@@ -535,7 +554,10 @@ enum EPUBPackageParser {
         in archive: ZIPArchiveReader
     ) -> String? {
         guard archive.containsEntry(named: archivePath),
-              let data = try? archive.extractEntry(named: archivePath, maxBytes: maxXMLBytes) else {
+              let data = try? archive.extractEntry(
+                named: archivePath,
+                maxBytes: maxChapterTitleExtractBytes
+              ) else {
             return nil
         }
         return decodeChapterHeaderPrefix(from: data)
@@ -564,7 +586,7 @@ enum EPUBPackageParser {
     }
 
     private static func extractChapterHeading(fromHTML html: String) -> String? {
-        let searchWindow = String(html.prefix(32_768))
+        let searchWindow = html.utf16.count <= 32_768 ? html : String(html.prefix(32_768))
         let nsWindow = searchWindow as NSString
         let searchRange = NSRange(location: 0, length: nsWindow.length)
 
@@ -597,7 +619,7 @@ enum EPUBPackageParser {
         guard let regex = epubTypeAttributeRegex else {
             return []
         }
-        let searchWindow = String(html.prefix(16_384))
+        let searchWindow = html.utf16.count <= 16_384 ? html : String(html.prefix(16_384))
         let nsWindow = searchWindow as NSString
         let searchRange = NSRange(location: 0, length: nsWindow.length)
         let matches = regex.matches(in: searchWindow, options: [], range: searchRange)
@@ -744,7 +766,7 @@ enum EPUBPackageParser {
             return nil
         }
 
-        let headWindow = String(html.prefix(16_384))
+        let headWindow = html.utf16.count <= 16_384 ? html : String(html.prefix(16_384))
         let nsWindow = headWindow as NSString
         let searchRange = NSRange(location: 0, length: nsWindow.length)
         guard let match = regex.firstMatch(in: headWindow, options: [], range: searchRange),

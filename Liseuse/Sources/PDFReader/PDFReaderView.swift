@@ -59,8 +59,18 @@ struct PDFReaderView: View {
         orientationLock ?? fallbackOrientationLock
     }
 
-    private var currentETA: ReadingETAEstimate {
-        readerState.readingETAEstimate(
+    private var shouldComputeETA: Bool {
+        readerState.isHUDVisible
+            || (activeReadingPrefs.isRemainingTimeEnabled
+                && (activeReadingPrefs.footerDisplayMode == .chapterTimeRemaining
+                    || activeReadingPrefs.footerDisplayMode == .bookTimeRemaining))
+    }
+
+    private var currentETA: ReadingETAEstimate? {
+        guard shouldComputeETA else {
+            return nil
+        }
+        return readerState.readingETAEstimate(
             book: initialBook,
             readingSessions: store.readingSessions
         )
@@ -210,51 +220,54 @@ struct PDFReaderView: View {
                     }
                 }
 
-                PDFReaderHUDView(
-                    state: readerState,
-                    onClose: closeReader,
-                    onOpenDisplaySettings: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isDisplaySettingsPresented = true
-                    },
-                    isCurrentPageBookmarked: isCurrentPageBookmarked,
-                    onToggleBookmark: handleToggleBookmark,
-                    onOpenBookmarks: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .bookmarks
-                    },
-                    onOpenOutline: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .outline
-                    },
-                    onOpenSearch: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isSearchPresented = true
-                    },
-                    onOpenBookActions: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
-                            actionMenuBook = liveBook
+                if readerState.isHUDVisible {
+                    PDFReaderHUDView(
+                        state: readerState,
+                        onClose: closeReader,
+                        onOpenDisplaySettings: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isDisplaySettingsPresented = true
+                        },
+                        isCurrentPageBookmarked: isCurrentPageBookmarked,
+                        onToggleBookmark: handleToggleBookmark,
+                        onOpenBookmarks: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .bookmarks
+                        },
+                        onOpenOutline: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .outline
+                        },
+                        onOpenSearch: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isSearchPresented = true
+                        },
+                        onOpenBookActions: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                                actionMenuBook = liveBook
+                            }
+                        },
+                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                        onBottomBarHeightChange: { newHeight in
+                            if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                                hudBottomBarHeight = newHeight
+                            }
+                        },
+                        onScrubbingChanged: { scrubbing in
+                            if isHUDScrubbing != scrubbing {
+                                isHUDScrubbing = scrubbing
+                            }
                         }
-                    },
-                    remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
-                    onBottomBarHeightChange: { newHeight in
-                        if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
-                            hudBottomBarHeight = newHeight
-                        }
-                    },
-                    onScrubbingChanged: { scrubbing in
-                        if isHUDScrubbing != scrubbing {
-                            isHUDScrubbing = scrubbing
-                        }
-                    }
-                )
-                .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                    )
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                    .transition(.opacity)
+                }
 
                 if readerState.isZoomed && readerState.document != nil {
                     VStack {
@@ -442,6 +455,8 @@ struct PDFReaderView: View {
         .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
             if isHUDVisible {
                 dismissDoubleTapHint()
+            } else if isHUDScrubbing {
+                isHUDScrubbing = false
             }
         }
         .onChange(of: isBrightnessDragActive) { _, isActive in

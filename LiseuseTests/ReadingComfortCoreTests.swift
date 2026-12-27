@@ -954,6 +954,115 @@ final class ReadingComfortCoreTests: XCTestCase {
         XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir à \(longTitle)")
     }
 
+    // MARK: - 7. ReadingETACalculator EPUB Prefix Word Counts Parity
+
+    func testReadingETACalculatorPrefixWordCountsMatchesNonPrefixPathAcrossEdgeCases() {
+        XCTAssertEqual(ReadingETACalculator.prefixWordCounts(for: []), [0])
+        XCTAssertEqual(ReadingETACalculator.prefixWordCounts(for: [0, -50]), [0, 0, 0])
+        XCTAssertEqual(
+            ReadingETACalculator.prefixWordCounts(for: [1100, 2200, 1100]),
+            [0, 1100, 3300, 4400]
+        )
+        XCTAssertEqual(
+            ReadingETACalculator.prefixWordCounts(for: [100, -20, 0, 450, -5, 250]),
+            [0, 100, 100, 100, 550, 550, 800]
+        )
+
+        let bookID = UUID()
+        let book = Book(
+            id: bookID,
+            title: "Roman Test",
+            author: "Auteur Test",
+            sha256: String(repeating: "b", count: 64),
+            fileSizeBytes: 256_000,
+            format: .epub,
+            pageCount: 6
+        )
+        let now = Date()
+        let sessionSets: [[ReadingSession]] = [
+            [],
+            [
+                ReadingSession(
+                    bookID: bookID,
+                    startedAt: now.addingTimeInterval(-300),
+                    endedAt: now,
+                    activeDurationSeconds: 300
+                )
+            ],
+            [
+                ReadingSession(
+                    bookID: bookID,
+                    startedAt: now.addingTimeInterval(-900),
+                    endedAt: now,
+                    activeDurationSeconds: 900
+                )
+            ]
+        ]
+
+        let wordCountCases: [[Int]] = [
+            [],
+            [0, -50],
+            [1100],
+            [1100, 2200, 1100],
+            [100, -20, 0, 450, -5, 250]
+        ]
+        let chapterIndices = [-3, 0, 1, 2, 3, 5, 99]
+        let progressFractions: [Double] = [-0.5, 0.0, 0.25, 0.5, 0.75, 1.0, 1.5, .nan, .infinity]
+
+        for counts in wordCountCases {
+            let prefix = ReadingETACalculator.prefixWordCounts(for: counts)
+            XCTAssertEqual(prefix.count, counts.count + 1)
+
+            for sessions in sessionSets {
+                for chapterIndex in chapterIndices {
+                    for fraction in progressFractions {
+                        let baseline = ReadingETACalculator.estimateEPUB(
+                            chapterWordCounts: counts,
+                            currentChapterIndex: chapterIndex,
+                            chapterProgressFraction: fraction,
+                            recentSessions: sessions,
+                            book: book
+                        )
+                        let withPrefix = ReadingETACalculator.estimateEPUB(
+                            chapterWordCounts: counts,
+                            currentChapterIndex: chapterIndex,
+                            chapterProgressFraction: fraction,
+                            recentSessions: sessions,
+                            book: book,
+                            prefixWordCounts: prefix
+                        )
+
+                        XCTAssertEqual(withPrefix, baseline)
+                        XCTAssertEqual(
+                            withPrefix.chapterRemainingSeconds?.bitPattern,
+                            baseline.chapterRemainingSeconds?.bitPattern
+                        )
+                        XCTAssertEqual(
+                            withPrefix.bookRemainingSeconds?.bitPattern,
+                            baseline.bookRemainingSeconds?.bitPattern
+                        )
+                        XCTAssertEqual(
+                            withPrefix.effectiveWordsPerMinute?.bitPattern,
+                            baseline.effectiveWordsPerMinute?.bitPattern
+                        )
+                        XCTAssertEqual(withPrefix.effectiveSecondsPerPage, baseline.effectiveSecondsPerPage)
+
+                        // Mismatched-length prefix array safely falls back to the non-prefix path
+                        let mismatchedFallback = ReadingETACalculator.estimateEPUB(
+                            chapterWordCounts: counts,
+                            currentChapterIndex: chapterIndex,
+                            chapterProgressFraction: fraction,
+                            recentSessions: sessions,
+                            book: book,
+                            prefixWordCounts: [0]
+                        )
+                        XCTAssertEqual(mismatchedFallback, baseline)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeEPUBWithCustomChapters(

@@ -194,6 +194,7 @@ struct ReaderDiscreteFooterBar: View {
     let onCycleTap: (@MainActor () -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
 
     init(
         preferences: ReadingDisplayPreferencesStore,
@@ -251,8 +252,8 @@ struct ReaderDiscreteFooterBar: View {
             footerText: currentText
         ), let currentText {
             Button {
-                let feedback = UISelectionFeedbackGenerator()
-                feedback.selectionChanged()
+                selectionFeedbackGenerator.selectionChanged()
+                selectionFeedbackGenerator.prepare()
                 preferences.cycleFooterDisplayMode()
                 onCycleTap?()
             } label: {

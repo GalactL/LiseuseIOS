@@ -97,10 +97,6 @@ struct LiquidGlassPalette: Equatable, Sendable {
     let mode: AppAppearanceMode
 
     let canvasBg: Color
-    let canvasBaseBottom: Color
-    let haloBlue: Color
-    let haloWarm: Color
-    let haloAccent: Color
 
     let glassTint: Color
     let glassElevatedTint: Color
@@ -157,10 +153,6 @@ struct LiquidGlassPalette: Equatable, Sendable {
     static let light = LiquidGlassPalette(
         mode: .light,
         canvasBg: hexColor(0xE6ECF4),
-        canvasBaseBottom: hexColor(0xE6ECF4),
-        haloBlue: hexColor(0x2F8CFF, opacity: 0.44),
-        haloWarm: hexColor(0x8B6FF8, opacity: 0.36),
-        haloAccent: hexColor(0x30C5FF, opacity: 0.34),
         glassTint: srgbColor(255, 255, 255, opacity: 0.20),
         glassElevatedTint: hexColor(0xFFFFFF, opacity: 0.30),
         glassNavTint: hexColor(0xFAFCFF, opacity: 0.26),
@@ -206,10 +198,6 @@ struct LiquidGlassPalette: Equatable, Sendable {
     static let dark = LiquidGlassPalette(
         mode: .dark,
         canvasBg: hexColor(0x0E1117),
-        canvasBaseBottom: hexColor(0x0E1117),
-        haloBlue: hexColor(0x1D7AFC, opacity: 0.48),
-        haloWarm: hexColor(0x6E56F5, opacity: 0.38),
-        haloAccent: hexColor(0x00B8E6, opacity: 0.30),
         glassTint: srgbColor(36, 42, 56, opacity: 0.24),
         glassElevatedTint: srgbColor(30, 36, 50, opacity: 0.32),
         glassNavTint: srgbColor(24, 30, 44, opacity: 0.28),
@@ -571,6 +559,7 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             : (isInteractive ? .regular.interactive() : .regular)
 
         return content
+            .clipShape(shape)
             .background {
                 if isReducedGlass {
                     shape.fill(reducedTransparencyFill)
@@ -833,6 +822,7 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
                 : .regular.tint(palette.sheetTint))
 
         return content
+            .clipShape(shape)
             .background {
                 if isReducedGlass {
                     shape.fill(palette.reducedTransparencyBg)

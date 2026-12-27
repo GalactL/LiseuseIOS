@@ -66,8 +66,18 @@ struct EPUBReaderView: View {
         store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
     }
 
+    private var shouldComputeETA: Bool {
+        readerState.isHUDVisible
+            || (activeReadingPrefs.isRemainingTimeEnabled
+                && (activeReadingPrefs.footerDisplayMode == .chapterTimeRemaining
+                    || activeReadingPrefs.footerDisplayMode == .bookTimeRemaining))
+    }
+
     private var currentETA: ReadingETAEstimate? {
-        readerState.readingETAEstimate(
+        guard shouldComputeETA else {
+            return nil
+        }
+        return readerState.readingETAEstimate(
             book: initialBook,
             readingSessions: store.readingSessions
         )
@@ -196,49 +206,52 @@ struct EPUBReaderView: View {
                         }
                     }
 
-                    EPUBReaderHUDView(
-                        state: readerState,
-                        onClose: closeReader,
-                        onOpenTypographySettings: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            isTypographySettingsPresented = true
-                        },
-                        isCurrentPositionBookmarked: isCurrentPositionBookmarked,
-                        onToggleBookmark: handleToggleBookmark,
-                        onOpenBookmarks: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            activeNavigationTab = .bookmarks
-                        },
-                        onOpenOutline: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            activeNavigationTab = .outline
-                        },
-                        onOpenSearch: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            isSearchPresented = true
-                        },
-                        onOpenBookActions: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            actionMenuBook = liveBook
-                        },
-                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
-                        onBottomBarHeightChange: { newHeight in
-                            if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
-                                hudBottomBarHeight = newHeight
+                    if readerState.isHUDVisible {
+                        EPUBReaderHUDView(
+                            state: readerState,
+                            onClose: closeReader,
+                            onOpenTypographySettings: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                isTypographySettingsPresented = true
+                            },
+                            isCurrentPositionBookmarked: isCurrentPositionBookmarked,
+                            onToggleBookmark: handleToggleBookmark,
+                            onOpenBookmarks: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                activeNavigationTab = .bookmarks
+                            },
+                            onOpenOutline: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                activeNavigationTab = .outline
+                            },
+                            onOpenSearch: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                isSearchPresented = true
+                            },
+                            onOpenBookActions: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                actionMenuBook = liveBook
+                            },
+                            remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                            onBottomBarHeightChange: { newHeight in
+                                if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                                    hudBottomBarHeight = newHeight
+                                }
+                            },
+                            onScrubbingChanged: { scrubbing in
+                                if isHUDScrubbing != scrubbing {
+                                    isHUDScrubbing = scrubbing
+                                }
                             }
-                        },
-                        onScrubbingChanged: { scrubbing in
-                            if isHUDScrubbing != scrubbing {
-                                isHUDScrubbing = scrubbing
-                            }
-                        }
-                    )
-                    .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                        )
+                        .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                        .transition(.opacity)
+                    }
 
                     if let jumpReturnPoint = readerState.jumpReturnPoint,
                        readerState.session != nil,
@@ -426,6 +439,8 @@ struct EPUBReaderView: View {
         .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
             if isHUDVisible {
                 dismissDoubleTapHint()
+            } else if isHUDScrubbing {
+                isHUDScrubbing = false
             }
         }
         .onAppear {

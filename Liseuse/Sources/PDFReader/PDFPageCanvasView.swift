@@ -349,6 +349,8 @@ extension PDFPageCanvasView {
 
         func tearDown() {
             state.onDirectLeftEdgeTap = nil
+            navigationGeneration &+= 1
+            isApplyingProgrammaticChange = false
             tapResolver.cancel()
             coalescedLayoutTask?.cancel()
             coalescedLayoutTask = nil
@@ -415,6 +417,7 @@ extension PDFPageCanvasView {
                 croppedDocument = document
                 currentAutoCropEnabled = autoCropMargins
 
+                navigationGeneration &+= 1
                 isApplyingProgrammaticChange = true
                 if spreadChanged {
                     currentSpreadMode = spreadMode
@@ -454,6 +457,7 @@ extension PDFPageCanvasView {
             if spreadChanged {
                 tapResolver.cancel()
                 currentSpreadMode = spreadMode
+                navigationGeneration &+= 1
                 isApplyingProgrammaticChange = true
                 applySpreadMode(spreadMode, to: pdfView)
                 if let document = pdfView.document,
@@ -584,9 +588,10 @@ extension PDFPageCanvasView {
             }
 
             if displayedPageIndex(in: pdfView, document: document) != searchHighlight.pageIndex {
+                let wasProgrammatic = isApplyingProgrammaticChange
                 isApplyingProgrammaticChange = true
                 pdfView.go(to: page)
-                isApplyingProgrammaticChange = false
+                isApplyingProgrammaticChange = wasProgrammatic
             }
 
             guard let selection = resolvedSelection else {
@@ -598,12 +603,15 @@ extension PDFPageCanvasView {
                 return
             }
 
-            selection.color = UIColor(red: 0.91, green: 0.72, blue: 0.19, alpha: 0.45)
+            selection.color = state.theme == .nuit
+                ? UIColor(red: 0.09, green: 0.28, blue: 0.81, alpha: 0.45)
+                : UIColor(red: 0.91, green: 0.72, blue: 0.19, alpha: 0.45)
             pdfView.highlightedSelections = [selection]
             if state.isZoomed {
+                let wasProgrammatic = isApplyingProgrammaticChange
                 isApplyingProgrammaticChange = true
                 pdfView.go(to: selection)
-                isApplyingProgrammaticChange = false
+                isApplyingProgrammaticChange = wasProgrammatic
             }
 
             let highlightID = searchHighlight.id
@@ -834,6 +842,8 @@ extension PDFPageCanvasView {
         }
 
         private func handleDidEnterBackground() {
+            navigationGeneration &+= 1
+            isApplyingProgrammaticChange = false
             tapResolver.cancel()
             coalescedLayoutTask?.cancel()
             coalescedLayoutTask = nil
@@ -925,6 +935,7 @@ extension PDFPageCanvasView {
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
 
             navigationGeneration &+= 1
+            let expectedGeneration = navigationGeneration
             isApplyingProgrammaticChange = true
 
             if style == .curl && !reduceMotion && currentIndex != nil {
@@ -940,7 +951,14 @@ extension PDFPageCanvasView {
                     },
                     completion: nil
                 )
-                isApplyingProgrammaticChange = false
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.navigationGeneration == expectedGeneration else {
+                            return
+                        }
+                        self.isApplyingProgrammaticChange = false
+                    }
+                }
                 return
             }
 
@@ -1554,12 +1572,13 @@ extension PDFPageCanvasView {
             document: PDFDocument,
             pageIndex: Int
         ) {
+            let wasProgrammatic = isApplyingProgrammaticChange
             isApplyingProgrammaticChange = true
             pdfView.layoutDocumentView()
             if let currentPage = safePage(at: pageIndex, in: document) {
                 pdfView.go(to: currentPage)
             }
-            isApplyingProgrammaticChange = false
+            isApplyingProgrammaticChange = wasProgrammatic
         }
 
         // MARK: - Page Lookup Helpers

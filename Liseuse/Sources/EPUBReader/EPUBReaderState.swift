@@ -77,6 +77,7 @@ final class EPUBReaderState {
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
     @ObservationIgnored private var hasUnpersistedStateChanges: Bool = false
+    @ObservationIgnored private var chapterWordCountPrefixSums: [Int] = []
     @ObservationIgnored private weak var wordCountedSession: DecryptedEPUBSession? = nil
     @ObservationIgnored private var sessionLifecycleGeneration: UInt64 = 0
     @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
@@ -312,6 +313,7 @@ final class EPUBReaderState {
         session?.close()
         session = nil
         chapterWordCounts = []
+        chapterWordCountPrefixSums = []
         wordCountedSession = nil
         pendingFragmentJump = nil
         pendingSearchHighlight = nil
@@ -445,6 +447,7 @@ final class EPUBReaderState {
         wordCountTask = nil
         session = nil
         chapterWordCounts = []
+        chapterWordCountPrefixSums = []
         wordCountedSession = nil
         errorMessage = Self.localizedMessage(for: error)
         VaultLogger.error("Failed to open decrypted EPUB session", code: code)
@@ -459,11 +462,15 @@ final class EPUBReaderState {
             wordCountTask?.cancel()
             wordCountTask = nil
             chapterWordCounts = []
+            chapterWordCountPrefixSums = []
             wordCountedSession = nil
             return
         }
 
         if chapterWordCounts.count == epubPackage.chapters.count {
+            if chapterWordCountPrefixSums.count != chapterWordCounts.count + 1 {
+                chapterWordCountPrefixSums = ReadingETACalculator.prefixWordCounts(for: chapterWordCounts)
+            }
             wordCountedSession = session
             return
         }
@@ -496,6 +503,7 @@ final class EPUBReaderState {
             }
 
             let finalCounts = counts
+            let finalPrefixSums = ReadingETACalculator.prefixWordCounts(for: finalCounts)
             await MainActor.run { [weak self] in
                 guard let self,
                       self.sessionLifecycleGeneration == generation,
@@ -503,6 +511,7 @@ final class EPUBReaderState {
                       !targetSession.isClosed else {
                     return
                 }
+                self.chapterWordCountPrefixSums = finalPrefixSums
                 self.chapterWordCounts = finalCounts
                 self.wordCountedSession = targetSession
                 self.wordCountTask = nil
@@ -522,7 +531,8 @@ final class EPUBReaderState {
             currentChapterIndex: currentChapterIndex,
             chapterProgressFraction: chapterProgressFraction,
             recentSessions: readingSessions,
-            book: book
+            book: book,
+            prefixWordCounts: chapterWordCountPrefixSums
         )
     }
 

@@ -813,11 +813,30 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     }
 
     private func clearNavigationRootContainers(in navController: UINavigationController) {
+        var isPoppingToRoot = false
         if let coordinator = navController.transitionCoordinator {
+            if let rootVC = navController.viewControllers.first,
+               coordinator.viewController(forKey: .to) === rootVC {
+                isPoppingToRoot = true
+            }
+
             let coordinatorID = ObjectIdentifier(coordinator as AnyObject)
             if observedTransitionCoordinatorID != coordinatorID {
                 observedTransitionCoordinatorID = coordinatorID
-                coordinator.animate(alongsideTransition: nil) { [weak self, weak navController] _ in
+                coordinator.animate(alongsideTransition: { [weak self, weak navController] context in
+                    MainActor.assumeIsolated {
+                        guard let self, let navController else {
+                            return
+                        }
+                        if let rootVC = navController.viewControllers.first,
+                           context.viewController(forKey: .to) === rootVC {
+                            self.applyNavigationRootTransparency(
+                                in: navController,
+                                allowDuringPopToRoot: true
+                            )
+                        }
+                    }
+                }) { [weak self, weak navController] _ in
                     MainActor.assumeIsolated {
                         guard let self else {
                             return
@@ -834,11 +853,17 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             }
         }
 
-        applyNavigationRootTransparency(in: navController)
+        applyNavigationRootTransparency(
+            in: navController,
+            allowDuringPopToRoot: isPoppingToRoot
+        )
     }
 
-    private func applyNavigationRootTransparency(in navController: UINavigationController) {
-        guard navController.viewControllers.count <= 1 else {
+    private func applyNavigationRootTransparency(
+        in navController: UINavigationController,
+        allowDuringPopToRoot: Bool = false
+    ) {
+        guard allowDuringPopToRoot || navController.viewControllers.count <= 1 else {
             return
         }
 
@@ -855,14 +880,18 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
             // Walk upward from the root VC's view to navController.view, clearing every
             // intermediate UIKit wrapper view regardless of iOS 26 hierarchy depth,
-            // without ever touching sibling UINavigationBar / UIToolbar / UIScrollView.
+            // without ever touching sibling UINavigationBar / UIToolbar / UIScrollView
+            // or any pushed top view controller's view.
             if navController.isViewLoaded, rootView.isDescendant(of: navController.view) {
+                let topPushedView: UIView? = (navController.topViewController !== rootViewController)
+                    ? navController.topViewController?.viewIfLoaded
+                    : nil
                 var ancestor = rootView.superview
                 while let view = ancestor {
                     if view === navController.view {
                         break
                     }
-                    if isEligibleNavigationWrapperView(view) {
+                    if view !== topPushedView, isEligibleNavigationWrapperView(view) {
                         makeViewTransparentIfNeeded(view)
                     }
                     ancestor = view.superview

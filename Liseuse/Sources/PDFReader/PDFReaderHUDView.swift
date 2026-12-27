@@ -18,7 +18,7 @@ struct PDFReaderHUDView: View {
 
     @State private var scrubbedPageIndex: Int? = nil
     @State private var activeScrubTooltipTitle: String? = nil
-    @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
+    @State private var cachedScrubberSegments: [ChapterScrubberSegment]
     @State private var measuredBottomBarWidth: CGFloat = 390
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
@@ -51,6 +51,12 @@ struct PDFReaderHUDView: View {
         self.remainingTimeText = remainingTimeText
         self.onBottomBarHeightChange = onBottomBarHeightChange
         self.onScrubbingChanged = onScrubbingChanged
+        _cachedScrubberSegments = State(
+            initialValue: ChapterScrubberSegment.forPDF(
+                outlineItems: state.outlineItems,
+                pageCount: state.pageCount
+            )
+        )
     }
 
     private var glass: ReaderGlassPalette {

@@ -23,6 +23,7 @@ struct LibraryView: View {
     @State private var activeZoomSourceID: String? = nil
     @State private var safeAreaBottom: CGFloat = 0
     @State private var lastLongPressAt: Date = .distantPast
+    @State private var longPressImpactGenerator = UIImpactFeedbackGenerator(style: .medium)
 
     @Namespace private var readerZoomNamespace
 
@@ -1312,8 +1313,8 @@ struct LibraryView: View {
 
     private func triggerBookActionsWithHaptic(for book: Book) {
         lastLongPressAt = Date()
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
+        longPressImpactGenerator.impactOccurred()
+        longPressImpactGenerator.prepare()
         actionMenuBook = liveBook(for: book)
     }
 
