@@ -29,6 +29,7 @@ final class EPUBReaderState {
     private(set) var totalPagesInChapter: Int = 1
     private(set) var pendingChapterLoadStartsAtEnd: Bool = false
     private(set) var chapterWordCounts: [Int] = []
+    private(set) var jumpHistory = ReaderJumpHistory()
 
     var theme: ReadingTheme
     var fontFamily: ReaderFontFamily
@@ -106,6 +107,10 @@ final class EPUBReaderState {
 
     var canGoToNextChapter: Bool {
         chapterCount > 0 && currentChapterIndex < chapterCount - 1
+    }
+
+    var jumpReturnPoint: ReaderJumpReturnPoint? {
+        jumpHistory.returnPoint
     }
 
     convenience init(
@@ -276,6 +281,7 @@ final class EPUBReaderState {
         wordCountedSession = nil
         pendingFragmentJump = nil
         pendingSearchHighlight = nil
+        jumpHistory.clear()
         hasOpenedSession = false
     }
 
@@ -395,12 +401,81 @@ final class EPUBReaderState {
         }
     }
 
+    func recordJumpReturnPoint(
+        toChapterIndex destinationChapterIndex: Int,
+        progressFraction destinationProgressFraction: Double = 0.0
+    ) {
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedDest = Self.clampedChapterIndex(destinationChapterIndex, chapterCount: chapterCount)
+        let clampedProgress = Self.clampedFraction(destinationProgressFraction)
+        jumpHistory.recordJump(
+            from: .epub(
+                chapterIndex: currentChapterIndex,
+                chapterProgressFraction: chapterProgressFraction
+            ),
+            to: .epub(
+                chapterIndex: clampedDest,
+                chapterProgressFraction: clampedProgress
+            )
+        )
+    }
+
+    func recordJump(
+        from origin: ReaderJumpOrigin,
+        toChapterIndex destinationChapterIndex: Int,
+        progressFraction destinationProgressFraction: Double
+    ) {
+        guard chapterCount > 0 else {
+            return
+        }
+        let clampedDest = Self.clampedChapterIndex(destinationChapterIndex, chapterCount: chapterCount)
+        let clampedProgress = Self.clampedFraction(destinationProgressFraction)
+        jumpHistory.recordJump(
+            from: origin,
+            to: .epub(
+                chapterIndex: clampedDest,
+                chapterProgressFraction: clampedProgress
+            )
+        )
+    }
+
+    func recordSequentialPageTurn() {
+        jumpHistory.recordSequentialPageTurn()
+    }
+
+    func returnToPreviousJumpPosition() {
+        guard let origin = jumpHistory.consumeReturnPoint(),
+              case .epub(let chapterIndex, let fraction) = origin else {
+            return
+        }
+        isHUDVisible = false
+        pendingFragmentJump = nil
+        pendingSearchHighlight = nil
+        goToChapter(
+            chapterIndex,
+            progressFraction: fraction,
+            startAtEnd: false,
+            persist: true
+        )
+    }
+
+    func dismissJumpReturnPoint() {
+        onUserActivity?()
+        jumpHistory.clear()
+    }
+
     func goToOutlineDestination(chapterIndex: Int, fragment: String?) {
         guard chapterCount > 0 else {
             return
         }
         let clampedIndex = Self.clampedChapterIndex(chapterIndex, chapterCount: chapterCount)
         let trimmedFragment = fragment?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if clampedIndex != currentChapterIndex || trimmedFragment == nil || trimmedFragment?.isEmpty == true {
+            recordJumpReturnPoint(toChapterIndex: clampedIndex, progressFraction: 0.0)
+        }
 
         if let trimmedFragment, !trimmedFragment.isEmpty {
             pendingFragmentJump = EPUBFragmentJumpRequest(
@@ -425,6 +500,9 @@ final class EPUBReaderState {
             return
         }
         let clampedIndex = Self.clampedChapterIndex(chapterIndex, chapterCount: chapterCount)
+        if clampedIndex != currentChapterIndex {
+            recordJumpReturnPoint(toChapterIndex: clampedIndex, progressFraction: 0.0)
+        }
         isHUDVisible = false
         pendingSearchHighlight = EPUBSearchHighlightRequest(
             id: UUID(),
@@ -498,6 +576,7 @@ final class EPUBReaderState {
         }
         let clampedGlobal = Self.clampedFraction(fraction)
         if clampedGlobal >= 1.0 {
+            recordJumpReturnPoint(toChapterIndex: chapterCount - 1, progressFraction: 1.0)
             goToChapter(chapterCount - 1, progressFraction: 1.0, startAtEnd: true, persist: true)
             return
         }
@@ -505,6 +584,7 @@ final class EPUBReaderState {
         let scaled = clampedGlobal * Double(chapterCount)
         let targetChapter = Self.clampedChapterIndex(Int(floor(scaled + 1e-9)), chapterCount: chapterCount)
         let targetProgress = Self.clampedFraction(scaled - Double(targetChapter))
+        recordJumpReturnPoint(toChapterIndex: targetChapter, progressFraction: targetProgress)
         goToChapter(targetChapter, progressFraction: targetProgress, startAtEnd: false, persist: true)
     }
 
@@ -513,6 +593,7 @@ final class EPUBReaderState {
             return
         }
         goToChapter(currentChapterIndex + 1, progressFraction: 0.0, startAtEnd: false, persist: true)
+        jumpHistory.recordSequentialPageTurn()
     }
 
     func goToPreviousChapter(startAtEnd: Bool = true) {
@@ -525,6 +606,7 @@ final class EPUBReaderState {
             startAtEnd: startAtEnd,
             persist: true
         )
+        jumpHistory.recordSequentialPageTurn()
     }
 
     // MARK: - HUD & Typography Preferences

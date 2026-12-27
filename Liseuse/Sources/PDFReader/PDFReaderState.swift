@@ -22,6 +22,7 @@ final class PDFReaderState {
     private(set) var pageCount: Int
     private(set) var currentPageIndex: Int
     private(set) var outlineItems: [ReaderOutlineItem] = []
+    private(set) var jumpHistory = ReaderJumpHistory()
 
     var theme: ReadingTheme
     var autoCropMargins: Bool
@@ -59,6 +60,7 @@ final class PDFReaderState {
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
     @ObservationIgnored private var lastPersistedPageIndex: Int
+    @ObservationIgnored private var pendingScrubOriginPageIndex: Int? = nil
 
     var document: PDFDocument? {
         session?.document
@@ -81,6 +83,10 @@ final class PDFReaderState {
 
     var canGoToNextPage: Bool {
         pageCount > 0 && currentPageIndex < pageCount - 1
+    }
+
+    var jumpReturnPoint: ReaderJumpReturnPoint? {
+        jumpHistory.returnPoint
     }
 
     convenience init(
@@ -231,6 +237,8 @@ final class PDFReaderState {
         session = nil
         outlineItems = []
         pendingSearchHighlight = nil
+        pendingScrubOriginPageIndex = nil
+        jumpHistory.clear()
         hasOpenedSession = false
         marginCropper.clearCache()
     }
@@ -267,12 +275,56 @@ final class PDFReaderState {
 
     // MARK: - Navigation & Touch Interactions
 
+    func recordJumpBeforeNavigating(toPageIndex destinationPageIndex: Int) {
+        guard pageCount > 0 else {
+            return
+        }
+        let clampedDest = Self.clampedPageIndex(destinationPageIndex, pageCount: pageCount)
+        pendingScrubOriginPageIndex = nil
+        jumpHistory.recordJump(
+            from: .pdf(pageIndex: currentPageIndex),
+            to: .pdf(pageIndex: clampedDest)
+        )
+    }
+
+    func recordSequentialPageTurn() {
+        jumpHistory.recordSequentialPageTurn()
+    }
+
+    func returnToPreviousJumpPosition() {
+        guard let origin = jumpHistory.consumeReturnPoint(),
+              case .pdf(let pageIndex) = origin else {
+            return
+        }
+        pendingScrubOriginPageIndex = nil
+        isHUDVisible = false
+        pendingSearchHighlight = nil
+        goToPage(pageIndex, persist: true)
+    }
+
+    func dismissJumpReturnPoint() {
+        onUserActivity?()
+        jumpHistory.clear()
+    }
+
     func goToPage(_ index: Int, persist: Bool = true) {
         onUserActivity?()
         guard pageCount > 0 else {
             return
         }
         let clamped = Self.clampedPageIndex(index, pageCount: pageCount)
+        if !persist {
+            if pendingScrubOriginPageIndex == nil {
+                pendingScrubOriginPageIndex = currentPageIndex
+            }
+        } else if let scrubOrigin = pendingScrubOriginPageIndex {
+            pendingScrubOriginPageIndex = nil
+            jumpHistory.recordJump(
+                from: .pdf(pageIndex: scrubOrigin),
+                to: .pdf(pageIndex: clamped)
+            )
+        }
+
         let didChangeCurrentPage = clamped != currentPageIndex
         let didAdvanceFromPersisted = clamped != lastPersistedPageIndex
 
@@ -297,6 +349,7 @@ final class PDFReaderState {
             return
         }
         let clampedPage = Self.clampedPageIndex(pageIndex, pageCount: pageCount)
+        recordJumpBeforeNavigating(toPageIndex: clampedPage)
         goToPage(clampedPage, persist: true)
         isHUDVisible = false
         pendingSearchHighlight = PDFSearchHighlightRequest(
@@ -336,7 +389,11 @@ final class PDFReaderState {
             return
         }
         let safeStep = max(1, step)
+        let previousPageIndex = currentPageIndex
         goToPage(currentPageIndex + safeStep)
+        if currentPageIndex != previousPageIndex {
+            jumpHistory.recordSequentialPageTurn()
+        }
     }
 
     func previousPage(step: Int = 1) {
@@ -344,7 +401,11 @@ final class PDFReaderState {
             return
         }
         let safeStep = max(1, step)
+        let previousPageIndex = currentPageIndex
         goToPage(currentPageIndex - safeStep)
+        if currentPageIndex != previousPageIndex {
+            jumpHistory.recordSequentialPageTurn()
+        }
     }
 
     func handleTap(at x: CGFloat, containerWidth: CGFloat, step: Int = 1) {
@@ -364,7 +425,9 @@ final class PDFReaderState {
                 isHUDVisible = false
             }
             nextPage(step: step)
-        case .toggleHUD, .none:
+        case .toggleHUD:
+            toggleHUD()
+        case .none:
             break
         }
     }

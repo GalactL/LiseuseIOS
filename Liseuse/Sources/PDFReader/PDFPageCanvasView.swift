@@ -475,12 +475,14 @@ extension PDFPageCanvasView {
                         self.state.onUserActivity?()
                         return
                     }
+                    guard !self.state.isZoomed else {
+                        return
+                    }
+                    if self.state.isHUDVisible {
+                        self.state.isHUDVisible = false
+                    }
                     let step = self.navigationStep(for: .previousPage)
-                    self.state.handleTap(
-                        at: 1,
-                        containerWidth: max(pdfView.bounds.width, 1),
-                        step: step
-                    )
+                    self.state.previousPage(step: step)
                 }
             }
         }
@@ -754,6 +756,7 @@ extension PDFPageCanvasView {
             if state.currentPageIndex != newIndex {
                 tapResolver.cancel()
                 state.goToPage(newIndex)
+                state.recordSequentialPageTurn()
             }
 
             if currentAutoCropEnabled {

@@ -626,7 +626,7 @@ final class EPUBReaderStateTests: XCTestCase {
 
     @MainActor
     func testFastTapConstantsAndSnappyEPUBTransitionDuration() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.28, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
         XCTAssertEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16, accuracy: 0.0001)
         XCTAssertGreaterThanOrEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16)
@@ -634,7 +634,7 @@ final class EPUBReaderStateTests: XCTestCase {
     }
 
     @MainActor
-    func testFastTapResolverWithEPUBReaderStateLeftEdgeDoubleTapAndSingleTap() throws {
+    func testFastTapResolverWithEPUBReaderStateCenterSingleTapEdgeDoubleTapAndSingleTap() throws {
         let epubData = EPUBTestFixture.makeEPUB(title: "Tap Rapide EPUB", chapterCount: 4)
         let state = EPUBReaderState(
             bookID: UUID(),
@@ -676,9 +676,9 @@ final class EPUBReaderStateTests: XCTestCase {
             }
         }
 
-        // Left-edge double-tap (x = 1) toggles HUD cleanly without turning a page
+        // Left-edge double-tap (x = 1) within 280 ms toggles HUD cleanly without turning a page
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.10)
+        scheduler.advance(by: 0.20)
         XCTAssertEqual(state.currentChapterIndex, 1)
         XCTAssertFalse(state.isHUDVisible)
 
@@ -686,34 +686,106 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentChapterIndex, 1)
 
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: 0.35)
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentChapterIndex, 1)
 
-        // Left-edge single tap turns previous chapter after 150 ms and hides HUD
+        // Left-edge single tap turns previous chapter after 280 ms and hides HUD
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.14)
+        scheduler.advance(by: 0.27)
         XCTAssertEqual(state.currentChapterIndex, 1)
         scheduler.advance(by: 0.01)
         XCTAssertEqual(state.currentChapterIndex, 0)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Right-edge single tap turns next chapter after 150 ms
+        // Right-edge single tap turns next chapter after 280 ms
         dispatchTap(CGPoint(x: 360, y: 200))
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(state.currentChapterIndex, 1)
 
-        // Center single tap is a strict no-op
+        // Center single tap immediately toggles HUD (0 ms latency) and absorbs rapid 2nd tap
         dispatchTap(CGPoint(x: 200, y: 200))
-        scheduler.advance(by: 0.15)
+        XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentChapterIndex, 1)
+
+        scheduler.advance(by: 0.15)
+        dispatchTap(CGPoint(x: 205, y: 205))
+        XCTAssertTrue(state.isHUDVisible)
+
+        // Center single tap after > 280 ms toggles HUD off
+        scheduler.advance(by: 0.30)
+        dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertFalse(state.isHUDVisible)
 
         // Cancelling pending tap (e.g., brightness drag / swipe / pinch) drops it
         dispatchTap(CGPoint(x: 1, y: 0))
         resolver.cancel()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: 0.35)
         XCTAssertEqual(state.currentChapterIndex, 1)
+
+        state.closeSession()
+    }
+
+    // MARK: - 8. Jump-Back History Integration
+
+    @MainActor
+    func testEPUBReaderStateJumpHistoryRecordsReturnsAndAutoClearsOnSequentialTurns() throws {
+        let epubData = EPUBTestFixture.makeEPUB(title: "Historique Sauts EPUB", chapterCount: 5)
+        let state = EPUBReaderState(
+            bookID: UUID(),
+            bookTitle: "Historique Sauts EPUB",
+            chapterCount: 5,
+            openSession: { id in try DecryptedEPUBSession(bookID: id, data: epubData) },
+            persistBookState: { _, _, _, _, _, _ in },
+            persistPreferences: { _, _, _, _, _ in }
+        )
+
+        state.open()
+        state.goToChapter(1, progressFraction: 0.42)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Outline jump records chapter 1 @ 0.42
+        state.goToOutlineDestination(chapterIndex: 4, fragment: "sec-1")
+        XCTAssertEqual(state.currentChapterIndex, 4)
+        XCTAssertEqual(
+            state.jumpReturnPoint?.origin,
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+        )
+        XCTAssertEqual(state.jumpReturnPoint?.buttonLabel, "Revenir au Ch. 2")
+
+        // Chained search jump preserves original chapter 1 @ 0.42 anchor
+        state.jumpToSearchResult(chapterIndex: 3, occurrenceIndexInChapter: 0, query: "test")
+        XCTAssertEqual(state.currentChapterIndex, 3)
+        XCTAssertEqual(
+            state.jumpReturnPoint?.origin,
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+        )
+
+        // Returning restores exact chapter and progress fraction and clears pill
+        state.returnToPreviousJumpPosition()
+        XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertEqual(state.chapterProgressFraction, 0.42, accuracy: 0.0001)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Scrubber seek records jump return point; 2 sequential page turns auto-clear it
+        state.seekToGlobalProgress(0.85)
+        XCTAssertEqual(state.currentChapterIndex, 4)
+        XCTAssertEqual(
+            state.jumpReturnPoint?.origin,
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+        )
+
+        state.recordSequentialPageTurn()
+        XCTAssertNotNil(state.jumpReturnPoint)
+
+        state.goToPreviousChapter()
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Manual dismiss clears return point
+        state.recordJumpReturnPoint(toChapterIndex: 0, progressFraction: 0.0)
+        XCTAssertNotNil(state.jumpReturnPoint)
+        state.dismissJumpReturnPoint()
+        XCTAssertNil(state.jumpReturnPoint)
 
         state.closeSession()
     }

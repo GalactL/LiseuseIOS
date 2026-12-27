@@ -32,6 +32,7 @@ struct ReaderNavigationSheet: View {
 
     @State private var selectedTab: ReaderNavigationTab
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(
@@ -186,20 +187,50 @@ struct ReaderNavigationSheet: View {
                 description: "Ce livre ne contient pas de table des matières intégrée."
             )
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items) { item in
-                        outlineRow(item: item, isActive: item.id == activeID)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(items) { item in
+                            VStack(spacing: 0) {
+                                outlineRow(item: item, isActive: item.id == activeID)
 
-                        Divider()
-                            .overlay(glass.hairline.opacity(0.75))
-                            .padding(.leading, 16 + CGFloat(min(item.level, 5)) * 16)
+                                Divider()
+                                    .overlay(glass.hairline.opacity(0.75))
+                                    .padding(.leading, 16 + CGFloat(min(item.level, 5)) * 16)
+                            }
+                            .id(item.id)
+                        }
                     }
+                    .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
-                .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .onAppear {
+                    scrollToActiveOutlineItem(using: scrollProxy, animated: false)
+                }
+                .onChange(of: selectedTab) { _, newTab in
+                    guard newTab == .outline else {
+                        return
+                    }
+                    scrollToActiveOutlineItem(using: scrollProxy, animated: !reduceMotion)
+                }
             }
+        }
+    }
+
+    private func scrollToActiveOutlineItem(
+        using scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        guard let targetID = activeOutlineItemID else {
+            return
+        }
+        if animated && !reduceMotion {
+            withAnimation(.easeOut(duration: 0.2)) {
+                scrollProxy.scrollTo(targetID, anchor: .center)
+            }
+        } else {
+            scrollProxy.scrollTo(targetID, anchor: .center)
         }
     }
 

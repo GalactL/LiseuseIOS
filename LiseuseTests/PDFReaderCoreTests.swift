@@ -86,22 +86,22 @@ final class PDFReaderCoreTests: XCTestCase {
     func testSingleAndDoubleTapActionResolution() {
         let width: CGFloat = 400
 
-        // Unzoomed single-tap: left/right turn pages, center is strictly a no-op
+        // Unzoomed single-tap: left/right turn pages, center toggles HUD
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 40, containerWidth: width, isZoomed: false),
             .previousPage
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 100, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 300, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 360, containerWidth: width, isZoomed: false),
@@ -109,17 +109,17 @@ final class PDFReaderCoreTests: XCTestCase {
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 50, containerWidth: 0, isZoomed: false),
-            .none
+            .toggleHUD
         )
 
-        // Zoomed single-tap: all zones are no-ops
+        // Zoomed single-tap: edges are no-ops, center still toggles HUD
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 20, containerWidth: width, isZoomed: true),
             .none
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: true),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 380, containerWidth: width, isZoomed: true),
@@ -526,25 +526,29 @@ final class PDFReaderCoreTests: XCTestCase {
         state.goToPage(2)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Single-tap center is a strict no-op when unzoomed
-        state.handleTap(at: 200, containerWidth: 400)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        XCTAssertFalse(state.isHUDVisible)
-
-        // Double-tap toggles HUD when unzoomed
+        // Single-tap center toggles HUD immediately when unzoomed
         let hintSuiteName = "com.galactl.liseuse.tests.pdf-double-tap-hint.\(UUID().uuidString)"
         let hintDefaults = try XCTUnwrap(UserDefaults(suiteName: hintSuiteName))
         defer { hintDefaults.removePersistentDomain(forName: hintSuiteName) }
         let displayPrefs = ReadingDisplayPreferencesStore(userDefaults: hintDefaults)
         XCTAssertTrue(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
 
-        state.handleDoubleTap()
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertFalse(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Double-tap also toggles HUD when unzoomed
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
         state.handleDoubleTap()
         XCTAssertFalse(state.isHUDVisible)
 
-        // While zoomed, all single-taps (left, center, right) are no-ops
+        // While zoomed, left/right edge single-taps are no-ops, but center single-tap still toggles HUD
         state.isZoomed = true
         state.handleTap(at: 20, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -553,6 +557,10 @@ final class PDFReaderCoreTests: XCTestCase {
         state.handleTap(at: 380, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
 
         state.handleTap(at: 200, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -764,7 +772,7 @@ final class PDFReaderCoreTests: XCTestCase {
 
     @MainActor
     func testFastTapConstantsAndSnappyPDFTransitionDurations() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.28, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
         XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.18, accuracy: 0.0001)
         XCTAssertLessThanOrEqual(PDFPageCanvasView.curlTransitionDuration, 0.18)
@@ -819,9 +827,9 @@ final class PDFReaderCoreTests: XCTestCase {
             }
         }
 
-        // Double-tap on left edge (x = 1) toggles HUD cleanly without turning a page
+        // Double-tap on left edge (x = 1) within 280 ms toggles HUD cleanly without turning a page
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.10)
+        scheduler.advance(by: 0.20)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
@@ -829,43 +837,61 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: 0.35)
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        // Single-tap on left edge turns previous page after 150 ms and hides HUD
+        // Single-tap on left edge turns previous page after 280 ms and hides HUD
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.14)
+        scheduler.advance(by: 0.27)
         XCTAssertEqual(state.currentPageIndex, 2)
         scheduler.advance(by: 0.01)
         XCTAssertEqual(state.currentPageIndex, 1)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Single-tap on right edge turns next page after 150 ms
+        // Single-tap on right edge turns next page after 280 ms
         dispatchTap(CGPoint(x: 360, y: 200))
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        // Single-tap center is a strict no-op
+        // Single-tap center toggles HUD immediately (0 ms) and absorbs rapid 2nd tap
         dispatchTap(CGPoint(x: 200, y: 200))
-        scheduler.advance(by: 0.15)
         XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
+
+        scheduler.advance(by: 0.14)
+        dispatchTap(CGPoint(x: 204, y: 204))
+        XCTAssertTrue(state.isHUDVisible)
+
+        // Second center tap > 280 ms closes HUD
+        scheduler.advance(by: 0.30)
+        dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertFalse(state.isHUDVisible)
 
-        // Zoomed PDF: single-tap on left/right edges is suppressed, double-tap still toggles HUD
+        // Zoomed PDF: single-tap on left/right edges is suppressed, center tap & edge double-tap toggle HUD
         state.isZoomed = true
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
         dispatchTap(CGPoint(x: 380, y: 200))
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
+        // Center single-tap toggles HUD while zoomed
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        scheduler.advance(by: 0.30)
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Edge double-tap toggles HUD while zoomed
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.09)
+        scheduler.advance(by: 0.18)
         dispatchTap(CGPoint(x: 1, y: 0))
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -874,8 +900,75 @@ final class PDFReaderCoreTests: XCTestCase {
         state.isZoomed = false
         dispatchTap(CGPoint(x: 1, y: 0))
         resolver.cancel()
-        scheduler.advance(by: 0.25)
+        scheduler.advance(by: 0.35)
         XCTAssertEqual(state.currentPageIndex, 2)
+
+        state.closeSession()
+    }
+
+    // MARK: - 9. Jump-Back History Integration
+
+    @MainActor
+    func testPDFReaderStateJumpHistoryRecordsOutlineSearchScrubberAndAutoClears() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 12, title: "Sauts PDF"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Outline/Bookmark jump records pre-jump page index
+        state.recordJumpBeforeNavigating(toPageIndex: 9)
+        state.goToPage(9, persist: true)
+        XCTAssertEqual(state.currentPageIndex, 9)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+        XCTAssertEqual(state.jumpReturnPoint?.buttonLabel, "Revenir à p. 3")
+
+        // Chained search jump keeps original anchor (page 2)
+        state.jumpToSearchResult(
+            pageIndex: 6,
+            matchRangeLocation: 0,
+            matchRangeLength: 4,
+            query: "test"
+        )
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        // Return restores exact previous page and clears pill
+        state.returnToPreviousJumpPosition()
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Scrubber preview (persist: false) + commit (persist: true) records pre-scrub anchor
+        state.goToPage(5, persist: false)
+        state.goToPage(8, persist: false)
+        XCTAssertNil(state.jumpReturnPoint)
+        state.goToPage(8, persist: true)
+        XCTAssertEqual(state.currentPageIndex, 8)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        // Sequential page turns auto-clear after 2 turns
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 9)
+        XCTAssertNotNil(state.jumpReturnPoint)
+
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 10)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Dismiss clears manually
+        state.recordJumpBeforeNavigating(toPageIndex: 1)
+        state.goToPage(1, persist: true)
+        XCTAssertNotNil(state.jumpReturnPoint)
+        state.dismissJumpReturnPoint()
+        XCTAssertNil(state.jumpReturnPoint)
 
         state.closeSession()
     }
