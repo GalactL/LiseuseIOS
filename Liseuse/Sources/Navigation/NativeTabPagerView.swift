@@ -242,6 +242,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     private var isUserInteracting: Bool = false
     private var isProgrammaticScrollAnimating: Bool = false
     private var isRecoveryCheckScheduled: Bool = false
+    private var interactionEpoch: UInt64 = 0
 
     private var lastRootViewSelectedIndex: Int? = nil
     private var lastRootViewBlocked: Bool? = nil
@@ -344,8 +345,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             }
             scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
             if shouldCancelInteraction {
-                onInteractiveProgressChanged?(nil)
-                onInteractionStateChanged?(false, false)
+                interactionEpoch &+= 1
+                notifyInteractionReset(deferred: true)
             }
         }
     }
@@ -409,6 +410,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         // If swiping was disabled mid-drag (e.g., selection mode or subroute push),
         // cancel interactive state and settle cleanly without triggering delegate callbacks.
         if !isSwipeEnabled && (isUserInteracting || scrollView.isDecelerating) {
+            interactionEpoch &+= 1
             isUserInteracting = false
             isProgrammaticScrollAnimating = false
             currentCommittedIndex = clampedSelectedIndex
@@ -426,7 +428,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             if !scrollView.isDragging {
                 let wasDeceleratingOrInteracting = isUserInteracting || scrollView.isDecelerating
                 if wasDeceleratingOrInteracting {
-                    cancelActiveUserInteraction()
+                    cancelActiveUserInteraction(deferCallbacks: true)
                 }
                 isProgrammaticScrollAnimating = false
                 let targetX = clampedOffsetX(forProgress: scrubProgress, pageWidth: pageWidth)
@@ -442,7 +444,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         // 2. Scrubbing just ended -> smoothly settle on the committed tab.
         if previousScrubProgress != nil {
             if isUserInteracting || scrollView.isDecelerating {
-                cancelActiveUserInteraction()
+                cancelActiveUserInteraction(deferCallbacks: true)
             }
             currentCommittedIndex = clampedSelectedIndex
             let targetX = CGFloat(clampedSelectedIndex) * pageWidth
@@ -456,7 +458,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             let selectionChanged = clampedSelectedIndex != currentCommittedIndex
             if isUserInteracting {
                 if selectionChanged {
-                    cancelActiveUserInteraction()
+                    cancelActiveUserInteraction(deferCallbacks: true)
                     currentCommittedIndex = clampedSelectedIndex
                     let targetX = CGFloat(clampedSelectedIndex) * pageWidth
                     scrollToOffsetX(targetX, animated: !reduceMotion)
@@ -476,6 +478,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         dismissActiveKeyboard()
+        interactionEpoch &+= 1
         isProgrammaticScrollAnimating = false
         isUserInteracting = true
         onInteractionStateChanged?(true, false)
@@ -553,14 +556,35 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         }
     }
 
-    private func cancelActiveUserInteraction() {
+    private func cancelActiveUserInteraction(deferCallbacks: Bool) {
         let wasInteracting = isUserInteracting || scrollView.isDecelerating
         isUserInteracting = false
         guard wasInteracting else {
             return
         }
-        onInteractiveProgressChanged?(nil)
-        onInteractionStateChanged?(false, false)
+        interactionEpoch &+= 1
+        notifyInteractionReset(deferred: deferCallbacks)
+    }
+
+    private func notifyInteractionReset(deferred: Bool) {
+        guard deferred else {
+            onInteractiveProgressChanged?(nil)
+            onInteractionStateChanged?(false, false)
+            return
+        }
+
+        let expectedEpoch = interactionEpoch
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.interactionEpoch == expectedEpoch,
+                      !self.isUserInteracting else {
+                    return
+                }
+                self.onInteractiveProgressChanged?(nil)
+                self.onInteractionStateChanged?(false, false)
+            }
+        }
     }
 
     private func scrollToOffsetX(_ targetX: CGFloat, animated: Bool) {
@@ -582,6 +606,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             return
         }
         isUserInteracting = false
+        interactionEpoch &+= 1
 
         let pageWidth = max(scrollView.bounds.width, 1)
         let rawPage = scrollView.contentOffset.x / pageWidth
@@ -592,8 +617,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
         currentCommittedIndex = settledIndex
         onCommittedIndexChanged?(settledIndex)
-        onInteractiveProgressChanged?(nil)
-        onInteractionStateChanged?(false, false)
+        notifyInteractionReset(deferred: false)
     }
 
     private func clampedIndex(_ index: Int) -> Int {

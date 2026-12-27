@@ -417,7 +417,7 @@ struct LiquidGlassCanvasBackground: View {
                         endRadius: 320
                     )
                 }
-                .drawingGroup()
+                .drawingGroup(opaque: true)
             }
         }
         .ignoresSafeArea()

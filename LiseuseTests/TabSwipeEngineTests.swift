@@ -674,6 +674,10 @@ final class TabSwipeEngineTests: XCTestCase {
 
         applyUpdate(selectedIndex: 0, scrubProgress: 2.5)
         XCTAssertEqual(controller.scrollView.contentOffset.x, 1000, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
         XCTAssertEqual(stateEvents.last?.0, false)
         XCTAssertEqual(stateEvents.last?.1, false)
         XCTAssertFalse(progressEvents.isEmpty)
@@ -694,8 +698,16 @@ final class TabSwipeEngineTests: XCTestCase {
 
         applyUpdate(selectedIndex: 1, scrubProgress: nil)
         XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
         XCTAssertEqual(stateEvents.last?.0, false)
         XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertFalse(progressEvents.isEmpty)
+        if let lastProgress = progressEvents.last {
+            XCTAssertNil(lastProgress)
+        }
 
         // 3. Resize / rotation realignment cancels active deceleration and snaps to exact pageWidth multiple.
         controller.scrollViewWillBeginDragging(controller.scrollView)
@@ -710,11 +722,78 @@ final class TabSwipeEngineTests: XCTestCase {
         controller.view.layoutIfNeeded()
 
         XCTAssertEqual(controller.scrollView.contentOffset.x, 1 * rotatedWidth, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
         XCTAssertEqual(stateEvents.last?.0, false)
         XCTAssertEqual(stateEvents.last?.1, false)
         XCTAssertFalse(progressEvents.isEmpty)
         if let lastProgress = progressEvents.last {
             XCTAssertNil(lastProgress)
         }
+    }
+
+    @MainActor
+    func testTabPagerViewControllerDeferredResetDoesNotClobberNewDrag() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var progressEvents: [CGFloat?] = []
+        var stateEvents: [(Bool, Bool)] = []
+
+        func applyUpdate(selectedIndex: Int, scrubProgress: CGFloat?) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: scrubProgress,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: true,
+                onInteractiveProgressChanged: { progressEvents.append($0) },
+                onCommittedIndexChanged: { _ in },
+                onInteractionStateChanged: { stateEvents.append(($0, $1)) },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0, scrubProgress: nil)
+
+        // Enter active deceleration, then trigger a scrub handoff that queues a deferred reset.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 180, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        applyUpdate(selectedIndex: 0, scrubProgress: 1.5)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        // Before the main queue drains, start a new drag (bumping interactionEpoch).
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        XCTAssertEqual(stateEvents.count, 1)
+        XCTAssertEqual(stateEvents.last?.0, true)
+        XCTAssertEqual(stateEvents.last?.1, false)
+
+        // Pumping the main queue must drop the stale deferred reset so active drag state stays intact.
+        flushMainQueue()
+        XCTAssertEqual(stateEvents.count, 1)
+        XCTAssertEqual(stateEvents.last?.0, true)
+        XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertTrue(progressEvents.isEmpty)
+    }
+
+    @MainActor
+    private func flushMainQueue() {
+        let drained = expectation(description: "Drain main queue")
+        DispatchQueue.main.async {
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 1.0)
     }
 }
