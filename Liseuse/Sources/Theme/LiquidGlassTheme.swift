@@ -396,25 +396,28 @@ struct LiquidGlassCanvasBackground: View {
             if isReducedGlass {
                 palette.reducedTransparencyBg
             } else {
-                palette.canvasBg
-                RadialGradient(
-                    colors: [palette.haloBlue, .clear],
-                    center: UnitPoint(x: 0.16, y: -0.04),
-                    startRadius: 10,
-                    endRadius: 360
-                )
-                RadialGradient(
-                    colors: [palette.haloWarm, .clear],
-                    center: UnitPoint(x: 0.90, y: 0.18),
-                    startRadius: 10,
-                    endRadius: 340
-                )
-                RadialGradient(
-                    colors: [palette.haloBlue.opacity(0.55), .clear],
-                    center: UnitPoint(x: 0.50, y: 1.04),
-                    startRadius: 10,
-                    endRadius: 320
-                )
+                ZStack {
+                    palette.canvasBg
+                    RadialGradient(
+                        colors: [palette.haloBlue, .clear],
+                        center: UnitPoint(x: 0.16, y: -0.04),
+                        startRadius: 10,
+                        endRadius: 360
+                    )
+                    RadialGradient(
+                        colors: [palette.haloWarm, .clear],
+                        center: UnitPoint(x: 0.90, y: 0.18),
+                        startRadius: 10,
+                        endRadius: 340
+                    )
+                    RadialGradient(
+                        colors: [palette.haloBlue.opacity(0.55), .clear],
+                        center: UnitPoint(x: 0.50, y: 1.04),
+                        startRadius: 10,
+                        endRadius: 320
+                    )
+                }
+                .drawingGroup()
             }
         }
         .ignoresSafeArea()

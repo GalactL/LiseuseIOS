@@ -1257,6 +1257,207 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(cache.image(for: bookID, data: Data("not-an-image".utf8)))
     }
 
+    // MARK: - 14. In-Place Book Mutation & Thumbnail Miss Caching
+
+    @MainActor
+    func testMutateBookOperationsUpdateInPlacePreserveOrderAndPersistToVault() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+
+        let bookA = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 6, title: "Premier PDF", author: "Auteur 1"),
+                fileExtension: "pdf"
+            )
+        )
+        let bookB = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Deuxième EPUB", author: "Auteur 2", chapterCount: 4),
+                fileExtension: "epub"
+            )
+        )
+        let bookC = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 3, title: "Troisième PDF", author: "Auteur 3"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let shelf = try XCTUnwrap(store.createShelf(name: "Lectures"))
+        _ = try XCTUnwrap(store.togglePDFBookmark(bookID: bookA.id, pageIndex: 1, excerpt: "Extrait"))
+        let sessionStart = Date(timeIntervalSince1970: 1_740_300_000)
+        _ = try XCTUnwrap(
+            store.recordReadingSession(
+                bookID: bookA.id,
+                startedAt: sessionStart,
+                endedAt: sessionStart.addingTimeInterval(120),
+                activeDurationSeconds: 120
+            )
+        )
+
+        let expectedOrder = store.books.map(\.id)
+        XCTAssertEqual(expectedOrder, [bookA.id, bookB.id, bookC.id])
+
+        // Open bookA so selectedBookToOpen tracks it
+        store.openBook(bookA)
+        XCTAssertEqual(store.selectedBookToOpen?.id, bookA.id)
+
+        // Seed a transient error to confirm mutateBook clears errorMessage on success
+        store.errorMessage = "Erreur transitoire"
+
+        // 1. markBookOpened updates books in place and syncs selectedBookToOpen
+        store.markBookOpened(id: bookA.id)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.map(\.id), expectedOrder)
+        XCTAssertNotNil(store.books[0].lastOpenedAt)
+        XCTAssertEqual(store.selectedBookToOpen?.lastOpenedAt, store.books[0].lastOpenedAt)
+
+        // 2. renameBook updates books in place and syncs selectedBookToOpen
+        store.renameBook(id: bookA.id, title: "Premier PDF Renommé", author: "Nouvel Auteur")
+        XCTAssertEqual(store.books.map(\.id), expectedOrder)
+        XCTAssertEqual(store.books[0].title, "Premier PDF Renommé")
+        XCTAssertEqual(store.books[0].author, "Nouvel Auteur")
+        XCTAssertEqual(store.selectedBookToOpen?.title, "Premier PDF Renommé")
+        XCTAssertEqual(store.selectedBookToOpen?.author, "Nouvel Auteur")
+
+        // 3. toggleFavorite updates books in place and syncs selectedBookToOpen
+        store.toggleFavorite(id: bookA.id)
+        XCTAssertEqual(store.books.map(\.id), expectedOrder)
+        XCTAssertTrue(store.books[0].isFavorite)
+        XCTAssertEqual(store.selectedBookToOpen?.isFavorite, true)
+
+        // 4. savePDFReadingState updates books in place and syncs selectedBookToOpen
+        let pdfOpenedAt = Date(timeIntervalSince1970: 1_740_301_000)
+        store.savePDFReadingState(
+            bookID: bookA.id,
+            currentPageIndex: 3,
+            preferredTheme: .sepia,
+            autoCropMargins: true,
+            openedAt: pdfOpenedAt,
+            didAdvancePosition: true
+        )
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.map(\.id), expectedOrder)
+        XCTAssertEqual(store.books[0].currentPageIndex, 3)
+        XCTAssertEqual(store.books[0].preferredTheme, .sepia)
+        XCTAssertTrue(store.books[0].autoCropMargins)
+        XCTAssertEqual(store.books[0].lastOpenedAt, pdfOpenedAt)
+        XCTAssertEqual(store.books[0].status, .reading)
+        XCTAssertEqual(store.selectedBookToOpen?.currentPageIndex, 3)
+        XCTAssertEqual(store.selectedBookToOpen?.preferredTheme, .sepia)
+        XCTAssertEqual(store.selectedBookToOpen?.autoCropMargins, true)
+
+        // 5. saveEPUBReadingState updates bookB in place without disturbing bookA or selectedBookToOpen
+        let epubOpenedAt = Date(timeIntervalSince1970: 1_740_302_000)
+        store.saveEPUBReadingState(
+            bookID: bookB.id,
+            currentChapterIndex: 2,
+            chapterProgressFraction: 0.65,
+            preferredTheme: .nuit,
+            openedAt: epubOpenedAt,
+            didAdvancePosition: true
+        )
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.books.map(\.id), expectedOrder)
+        XCTAssertEqual(store.books[1].currentChapterIndex, 2)
+        XCTAssertEqual(store.books[1].chapterProgressFraction, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(store.books[1].preferredTheme, .nuit)
+        XCTAssertEqual(store.books[1].lastOpenedAt, epubOpenedAt)
+        XCTAssertEqual(store.books[1].status, .reading)
+        XCTAssertEqual(store.selectedBookToOpen?.id, bookA.id)
+
+        // Untouched catalog collections remain intact
+        XCTAssertEqual(store.shelves.map(\.id), [shelf.id])
+        XCTAssertEqual(store.bookmarks.count, 1)
+        XCTAssertEqual(store.readingSessions.count, 1)
+
+        // Fresh store reloaded from encrypted vault confirms full persistence
+        let reloadedStore = makeStore(keyStore: keyStore)
+        XCTAssertEqual(reloadedStore.books.map(\.id), expectedOrder)
+
+        let persistedA = try XCTUnwrap(reloadedStore.books.first { $0.id == bookA.id })
+        XCTAssertEqual(persistedA.title, "Premier PDF Renommé")
+        XCTAssertEqual(persistedA.author, "Nouvel Auteur")
+        XCTAssertTrue(persistedA.isFavorite)
+        XCTAssertEqual(persistedA.currentPageIndex, 3)
+        XCTAssertEqual(persistedA.preferredTheme, .sepia)
+        XCTAssertTrue(persistedA.autoCropMargins)
+        XCTAssertEqual(persistedA.lastOpenedAt, pdfOpenedAt)
+        XCTAssertEqual(persistedA.status, .reading)
+
+        let persistedB = try XCTUnwrap(reloadedStore.books.first { $0.id == bookB.id })
+        XCTAssertEqual(persistedB.currentChapterIndex, 2)
+        XCTAssertEqual(persistedB.chapterProgressFraction, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(persistedB.preferredTheme, .nuit)
+        XCTAssertEqual(persistedB.lastOpenedAt, epubOpenedAt)
+        XCTAssertEqual(persistedB.status, .reading)
+    }
+
+    @MainActor
+    func testThumbnailDataCachesMissingAndCorruptedThumbnailsAndRecoversAfterReloadAndResetVault() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let initialStore = makeStore(keyStore: keyStore)
+        let restoredPNG = try XCTUnwrap(makeSolidPNGData(color: .systemBlue, size: CGSize(width: 12, height: 16)))
+
+        // Repeated lookups for unknown book IDs stay safe and return nil
+        let unknownID = UUID()
+        XCTAssertNil(initialStore.thumbnailData(for: unknownID))
+        XCTAssertNil(initialStore.thumbnailData(for: unknownID))
+
+        let missingThumbBook = try XCTUnwrap(
+            initialStore.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 2, title: "Miniature Absente"),
+                fileExtension: "pdf"
+            )
+        )
+        let corruptedThumbBook = try XCTUnwrap(
+            initialStore.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 2, title: "Miniature Corrompue"),
+                fileExtension: "pdf"
+            )
+        )
+
+        // Remove one thumbnail file and corrupt the other on disk
+        let missingThumbURL = vaultDirectory.appendingPathComponent("thumbnails/\(missingThumbBook.id.uuidString).enc")
+        let corruptedThumbURL = vaultDirectory.appendingPathComponent("thumbnails/\(corruptedThumbBook.id.uuidString).enc")
+        try FileManager.default.removeItem(at: missingThumbURL)
+        try Data("corrupted-ciphertext".utf8).write(to: corruptedThumbURL, options: .atomic)
+
+        // Fresh store with empty in-memory thumbnail cache
+        let store = makeStore(keyStore: keyStore)
+        XCTAssertNil(store.thumbnailData(for: missingThumbBook.id))
+        XCTAssertNil(store.thumbnailData(for: corruptedThumbBook.id))
+
+        // Restore both thumbnails directly in the vault on disk
+        let directVault = try EncryptedVault(rootDirectory: vaultDirectory, keyStore: keyStore)
+        try directVault.saveThumbnail(restoredPNG, for: missingThumbBook.id)
+        try directVault.saveThumbnail(restoredPNG, for: corruptedThumbBook.id)
+
+        // Before reload(), miss cache prevents hitting disk synchronously
+        XCTAssertNil(store.thumbnailData(for: missingThumbBook.id))
+        XCTAssertNil(store.thumbnailData(for: corruptedThumbBook.id))
+
+        // reload() clears missingThumbnailIDs so recovered thumbnails load cleanly
+        store.reload()
+        XCTAssertEqual(store.thumbnailData(for: missingThumbBook.id), restoredPNG)
+        XCTAssertEqual(store.thumbnailData(for: corruptedThumbBook.id), restoredPNG)
+
+        // resetVault() clears both hit and miss caches and allows clean subsequent imports
+        let missBeforeResetID = UUID()
+        XCTAssertNil(store.thumbnailData(for: missBeforeResetID))
+        store.resetVault()
+        XCTAssertTrue(store.books.isEmpty)
+        XCTAssertNil(store.errorMessage)
+
+        let postResetBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 2, title: "Après Reset"),
+                fileExtension: "pdf"
+            )
+        )
+        XCTAssertNotNil(store.thumbnailData(for: postResetBook.id))
+    }
+
     private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {
         let renderer = UIGraphicsImageRenderer(size: size)
         let image = renderer.image { context in

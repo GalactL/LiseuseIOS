@@ -396,6 +396,54 @@ final class ReadingStatisticsTests: XCTestCase {
         XCTAssertEqual(ReadingDurationFormatter.formatStreak(7), "7 jours")
     }
 
+    // MARK: - 4. Summary Equality Stability for Memoization
+
+    func testStatisticsSummaryEqualityIgnoresUnrelatedBookProgressChangesAndReflectsRenames() {
+        let calendar = makeCalendar()
+        let refDate = makeDate(year: 2025, month: 4, day: 10, hour: 15, calendar: calendar)
+        var book = Book(
+            title: "Essai Initial",
+            author: "Camille",
+            sha256: String(repeating: "c", count: 64),
+            fileSizeBytes: 1_024,
+            format: .pdf,
+            pageCount: 120,
+            currentPageIndex: 5
+        )
+        let sessions = [
+            makeSession(bookID: book.id, date: refDate, seconds: 600)
+        ]
+
+        let initialSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+
+        // Page turns and lastOpenedAt updates do not alter the memoized summary value
+        book.currentPageIndex = 42
+        book.lastOpenedAt = refDate.addingTimeInterval(30)
+        let afterPageTurnSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+        XCTAssertEqual(afterPageTurnSummary, initialSummary)
+
+        // Book rename produces an unequal summary so StatisticsView refreshes
+        book.title = "Essai Renommé"
+        let afterRenameSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+        XCTAssertNotEqual(afterRenameSummary, initialSummary)
+        XCTAssertEqual(afterRenameSummary.perBookStats.first?.title, "Essai Renommé")
+    }
+
     // MARK: - Helpers
 
     private func makeSession(bookID: UUID, date: Date, seconds: TimeInterval) -> ReadingSession {

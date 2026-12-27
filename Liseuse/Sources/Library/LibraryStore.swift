@@ -68,6 +68,7 @@ final class LibraryStore {
     private let inboxDirectoryProvider: () -> URL?
     private let temporaryDirectoryProvider: () -> URL
     @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
+    @ObservationIgnored private var missingThumbnailIDs: Set<UUID> = []
 
     static var supportedImportTypes: [UTType] {
         [.epub, .pdf]
@@ -184,6 +185,7 @@ final class LibraryStore {
 
         do {
             let catalog = try vault.loadCatalog()
+            missingThumbnailIDs.removeAll()
             books = catalog.books
             shelves = catalog.shelves.sorted { lhs, rhs in
                 if lhs.sortOrder != rhs.sortOrder {
@@ -262,6 +264,7 @@ final class LibraryStore {
                 allowDuplicate: allowDuplicate
             )
             errorMessage = nil
+            missingThumbnailIDs.remove(importedBook.id)
             reload()
             if importedBook.hasThumbnail,
                let thumbnail = try? vault.loadThumbnail(for: importedBook.id) {
@@ -514,6 +517,7 @@ final class LibraryStore {
         do {
             try vault.deleteBook(id: id)
             thumbnailCache.removeValue(forKey: id)
+            missingThumbnailIDs.remove(id)
             if selectedBookToOpen?.id == id {
                 selectedBookToOpen = nil
             }
@@ -545,6 +549,7 @@ final class LibraryStore {
             do {
                 try vault.deleteBook(id: id)
                 thumbnailCache.removeValue(forKey: id)
+                missingThumbnailIDs.remove(id)
                 if selectedBookToOpen?.id == id {
                     selectedBookToOpen = nil
                 }
@@ -927,6 +932,9 @@ final class LibraryStore {
         if let cached = thumbnailCache[bookID] {
             return cached
         }
+        if missingThumbnailIDs.contains(bookID) {
+            return nil
+        }
         if books.first(where: { $0.id == bookID })?.hasThumbnail == false {
             return nil
         }
@@ -935,11 +943,13 @@ final class LibraryStore {
         }
         do {
             guard let data = try vault.loadThumbnail(for: bookID) else {
+                missingThumbnailIDs.insert(bookID)
                 return nil
             }
             thumbnailCache[bookID] = data
             return data
         } catch {
+            missingThumbnailIDs.insert(bookID)
             VaultLogger.error("Failed to load decrypted thumbnail", code: "thumbnail_load")
             return nil
         }
@@ -947,6 +957,7 @@ final class LibraryStore {
 
     func resetVault() {
         thumbnailCache.removeAll()
+        missingThumbnailIDs.removeAll()
         books = []
         shelves = []
         bookmarks = []
@@ -1002,14 +1013,24 @@ final class LibraryStore {
 
     private func mutateBook(id: UUID, _ transform: (inout Book) -> Void) {
         guard let vault,
-              var book = books.first(where: { $0.id == id }) else {
+              let index = books.firstIndex(where: { $0.id == id }) else {
             return
         }
+        var book = books[index]
         transform(&book)
         do {
             try vault.updateBook(book)
-            errorMessage = nil
-            reload()
+            if books.indices.contains(index), books[index].id == id {
+                books[index] = book
+            } else if let refreshedIndex = books.firstIndex(where: { $0.id == id }) {
+                books[refreshedIndex] = book
+            }
+            if selectedBookToOpen?.id == id, selectedBookToOpen != book {
+                selectedBookToOpen = book
+            }
+            if errorMessage != nil {
+                errorMessage = nil
+            }
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to persist book update", code: "update_book")

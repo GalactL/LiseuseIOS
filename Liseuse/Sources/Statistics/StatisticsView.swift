@@ -12,6 +12,15 @@ struct StatisticsView: View {
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
+    @State private var cachedSummary: ReadingStatisticsSummary = ReadingStatisticsSummary(
+        todayDurationSeconds: 0,
+        thisWeekDurationSeconds: 0,
+        totalDurationSeconds: 0,
+        currentStreakDays: 0,
+        longestStreakDays: 0,
+        totalSessionCount: 0,
+        perBookStats: []
+    )
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -31,23 +40,24 @@ struct StatisticsView: View {
         appearanceStore.palette
     }
 
-    private var summary: ReadingStatisticsSummary {
-        ReadingStatisticsCalculator.summarize(
+    private func refreshSummary() {
+        let updatedSummary = ReadingStatisticsCalculator.summarize(
             sessions: store.readingSessions,
             books: store.books
         )
+        if updatedSummary != cachedSummary {
+            cachedSummary = updatedSummary
+        }
     }
 
     var body: some View {
-        let currentSummary = summary
-
         ZStack {
             LiquidGlassCanvasBackground(palette: palette)
 
-            if currentSummary.isEmpty {
+            if cachedSummary.isEmpty {
                 emptyStateView
             } else {
-                populatedContent(summary: currentSummary)
+                populatedContent(summary: cachedSummary)
             }
         }
         .navigationTitle(AppSection.statistiques.title)
@@ -55,11 +65,18 @@ struct StatisticsView: View {
         .fullScreenCover(item: $bookToOpen) { book in
             readerDestination(for: book)
         }
+        .onAppear {
+            refreshSummary()
+        }
+        .onChange(of: store.readingSessions) { _, _ in
+            refreshSummary()
+        }
         .onChange(of: store.books) { _, updatedBooks in
             if let openBook = bookToOpen,
                !updatedBooks.contains(where: { $0.id == openBook.id }) {
                 bookToOpen = nil
             }
+            refreshSummary()
         }
     }
 
