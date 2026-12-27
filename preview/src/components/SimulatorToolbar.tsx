@@ -248,15 +248,19 @@ export function SimulatorToolbar({
 
         <button
           type="button"
-          className="lg-pressable"
+          data-testid="toolbar-reset-demo"
+          className="lg-glass lg-pressable"
           onClick={onResetDemo}
           style={{
             padding: '6px 12px',
             borderRadius: GLASS_RADII.pill,
-            border: `1px solid ${theme.glassBorder}`,
-            backgroundColor: theme.glassBg,
-            boxShadow:
-              theme.mode === 'light'
+            border: `1px solid ${
+              reducedGlass ? theme.reducedTransparencyBorder : theme.glassBorder
+            }`,
+            backgroundColor: reducedGlass ? theme.reducedTransparencyCardBg : theme.glassBg,
+            boxShadow: reducedGlass
+              ? 'none'
+              : theme.mode === 'light'
                 ? `${theme.insetHighlight}, 0 1px 3px rgba(15, 23, 42, 0.06)`
                 : `${theme.insetHighlight}, 0 2px 6px rgba(0, 0, 0, 0.28)`,
             color: theme.textPrimary,

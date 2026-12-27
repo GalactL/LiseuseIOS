@@ -101,6 +101,7 @@ export function ReaderNavigationSheet({
             minHeight: 0,
             '--lg-focus-ring': readerGlass.accentText,
             '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+            '--lg-reader-fallback-border': readerGlass.hairline,
           } as React.CSSProperties
         }
       >

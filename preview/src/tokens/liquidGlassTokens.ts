@@ -421,8 +421,8 @@ export function getGlassActivePillStyle(
   return {
     background:
       tokens.mode === 'light'
-        ? 'linear-gradient(180deg, rgba(16, 120, 240, 0.94) 0%, rgba(0, 96, 208, 0.96) 100%)'
-        : 'linear-gradient(180deg, rgba(24, 134, 255, 0.92) 0%, rgba(0, 102, 224, 0.94) 100%)',
+        ? 'linear-gradient(180deg, rgba(0, 102, 214, 0.96) 0%, rgba(0, 82, 184, 0.98) 100%)'
+        : 'linear-gradient(180deg, rgba(0, 104, 224, 0.96) 0%, rgba(0, 86, 196, 0.98) 100%)',
     color: tokens.accentButtonText,
     border: `1px solid ${
       tokens.mode === 'light' ? 'rgba(255, 255, 255, 0.38)' : 'rgba(140, 215, 255, 0.36)'
@@ -431,6 +431,33 @@ export function getGlassActivePillStyle(
       tokens.mode === 'light'
         ? 'inset 0 1px 0 rgba(255, 255, 255, 0.44), 0 4px 14px rgba(0, 102, 214, 0.28)'
         : 'inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 16px rgba(10, 132, 255, 0.36)',
+  };
+}
+
+export function getReaderActivePillStyle(
+  tokens: ReaderGlassTokens,
+  reducedGlass = false
+): React.CSSProperties {
+  if (reducedGlass) {
+    return {
+      border: '1px solid transparent',
+      background: tokens.accentButtonBg,
+      color: tokens.accentButtonText,
+      boxShadow: 'none',
+    };
+  }
+
+  return {
+    border: tokens.isDark
+      ? '1px solid rgba(140, 215, 255, 0.36)'
+      : '1px solid rgba(255, 255, 255, 0.36)',
+    background: tokens.isDark
+      ? 'linear-gradient(180deg, rgba(0, 104, 224, 0.96) 0%, rgba(0, 86, 196, 0.98) 100%)'
+      : 'linear-gradient(180deg, rgba(0, 102, 214, 0.96) 0%, rgba(0, 82, 184, 0.98) 100%)',
+    color: tokens.accentButtonText,
+    boxShadow: tokens.isDark
+      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 14px rgba(10, 132, 255, 0.34)'
+      : 'inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 4px 12px rgba(0, 102, 214, 0.28)',
   };
 }
 

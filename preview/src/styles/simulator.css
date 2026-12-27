@@ -424,6 +424,7 @@ input[type="range"].ios-slider::-moz-range-thumb {
 
 [data-reduced-glass="true"] .lg-glass-reader {
   background: var(--lg-reader-fallback, var(--lg-fallback-card)) !important;
+  border-color: var(--lg-reader-fallback-border, var(--lg-fallback-border)) !important;
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -457,6 +458,7 @@ input[type="range"].ios-slider::-moz-range-thumb {
 
   .lg-glass-reader {
     background: var(--lg-reader-fallback, var(--lg-fallback-card)) !important;
+    border-color: var(--lg-reader-fallback-border, var(--lg-fallback-border)) !important;
   }
 }
 
@@ -472,6 +474,7 @@ input[type="range"].ios-slider::-moz-range-thumb {
     animation: none !important;
   }
 
+  .lg-tab-bubble-slider,
   .lg-tab-bubble-slide,
   .lg-tab-bubble-lens,
   .lg-tab-track {

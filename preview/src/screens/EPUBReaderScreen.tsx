@@ -787,6 +787,7 @@ export function EPUBReaderScreen({
           transition: 'background-color 200ms ease, color 200ms ease',
           '--lg-focus-ring': readerGlass.accentText,
           '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+          '--lg-reader-fallback-border': readerGlass.hairline,
         } as React.CSSProperties
       }
     >

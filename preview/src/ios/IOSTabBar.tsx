@@ -63,6 +63,7 @@ export function IOSTabBar({
   const [bloomKey, setBloomKey] = useState(0);
 
   const bloomTimerRef = useRef<number | null>(null);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const scrubRef = useRef<{
     pointerId: number;
@@ -77,6 +78,9 @@ export function IOSTabBar({
     return () => {
       if (bloomTimerRef.current !== null) {
         window.clearTimeout(bloomTimerRef.current);
+      }
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
       }
     };
   }, []);
@@ -144,6 +148,13 @@ export function IOSTabBar({
       e.currentTarget.releasePointerCapture?.(e.pointerId);
       if (commit) {
         suppressNextClickRef.current = true;
+        if (suppressClickTimerRef.current !== null) {
+          window.clearTimeout(suppressClickTimerRef.current);
+        }
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickTimerRef.current = null;
+          suppressNextClickRef.current = false;
+        }, 0);
         const localX = e.clientX - g.rectLeft;
         const progress = scrubProgressFromPointer(localX, g.rectWidth, APP_TAB_ORDER.length);
         const targetIdx = nearestTabIndex(progress, APP_TAB_ORDER.length);
@@ -155,14 +166,27 @@ export function IOSTabBar({
     }
   };
 
+  const handleNavClickCapture = (e: React.MouseEvent<HTMLElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
   const activeIndex = Math.max(0, APP_TAB_ORDER.indexOf(activeTab));
   const isMoving = Boolean(isDragging) || isScrubbing;
-  const currentProgress =
+  const rawProgress =
     isScrubbing && scrubProgress !== null
       ? scrubProgress
       : dragProgress !== null && dragProgress !== undefined
         ? dragProgress
         : activeIndex;
+  const currentProgress = Math.min(Math.max(rawProgress, 0), APP_TABS.length - 1);
 
   const effectiveBubbleAnim: 'bloom' | 'slide' | 'idle' = isMoving
     ? 'slide'
@@ -193,6 +217,7 @@ export function IOSTabBar({
         role="tablist"
         aria-label="Navigation principale"
         className="lg-glass-nav"
+        onClickCapture={handleNavClickCapture}
         onPointerDown={handleNavPointerDown}
         onPointerMove={handleNavPointerMove}
         onPointerUp={(e) => finishScrub(e, true)}
@@ -222,6 +247,8 @@ export function IOSTabBar({
             bottom: 4,
             left: 4,
             right: 4,
+            borderRadius: 28,
+            overflow: 'hidden',
             pointerEvents: 'none',
             zIndex: 0,
           }}
@@ -230,6 +257,7 @@ export function IOSTabBar({
             data-testid="ios-tabbar-bubble"
             data-bubble-anim={effectiveBubbleAnim}
             data-progress={currentProgress.toFixed(3)}
+            className="lg-tab-bubble-slider"
             style={{
               width: '25%',
               height: '100%',
@@ -288,10 +316,6 @@ export function IOSTabBar({
               aria-label={tab.label}
               className="lg-pressable"
               onClick={() => {
-                if (suppressNextClickRef.current) {
-                  suppressNextClickRef.current = false;
-                  return;
-                }
                 triggerBloom();
                 onSelectTab(tab.id);
               }}

@@ -40,7 +40,7 @@ function isSwipeBlockedByTarget(
   target: EventTarget | null,
   viewportBoundary: HTMLElement
 ): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!(target instanceof Element)) return false;
 
   if (
     target.closest(
@@ -50,7 +50,11 @@ function isSwipeBlockedByTarget(
     return true;
   }
 
-  let node: HTMLElement | null = target;
+  let cursor: Element | null = target;
+  while (cursor && !(cursor instanceof HTMLElement)) {
+    cursor = cursor.parentElement;
+  }
+  let node: HTMLElement | null = cursor;
   while (node && node !== viewportBoundary) {
     if (node.dataset.tabTrack === 'true') break;
     if (node.classList.contains('ios-scroll-x')) return true;

@@ -2,6 +2,14 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiseuseSimulatorShell } from '../src/App';
+
+async function readSimulatorCss(): Promise<string> {
+  const fsSpecifier = 'node:fs';
+  const fsModule = (await import(/* @vite-ignore */ fsSpecifier)) as {
+    readFileSync: (filePath: string, encoding: string) => string;
+  };
+  return fsModule.readFileSync('src/styles/simulator.css', 'utf8');
+}
 import {
   clearSessionPersistence,
   LiseuseStoreProvider,
@@ -431,5 +439,162 @@ describe('Navigation swipe, Liquid Glass bubble & Effet verre réduit UI integra
     });
     expect(reloadedRoot.getAttribute('data-reduced-glass')).toBe('false');
     expect(reloadedPill.textContent).toContain('Verre : Complet');
+  });
+
+  it('does not swallow the next direct tab click after scrubbing across the tab bar', () => {
+    vi.useFakeTimers();
+    try {
+      const bubble = container.querySelector('[data-testid="ios-tabbar-bubble"]') as HTMLElement;
+      const track = container.querySelector('[data-testid="tab-swipe-track"]') as HTMLElement;
+      const tabBar = container.querySelector('nav[role="tablist"]') as HTMLElement;
+      const sourcesBtn = container.querySelector(
+        'button[role="tab"][aria-label="Sources"]'
+      ) as HTMLElement;
+
+      tabBar.getBoundingClientRect = mockRect(400, 62, 0, 760);
+
+      // Scrub across tab bar from Bibliothèque (50) to Réglages (350) without firing a synthesized click
+      act(() => {
+        tabBar.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 790 })
+        );
+        tabBar.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 350, clientY: 790 })
+        );
+        tabBar.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 350, clientY: 790 })
+        );
+      });
+      expect(track.getAttribute('data-active-tab')).toBe('reglages');
+      expect(bubble.getAttribute('data-bubble-anim')).toBe('idle');
+
+      // Flush the 0ms suppression reset timer (simulating next macrotask user interaction)
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+
+      // Immediately clicking another tab button must switch tabs and trigger bloom
+      act(() => {
+        sourcesBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(track.getAttribute('data-active-tab')).toBe('sources');
+      expect(bubble.getAttribute('data-bubble-anim')).toBe('bloom');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies lg-tab-bubble-slider and disables its transition under prefers-reduced-motion: reduce', async () => {
+    const bubble = container.querySelector('[data-testid="ios-tabbar-bubble"]') as HTMLElement;
+    expect(bubble).not.toBeNull();
+    expect(bubble.classList.contains('lg-tab-bubble-slider')).toBe(true);
+
+    const simulatorCss = await readSimulatorCss();
+    const reducedMotionIdx = simulatorCss.indexOf('@media (prefers-reduced-motion: reduce)');
+    expect(reducedMotionIdx).toBeGreaterThan(-1);
+    const reducedMotionBlock = simulatorCss.slice(reducedMotionIdx);
+    expect(reducedMotionBlock).toMatch(
+      /\.lg-tab-bubble-slider[\s\S]*?transition:\s*none\s*!important;/
+    );
+  });
+
+  it('blocks tab swipe when dragging starts on an SVGElement inside [data-horizontal-scroll="true"]', () => {
+    const track = container.querySelector('[data-testid="tab-swipe-track"]') as HTMLElement;
+    const viewport = container.querySelector('[data-testid="tab-swipe-viewport"]') as HTMLElement;
+    const filterStrip = container.querySelector(
+      '[data-testid="library-filter-strip"]'
+    ) as HTMLElement;
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const svgPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.appendChild(svgPath);
+    filterStrip.appendChild(svg);
+
+    try {
+      viewport.getBoundingClientRect = mockRect(400, 700, 0, 0);
+      act(() => {
+        svgPath.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 320, clientY: 220 })
+        );
+        viewport.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 80, clientY: 220 })
+        );
+        viewport.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 80, clientY: 220 })
+        );
+      });
+      expect(track.getAttribute('data-active-tab')).toBe('bibliotheque');
+    } finally {
+      svg.remove();
+    }
+  });
+
+  it('clamps the Liquid Glass bubble within [0, 3] and clips its track during edge rubber-band overscroll', () => {
+    const bubble = container.querySelector('[data-testid="ios-tabbar-bubble"]') as HTMLElement;
+    const bubbleTrack = bubble.parentElement as HTMLElement;
+    const viewport = container.querySelector('[data-testid="tab-swipe-viewport"]') as HTMLElement;
+    const reglagesBtn = container.querySelector(
+      'button[role="tab"][aria-label="Réglages"]'
+    ) as HTMLElement;
+
+    expect(bubbleTrack.style.overflow).toBe('hidden');
+
+    // Left edge overscroll on tab 0 (drag right: dx = +200)
+    viewport.getBoundingClientRect = mockRect(400, 700, 0, 0);
+    act(() => {
+      viewport.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 100, clientY: 300 })
+      );
+      viewport.dispatchEvent(
+        new MouseEvent('pointermove', { bubbles: true, clientX: 300, clientY: 300 })
+      );
+    });
+    expect(Number(bubble.getAttribute('data-progress'))).toBe(0);
+    expect(bubble.style.transform).toBe('translate3d(0%, 0, 0)');
+    act(() => {
+      viewport.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 300, clientY: 300 })
+      );
+    });
+
+    // Right edge overscroll on tab 3 (drag left: dx = -200)
+    act(() => {
+      reglagesBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    act(() => {
+      viewport.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 300, clientY: 300 })
+      );
+      viewport.dispatchEvent(
+        new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 300 })
+      );
+    });
+    expect(Number(bubble.getAttribute('data-progress'))).toBe(3);
+    expect(bubble.style.transform).toBe('translate3d(300%, 0, 0)');
+    act(() => {
+      viewport.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 100, clientY: 300 })
+      );
+    });
+  });
+
+  it('keeps SimulatorToolbar reset button and reader glass borders consistent in reduced-glass mode', async () => {
+    const resetBtn = container.querySelector(
+      '[data-testid="toolbar-reset-demo"]'
+    ) as HTMLButtonElement;
+    const toolbarPill = container.querySelector(
+      '[data-testid="toolbar-reduced-glass-toggle"]'
+    ) as HTMLButtonElement;
+
+    expect(resetBtn).not.toBeNull();
+    expect(resetBtn.classList.contains('lg-glass')).toBe(true);
+
+    act(() => {
+      toolbarPill.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(resetBtn.style.boxShadow).toBe('none');
+
+    const simulatorCss = await readSimulatorCss();
+    expect(simulatorCss).toContain('var(--lg-reader-fallback-border, var(--lg-fallback-border))');
   });
 });

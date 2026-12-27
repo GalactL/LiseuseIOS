@@ -9,8 +9,10 @@ import {
 import {
   GLASS_BLUR,
   GLASS_RADII,
+  getGlassActivePillStyle,
   getGlassHeaderStyle,
   getGlassSurfaceStyle,
+  getReaderActivePillStyle,
   getReaderGlassStyle,
   getTabBarBottomOffset,
   getTabBarScrollClearance,
@@ -327,6 +329,46 @@ describe('iOS Liquid Glass Design Tokens', () => {
       expect(
         contrastRatio(parseColor(rt.accentButtonText).rgb, parseColor(rt.accentButtonBg).rgb)
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('maintains WCAG AA (>= 4.5:1) contrast on every gradient stop of active glass pills in Light, Dark, and Reader themes', () => {
+    const extractRgbaStops = (gradient: unknown): string[] => {
+      expect(typeof gradient).toBe('string');
+      const matches = String(gradient).match(/rgba?\([^)]+\)/gi);
+      expect(matches && matches.length).toBeGreaterThanOrEqual(2);
+      return matches ?? [];
+    };
+
+    for (const mode of ['light', 'dark'] as const) {
+      const t = LIQUID_GLASS_THEMES[mode];
+      const pill = getGlassActivePillStyle(t, false);
+      const stops = extractRgbaStops(pill.background);
+      const backdrops = mode === 'light' ? [t.canvasBg, '#FFFFFF'] : [t.canvasBg, '#20232C'];
+      for (const stop of stops) {
+        for (const backdrop of backdrops) {
+          const composited = compositeOver(stop, backdrop);
+          expect(contrastRatio(parseColor(t.accentButtonText).rgb, composited)).toBeGreaterThanOrEqual(
+            4.5
+          );
+        }
+      }
+    }
+
+    for (const readerThemeId of ['papier', 'sepia', 'nuit'] as const) {
+      const rt = READER_GLASS_THEMES[readerThemeId];
+      const pill = getReaderActivePillStyle(rt, false);
+      const stops = extractRgbaStops(pill.background);
+      const baseBg = READING_THEMES[readerThemeId].background;
+      const backdrops = rt.isDark ? [baseBg, '#222220'] : [baseBg, '#FFFFFF'];
+      for (const stop of stops) {
+        for (const backdrop of backdrops) {
+          const composited = compositeOver(stop, backdrop);
+          expect(
+            contrastRatio(parseColor(rt.accentButtonText).rgb, composited)
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
   });
 });

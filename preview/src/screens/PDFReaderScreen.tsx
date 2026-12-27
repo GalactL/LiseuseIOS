@@ -7,6 +7,7 @@ import { EDITORIAL_PALETTE, READING_THEMES } from '../tokens/editorialTokens';
 import {
   GLASS_RADII,
   READER_GLASS_THEMES,
+  getReaderActivePillStyle,
   getReaderGlassStyle,
 } from '../tokens/liquidGlassTokens';
 import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
@@ -432,6 +433,7 @@ export function PDFReaderScreen({
           transition: 'background-color 200ms ease, color 200ms ease',
           '--lg-focus-ring': readerGlass.accentText,
           '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+          '--lg-reader-fallback-border': readerGlass.hairline,
         } as React.CSSProperties
       }
     >
@@ -977,18 +979,7 @@ export function PDFReaderScreen({
                 padding: '5px 12px',
                 borderRadius: GLASS_RADII.pill,
                 ...(settings.autoCropMargins
-                  ? {
-                      border: reducedGlass
-                        ? '1px solid transparent'
-                        : '1px solid rgba(255, 255, 255, 0.36)',
-                      background: reducedGlass
-                        ? readerGlass.accentButtonBg
-                        : 'linear-gradient(180deg, rgba(18, 124, 244, 0.94) 0%, rgba(0, 96, 210, 0.96) 100%)',
-                      color: readerGlass.accentButtonText,
-                      boxShadow: reducedGlass
-                        ? 'none'
-                        : 'inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 4px 12px rgba(0, 102, 214, 0.28)',
-                    }
+                  ? getReaderActivePillStyle(readerGlass, reducedGlass)
                   : {
                       ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
                       color: readerGlass.textPrimary,

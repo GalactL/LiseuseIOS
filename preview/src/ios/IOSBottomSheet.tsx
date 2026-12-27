@@ -153,7 +153,10 @@ export function IOSBottomSheet({
                 ? `iosSheetRise ${GLASS_MOTION.sheetSpring}`
                 : undefined,
             ...(readerGlass
-              ? { '--lg-reader-fallback': readerGlass.reducedTransparencyBg }
+              ? {
+                  '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+                  '--lg-reader-fallback-border': readerGlass.hairline,
+                }
               : {}),
           } as React.CSSProperties
         }
