@@ -1658,7 +1658,7 @@ extension EPUBPageWebView {
             })(\(jsonPayload));
             """
 
-            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
+            webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
         }
 
         func turnToNextPage() {
@@ -2068,7 +2068,7 @@ extension EPUBPageWebView {
               return true;
             })(\(jsonPayload));
             """
-            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
+            webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
         }
 
         private func clearPinchScalePreview() {
@@ -2091,7 +2091,7 @@ extension EPUBPageWebView {
               return true;
             })(\(jsonPayload));
             """
-            webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient, completionHandler: nil)
+            webView.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
         }
 
         @objc private func handleSwipeLeft(_ recognizer: UISwipeGestureRecognizer) {
