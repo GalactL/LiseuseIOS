@@ -277,9 +277,24 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
 }
 
 @MainActor
+private final class TransparentTabHostingController<Content: View>: UIHostingController<Content> {
+    var onLayoutOrAppear: (() -> Void)?
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        onLayoutOrAppear?()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onLayoutOrAppear?()
+    }
+}
+
+@MainActor
 final class TabPagerViewController<PageContent: View>: UIViewController, UIScrollViewDelegate {
     let scrollView = TabPagerScrollView()
-    private var hostingControllers: [UIHostingController<PageContent>] = []
+    private var hostingControllers: [TransparentTabHostingController<PageContent>] = []
 
     private var currentCommittedIndex: Int
     private var lastObservedSelectedIndex: Int
@@ -291,6 +306,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     private var isUserInteracting: Bool = false
     private var isProgrammaticScrollAnimating: Bool = false
     private var isRecoveryCheckScheduled: Bool = false
+    private var isConfiguringHostedNavigationControllers: Bool = false
+    private var observedTransitionCoordinatorID: ObjectIdentifier? = nil
     private var interactionEpoch: UInt64 = 0
 
     private var lastRootViewSelectedIndex: Int? = nil
@@ -324,10 +341,16 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         super.init(nibName: nil, bundle: nil)
 
         self.hostingControllers = (0..<safeCount).map { index in
-            let hostingController = UIHostingController(rootView: pageContent(index))
+            let hostingController = TransparentTabHostingController(rootView: pageContent(index))
             hostingController.view.backgroundColor = .clear
             hostingController.view.isOpaque = false
             hostingController.view.autoresizingMask = []
+            hostingController.onLayoutOrAppear = { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.configureHostedNavigationControllers(isSwipeEnabled: self.scrollView.isSwipeEnabled)
+            }
             return hostingController
         }
     }
@@ -364,14 +387,13 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        configureHostedNavigationControllers(isSwipeEnabled: scrollView.isSwipeEnabled)
-
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0 else {
             return
         }
 
         guard bounds.size != lastLayoutSize else {
+            configureHostedNavigationControllers(isSwipeEnabled: scrollView.isSwipeEnabled)
             return
         }
 
@@ -394,6 +416,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
                 height: pageHeight
             )
         }
+
+        configureHostedNavigationControllers(isSwipeEnabled: scrollView.isSwipeEnabled)
 
         lastLayoutSize = bounds.size
         isProgrammaticScrollAnimating = false
@@ -634,6 +658,12 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     // MARK: - Helpers
 
     private func configureHostedNavigationControllers(isSwipeEnabled: Bool) {
+        guard !isConfiguringHostedNavigationControllers else {
+            return
+        }
+        isConfiguringHostedNavigationControllers = true
+        defer { isConfiguringHostedNavigationControllers = false }
+
         for hostingController in hostingControllers {
             if hostingController.isViewLoaded {
                 makeViewTransparentIfNeeded(hostingController.view)
@@ -663,26 +693,61 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     }
 
     private func clearNavigationRootContainers(in navController: UINavigationController) {
+        if let coordinator = navController.transitionCoordinator {
+            let coordinatorID = ObjectIdentifier(coordinator as AnyObject)
+            if observedTransitionCoordinatorID != coordinatorID {
+                observedTransitionCoordinatorID = coordinatorID
+                coordinator.animate(alongsideTransition: nil) { [weak self, weak navController] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else {
+                            return
+                        }
+                        if self.observedTransitionCoordinatorID == coordinatorID {
+                            self.observedTransitionCoordinatorID = nil
+                        }
+                        guard let navController else {
+                            return
+                        }
+                        self.applyNavigationRootTransparency(in: navController)
+                    }
+                }
+            }
+        }
+
+        applyNavigationRootTransparency(in: navController)
+    }
+
+    private func applyNavigationRootTransparency(in navController: UINavigationController) {
         guard navController.viewControllers.count <= 1 else {
             return
         }
 
         if navController.isViewLoaded {
             makeViewTransparentIfNeeded(navController.view)
-
-            // Clear UINavigationTransitionView and its immediate UIViewControllerWrapperView
-            // wrappers (max depth 2) without touching bars, scroll views, controls, or glass effects.
-            for subview in navController.view.subviews where isEligibleNavigationWrapperView(subview) {
-                makeViewTransparentIfNeeded(subview)
-                for wrapperSubview in subview.subviews where isEligibleNavigationWrapperView(wrapperSubview) {
-                    makeViewTransparentIfNeeded(wrapperSubview)
-                }
-            }
         }
 
         if let rootViewController = navController.viewControllers.first,
-           rootViewController.isViewLoaded {
-            makeViewTransparentIfNeeded(rootViewController.view)
+           rootViewController.isViewLoaded,
+           let rootView = rootViewController.view {
+            if isEligibleNavigationWrapperView(rootView) {
+                makeViewTransparentIfNeeded(rootView)
+            }
+
+            // Walk upward from the root VC's view to navController.view, clearing every
+            // intermediate UIKit wrapper view regardless of iOS 26 hierarchy depth,
+            // without ever touching sibling UINavigationBar / UIToolbar / UIScrollView.
+            if navController.isViewLoaded, rootView.isDescendant(of: navController.view) {
+                var ancestor = rootView.superview
+                while let view = ancestor {
+                    if view === navController.view {
+                        break
+                    }
+                    if isEligibleNavigationWrapperView(view) {
+                        makeViewTransparentIfNeeded(view)
+                    }
+                    ancestor = view.superview
+                }
+            }
         }
     }
 

@@ -169,21 +169,7 @@ struct LibraryView: View {
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        exitSelectionMode()
-                    } label: {
-                        Text("Terminer")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.accentButtonText)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule()
-                                    .fill(palette.accentButtonBg)
-                            )
-                            .liquidGlassAccentCapsuleRim(palette: palette)
-                    }
-                    .buttonStyle(.plain)
+                    selectionDoneToolbarButton
                 }
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -401,6 +387,41 @@ struct LibraryView: View {
     // MARK: - Glass Toolbar Icon
 
     @ViewBuilder
+    private var selectionDoneToolbarButton: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button("Terminer") {
+                exitSelectionMode()
+            }
+            .fontWeight(.semibold)
+            .tint(palette.accentFill)
+        } else {
+            legacySelectionDoneToolbarButton
+        }
+        #else
+        legacySelectionDoneToolbarButton
+        #endif
+    }
+
+    private var legacySelectionDoneToolbarButton: some View {
+        Button {
+            exitSelectionMode()
+        } label: {
+            Text("Terminer")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.accentButtonText)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule()
+                        .fill(palette.accentButtonBg)
+                )
+                .liquidGlassAccentCapsuleRim(palette: palette)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
     private func glassToolbarCircleIcon(
         systemName: String,
         tint: Color,
@@ -466,7 +487,7 @@ struct LibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(24)
             .liquidGlassSurface(
-                .elevated,
+                .card,
                 cornerRadius: LiquidGlassRadii.heroCard,
                 palette: palette
             )
@@ -527,7 +548,7 @@ struct LibraryView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 30)
             .liquidGlassSurface(
-                .elevated,
+                .card,
                 cornerRadius: LiquidGlassRadii.heroCard,
                 palette: palette
             )
@@ -705,7 +726,7 @@ struct LibraryView: View {
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassSurface(
-                .elevated,
+                .card,
                 cornerRadius: LiquidGlassRadii.heroCard,
                 palette: palette
             )
@@ -903,7 +924,7 @@ struct LibraryView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 26)
         .liquidGlassSurface(
-            .elevated,
+            .card,
             cornerRadius: LiquidGlassRadii.heroCard,
             palette: palette
         )
@@ -1250,7 +1271,7 @@ struct LibraryView: View {
         .padding(.horizontal, 7)
         .frame(maxWidth: LiquidGlassRadii.selectionBarMaxWidth)
         .frame(height: LiquidGlassRadii.selectionBarHeight)
-        .liquidGlassCapsule(.elevated, palette: palette)
+        .liquidGlassCapsule(.floatingBar, palette: palette, interactive: true)
     }
 
     // MARK: - Per-Book Unified Action Trigger

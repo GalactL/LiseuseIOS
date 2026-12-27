@@ -156,12 +156,12 @@ struct LiquidGlassPalette: Equatable, Sendable {
 
     static let light = LiquidGlassPalette(
         mode: .light,
-        canvasBg: hexColor(0xDCE8FA),
-        canvasBaseBottom: hexColor(0xEEF4FD),
+        canvasBg: hexColor(0xE6ECF4),
+        canvasBaseBottom: hexColor(0xE6ECF4),
         haloBlue: hexColor(0x2F8CFF, opacity: 0.44),
         haloWarm: hexColor(0x8B6FF8, opacity: 0.36),
         haloAccent: hexColor(0x30C5FF, opacity: 0.34),
-        glassTint: srgbColor(255, 255, 255, opacity: 0.12),
+        glassTint: srgbColor(255, 255, 255, opacity: 0.20),
         glassElevatedTint: hexColor(0xFFFFFF, opacity: 0.30),
         glassNavTint: hexColor(0xFAFCFF, opacity: 0.26),
         glassSubtleBg: hexColor(0x1C1C1E, opacity: 0.055),
@@ -205,12 +205,12 @@ struct LiquidGlassPalette: Equatable, Sendable {
 
     static let dark = LiquidGlassPalette(
         mode: .dark,
-        canvasBg: hexColor(0x060914),
-        canvasBaseBottom: hexColor(0x0C1222),
+        canvasBg: hexColor(0x0E1117),
+        canvasBaseBottom: hexColor(0x0E1117),
         haloBlue: hexColor(0x1D7AFC, opacity: 0.48),
         haloWarm: hexColor(0x6E56F5, opacity: 0.38),
         haloAccent: hexColor(0x00B8E6, opacity: 0.30),
-        glassTint: srgbColor(36, 42, 56, opacity: 0.16),
+        glassTint: srgbColor(36, 42, 56, opacity: 0.24),
         glassElevatedTint: srgbColor(30, 36, 50, opacity: 0.32),
         glassNavTint: srgbColor(24, 30, 44, opacity: 0.28),
         glassSubtleBg: srgbColor(255, 255, 255, opacity: 0.08),
@@ -225,7 +225,7 @@ struct LiquidGlassPalette: Equatable, Sendable {
         insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.28),
         shadowColor: srgbColor(0, 0, 0, opacity: 0.48),
         reducedTransparencyBg: hexColor(0x14151A),
-        reducedTransparencyCardBg: hexColor(0x20232C),
+        reducedTransparencyCardBg: hexColor(0x222530),
         reducedTransparencyNavBg: hexColor(0x1E2028),
         reducedTransparencyActivePillBg: hexColor(0x2A3244),
         reducedTransparencyBorder: srgbColor(255, 255, 255, opacity: 0.22),
@@ -393,48 +393,16 @@ struct LiquidGlassCanvasBackground: View {
     let palette: LiquidGlassPalette
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
-    private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
-            ?? systemReduceTransparency
+    private var selectedPreset: AppBackgroundColorPreset {
+        appearanceStore?.backgroundPreset ?? .ardoise
     }
 
     var body: some View {
-        ZStack {
-            if isReducedGlass {
-                palette.reducedTransparencyBg
-            } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [palette.canvasBg, palette.canvasBaseBottom],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    RadialGradient(
-                        colors: [palette.haloBlue, palette.haloBlue.opacity(0)],
-                        center: UnitPoint(x: 0.14, y: -0.02),
-                        startRadius: 12,
-                        endRadius: 420
-                    )
-                    RadialGradient(
-                        colors: [palette.haloWarm, palette.haloWarm.opacity(0)],
-                        center: UnitPoint(x: 0.92, y: 0.20),
-                        startRadius: 12,
-                        endRadius: 380
-                    )
-                    RadialGradient(
-                        colors: [palette.haloAccent, palette.haloAccent.opacity(0)],
-                        center: UnitPoint(x: 0.46, y: 0.98),
-                        startRadius: 10,
-                        endRadius: 360
-                    )
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        selectedPreset.color(for: palette.mode)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

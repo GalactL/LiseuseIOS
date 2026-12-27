@@ -233,8 +233,8 @@ struct BookDetailsSheet: View {
                     .ignoresSafeArea()
             } else {
                 ZStack {
-                    Rectangle().fill(.regularMaterial)
-                    readerPalette.sheetTint
+                    Rectangle().fill(.ultraThinMaterial)
+                    readerPalette.cardTint
                 }
                 .ignoresSafeArea()
             }
@@ -244,8 +244,8 @@ struct BookDetailsSheet: View {
                     .ignoresSafeArea()
             } else {
                 ZStack {
-                    Rectangle().fill(.regularMaterial)
-                    appPalette.glassElevatedTint
+                    Rectangle().fill(.ultraThinMaterial)
+                    appPalette.glassTint
                 }
                 .ignoresSafeArea()
             }

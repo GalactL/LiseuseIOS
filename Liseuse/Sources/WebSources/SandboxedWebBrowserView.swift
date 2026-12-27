@@ -266,7 +266,9 @@ struct SandboxedWebBrowserView: View {
                 SandboxedWKWebViewRepresentable(
                     source: source,
                     controller: controller,
-                    canvasColor: UIColor(palette.canvasBg)
+                    canvasColor: UIColor(
+                        (appearanceStore?.backgroundPreset ?? .ardoise).color(for: palette.mode)
+                    )
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -282,6 +284,7 @@ struct SandboxedWebBrowserView: View {
                 LiquidGlassCanvasBackground(palette: palette)
             }
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Fermer") {

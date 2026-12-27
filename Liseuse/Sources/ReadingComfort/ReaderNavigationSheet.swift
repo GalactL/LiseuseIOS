@@ -33,6 +33,8 @@ struct ReaderNavigationSheet: View {
     @State private var selectedTab: ReaderNavigationTab
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(
@@ -63,6 +65,11 @@ struct ReaderNavigationSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var activeRowTintColor: Color {
@@ -146,7 +153,10 @@ struct ReaderNavigationSheet: View {
                 }
                 .navigationTitle("Navigation")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+                .readerSheetScrollHeader(
+                    opaqueColor: theme.backgroundColor,
+                    isReducedGlass: isReducedGlass
+                )
                 .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

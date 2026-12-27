@@ -219,6 +219,8 @@ struct PDFReaderHUDView: View {
                 isEnabled: state.pageCount > 1,
                 accessibilityLabelText: "Progression de lecture",
                 accessibilityValueText: "\(metrics.pageIndicatorText), \(metrics.percentageText)",
+                tooltipBackgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
+                tooltipBorderColor: glass.hairline,
                 onScrubChanged: { newProgress, _ in
                     guard state.pageCount > 1 else {
                         scrubbedProgress = nil
@@ -376,7 +378,15 @@ struct PDFReaderHUDView: View {
                 }
         } else {
             content
-                .readerGlassCapsule(.card, palette: glass)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(isReducedGlass ? glass.reducedTransparencyBg : glass.segmentedTrackBg)
+                }
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(glass.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
         }
     }
 }

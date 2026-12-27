@@ -180,6 +180,10 @@ struct SettingsView: View {
 
                 hairlineDivider
 
+                backgroundPresetPicker
+
+                hairlineDivider
+
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("Effet verre réduit", isOn: reducedGlassBinding)
                         .font(.subheadline.weight(.medium))
@@ -215,6 +219,87 @@ struct SettingsView: View {
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }
+    }
+
+    private var backgroundPresetPicker: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Couleur de fond")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(AppBackgroundColorPreset.allCases) { preset in
+                    backgroundPresetButton(preset)
+                }
+            }
+
+            Text("Couleur unie appliquée en arrière-plan de l'application, adaptée aux modes Clair et Sombre.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func backgroundPresetButton(_ preset: AppBackgroundColorPreset) -> some View {
+        let isSelected = appearanceStore.backgroundPreset == preset
+        let swatch = preset.swatchColor(for: appearanceStore.mode)
+        let checkmarkColor: Color = palette.isDark ? .white : palette.textPrimary
+
+        return Button {
+            if reduceMotion {
+                appearanceStore.backgroundPreset = preset
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    appearanceStore.backgroundPreset = preset
+                }
+            }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(palette.accentFill, lineWidth: 2.5)
+                            .frame(width: 44, height: 44)
+                    }
+
+                    Circle()
+                        .fill(swatch)
+                        .frame(width: 36, height: 36)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.24)
+                                        : Color.black.opacity(0.14),
+                                    lineWidth: 1
+                                )
+                        }
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(checkmarkColor)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(width: 44, height: 44)
+
+                Text(preset.displayName)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Couleur de fond \(preset.displayName)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Applique la couleur unie \(preset.displayName) à l'arrière-plan de l'application")
     }
 
     private func appearanceModeButton(

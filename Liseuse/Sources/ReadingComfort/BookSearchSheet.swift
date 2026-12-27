@@ -16,7 +16,9 @@ struct BookSearchSheet: View {
 
     @FocusState private var isSearchFieldFocused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     init(
         theme: ReadingTheme,
@@ -32,6 +34,11 @@ struct BookSearchSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var matchHighlightBackground: Color {
@@ -68,7 +75,10 @@ struct BookSearchSheet: View {
                 }
                 .navigationTitle("Rechercher")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+                .readerSheetScrollHeader(
+                    opaqueColor: theme.backgroundColor,
+                    isReducedGlass: isReducedGlass
+                )
                 .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

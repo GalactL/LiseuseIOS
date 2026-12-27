@@ -185,7 +185,7 @@ struct WebSourcesView: View {
             .accessibilityLabel("Fermer la confirmation d'import")
         }
         .padding(14)
-        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
     }
 
     private func errorBanner(message: String) -> some View {
@@ -214,7 +214,7 @@ struct WebSourcesView: View {
             .accessibilityLabel("Fermer le message d'erreur")
         }
         .padding(14)
-        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         .overlay(
             RoundedRectangle(cornerRadius: LiquidGlassRadii.sectionCard, style: .continuous)
                 .stroke(palette.destructive.opacity(0.40), lineWidth: 1)

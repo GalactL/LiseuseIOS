@@ -11,6 +11,8 @@ struct ChapterScrubberView: View {
     let isEnabled: Bool
     let accessibilityLabelText: String
     let accessibilityValueText: String
+    let tooltipBackgroundColor: Color?
+    let tooltipBorderColor: Color?
     let onScrubChanged: (Double, ChapterScrubberSegment?) -> Void
     let onScrubEnded: (Double, ChapterScrubberSegment?) -> Void
 
@@ -50,6 +52,8 @@ struct ChapterScrubberView: View {
         isEnabled: Bool = true,
         accessibilityLabelText: String = "Progression de lecture",
         accessibilityValueText: String = "",
+        tooltipBackgroundColor: Color? = nil,
+        tooltipBorderColor: Color? = nil,
         onScrubChanged: @escaping (Double, ChapterScrubberSegment?) -> Void,
         onScrubEnded: @escaping (Double, ChapterScrubberSegment?) -> Void
     ) {
@@ -62,6 +66,8 @@ struct ChapterScrubberView: View {
         self.isEnabled = isEnabled
         self.accessibilityLabelText = accessibilityLabelText
         self.accessibilityValueText = accessibilityValueText
+        self.tooltipBackgroundColor = tooltipBackgroundColor
+        self.tooltipBorderColor = tooltipBorderColor
         self.onScrubChanged = onScrubChanged
         self.onScrubEnded = onScrubEnded
 
@@ -149,7 +155,10 @@ struct ChapterScrubberView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background {
-                        if isReducedGlass {
+                        if let tooltipBackgroundColor {
+                            Capsule(style: .continuous)
+                                .fill(tooltipBackgroundColor)
+                        } else if isReducedGlass {
                             Capsule(style: .continuous)
                                 .fill(tooltipPalette.reducedTransparencyCardBg)
                         } else {
@@ -160,10 +169,11 @@ struct ChapterScrubberView: View {
                     .overlay {
                         Capsule(style: .continuous)
                             .strokeBorder(
-                                isReducedGlass
-                                    ? tooltipPalette.reducedTransparencyBorder
-                                    : secondaryTextColor.opacity(0.24),
-                                lineWidth: isReducedGlass ? 1 : 0.75
+                                tooltipBorderColor
+                                    ?? (isReducedGlass
+                                        ? tooltipPalette.reducedTransparencyBorder
+                                        : secondaryTextColor.opacity(0.24)),
+                                lineWidth: (tooltipBorderColor != nil || isReducedGlass) ? 1 : 0.75
                             )
                     }
                     .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)

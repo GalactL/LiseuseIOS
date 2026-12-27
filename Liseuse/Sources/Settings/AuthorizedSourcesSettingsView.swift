@@ -29,8 +29,16 @@ struct AuthorizedSourcesSettingsView: View {
         appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
     }
 
-    private var rowBackground: Color {
-        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isReducedGlass {
+            palette.reducedTransparencyCardBg
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.glassTint
+            }
+        }
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -341,8 +349,16 @@ private struct WebSourceEditorSheet: View {
         appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
     }
 
-    private var rowBackground: Color {
-        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isReducedGlass {
+            palette.reducedTransparencyCardBg
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.glassTint
+            }
+        }
     }
 
     private var navigationTitle: String {

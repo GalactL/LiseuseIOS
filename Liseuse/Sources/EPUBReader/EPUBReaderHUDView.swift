@@ -18,6 +18,8 @@ struct EPUBReaderHUDView: View {
     @State private var isScrubbing: Bool = false
     @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
 
     init(
         state: EPUBReaderState,
@@ -45,6 +47,11 @@ struct EPUBReaderHUDView: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(state.theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var packageChapterCount: Int {
@@ -241,6 +248,8 @@ struct EPUBReaderHUDView: View {
                 isEnabled: state.chapterCount > 0,
                 accessibilityLabelText: "Progression de lecture",
                 accessibilityValueText: scrubberAccessibilityValue,
+                tooltipBackgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
+                tooltipBorderColor: glass.hairline,
                 onScrubChanged: { progress, _ in
                     guard state.chapterCount > 0 else {
                         isScrubbing = false
