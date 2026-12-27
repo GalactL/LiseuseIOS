@@ -70,7 +70,7 @@ struct WebSourcesView: View {
                         authorizedSourcesCard
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 20)
+                    .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
@@ -93,6 +93,7 @@ struct WebSourcesView: View {
         .background(Color.clear)
         .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.sources.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: WebSourcesNavigationRoute.self) { route in
             switch route {

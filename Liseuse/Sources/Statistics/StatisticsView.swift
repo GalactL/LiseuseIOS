@@ -111,6 +111,7 @@ struct StatisticsView: View {
         .background(Color.clear)
         .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.statistiques.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
         .fullScreenCover(
             item: $bookToOpen,
@@ -197,7 +198,7 @@ struct StatisticsView: View {
                         localPrivacyFooter
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 24)
+                    .padding(.top, 10)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
@@ -245,7 +246,7 @@ struct StatisticsView: View {
                         localPrivacyFooter
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 20)
+                    .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)

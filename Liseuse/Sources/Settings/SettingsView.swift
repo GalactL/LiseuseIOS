@@ -104,7 +104,7 @@ struct SettingsView: View {
                         securitySection
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                    .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
@@ -126,6 +126,7 @@ struct SettingsView: View {
         .background(Color.clear)
         .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.reglages.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: SettingsNavigationRoute.self) { route in
             switch route {
