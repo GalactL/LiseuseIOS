@@ -256,8 +256,11 @@ struct LibraryView: View {
             value: isSelectionMode
         )
         .onChange(of: store.books.isEmpty) { _, isEmpty in
-            if isEmpty && isSelectionMode {
-                exitSelectionMode()
+            if isEmpty {
+                store.resetFilters()
+                if isSelectionMode {
+                    exitSelectionMode()
+                }
             }
         }
         .onChange(of: store.books) { _, updatedBooks in
