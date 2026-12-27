@@ -517,6 +517,7 @@ final class LibraryStore {
         do {
             try vault.deleteBook(id: id)
             thumbnailCache.removeValue(forKey: id)
+            BookCoverImageCache.shared.removeImages(for: id)
             missingThumbnailIDs.remove(id)
             if selectedBookToOpen?.id == id {
                 selectedBookToOpen = nil
@@ -549,6 +550,7 @@ final class LibraryStore {
             do {
                 try vault.deleteBook(id: id)
                 thumbnailCache.removeValue(forKey: id)
+                BookCoverImageCache.shared.removeImages(for: id)
                 missingThumbnailIDs.remove(id)
                 if selectedBookToOpen?.id == id {
                     selectedBookToOpen = nil
@@ -957,6 +959,7 @@ final class LibraryStore {
 
     func resetVault() {
         thumbnailCache.removeAll()
+        BookCoverImageCache.shared.removeAll()
         missingThumbnailIDs.removeAll()
         books = []
         shelves = []

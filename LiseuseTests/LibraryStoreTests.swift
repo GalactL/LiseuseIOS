@@ -1257,6 +1257,98 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(cache.image(for: bookID, data: Data("not-an-image".utf8)))
     }
 
+    @MainActor
+    func testBookCoverImageCacheRemoveImagesAndRemoveAllEvictDecryptedBitmaps() throws {
+        let cache = BookCoverImageCache(countLimit: 10, totalCostLimit: 4 * 1024 * 1024)
+        let targetBookID = UUID()
+        let otherBookID = UUID()
+
+        let redData = try XCTUnwrap(makeSolidPNGData(color: .red, size: CGSize(width: 8, height: 12)))
+        let blueData = try XCTUnwrap(makeSolidPNGData(color: .blue, size: CGSize(width: 8, height: 12)))
+        let greenData = try XCTUnwrap(makeSolidPNGData(color: .green, size: CGSize(width: 8, height: 12)))
+
+        // Cache multiple variants for targetBookID and one for otherBookID
+        let targetVariant1 = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        let targetVariant2 = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
+        let otherImage = try XCTUnwrap(cache.image(for: otherBookID, data: greenData))
+
+        XCTAssertTrue(cache.image(for: targetBookID, data: redData) === targetVariant1)
+        XCTAssertTrue(cache.image(for: targetBookID, data: blueData) === targetVariant2)
+        XCTAssertTrue(cache.image(for: otherBookID, data: greenData) === otherImage)
+
+        // removeImages(for:) evicts all cached variants for targetBookID while keeping otherBookID cached
+        cache.removeImages(for: targetBookID)
+        let redecodedVariant1 = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        let redecodedVariant2 = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
+        XCTAssertFalse(redecodedVariant1 === targetVariant1)
+        XCTAssertFalse(redecodedVariant2 === targetVariant2)
+        XCTAssertTrue(cache.image(for: otherBookID, data: greenData) === otherImage)
+
+        // removeAll() evicts all remaining cached covers
+        cache.removeAll()
+        let redecodedOther = try XCTUnwrap(cache.image(for: otherBookID, data: greenData))
+        let redecodedTargetAfterAll = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        XCTAssertFalse(redecodedOther === otherImage)
+        XCTAssertFalse(redecodedTargetAfterAll === redecodedVariant1)
+    }
+
+    @MainActor
+    func testLibraryStoreDeleteAndResetVaultEvictSharedBookCoverImageCache() throws {
+        BookCoverImageCache.shared.removeAll()
+        defer {
+            BookCoverImageCache.shared.removeAll()
+        }
+
+        let store = makeStore()
+        let deletedBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 2, title: "Livre Supprimé"),
+                fileExtension: "pdf"
+            )
+        )
+        let batchDeletedBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 3, title: "Livre Supprimé Lot"),
+                fileExtension: "pdf"
+            )
+        )
+        let keptBook = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "Livre Conservé", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+
+        let deletedThumb = try XCTUnwrap(store.thumbnailData(for: deletedBook.id))
+        let batchDeletedThumb = try XCTUnwrap(store.thumbnailData(for: batchDeletedBook.id))
+        let keptThumb = try XCTUnwrap(store.thumbnailData(for: keptBook.id))
+
+        let cachedDeletedImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: deletedBook.id, data: deletedThumb))
+        let cachedBatchDeletedImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: batchDeletedBook.id, data: batchDeletedThumb))
+        let cachedKeptImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: keptBook.id, data: keptThumb))
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: deletedBook.id, data: deletedThumb) === cachedDeletedImage)
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: batchDeletedBook.id, data: batchDeletedThumb) === cachedBatchDeletedImage)
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: keptBook.id, data: keptThumb) === cachedKeptImage)
+
+        // deleteBook(id:) evicts the deleted book's cover while leaving other books cached
+        store.deleteBook(id: deletedBook.id)
+        let afterDeleteDeletedImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: deletedBook.id, data: deletedThumb))
+        XCTAssertFalse(afterDeleteDeletedImage === cachedDeletedImage)
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: batchDeletedBook.id, data: batchDeletedThumb) === cachedBatchDeletedImage)
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: keptBook.id, data: keptThumb) === cachedKeptImage)
+
+        // deleteBooks(ids:) evicts each deleted book's cover while leaving keptBook cached
+        store.deleteBooks(ids: Set([batchDeletedBook.id]))
+        let afterBatchDeleteImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: batchDeletedBook.id, data: batchDeletedThumb))
+        XCTAssertFalse(afterBatchDeleteImage === cachedBatchDeletedImage)
+        XCTAssertTrue(BookCoverImageCache.shared.image(for: keptBook.id, data: keptThumb) === cachedKeptImage)
+
+        // resetVault() evicts all cached covers from BookCoverImageCache.shared
+        store.resetVault()
+        let afterResetKeptImage = try XCTUnwrap(BookCoverImageCache.shared.image(for: keptBook.id, data: keptThumb))
+        XCTAssertFalse(afterResetKeptImage === cachedKeptImage)
+    }
+
     // MARK: - 14. In-Place Book Mutation & Thumbnail Miss Caching
 
     @MainActor

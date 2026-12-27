@@ -279,7 +279,7 @@ extension PDFPageCanvasView {
         private var currentAutoCropEnabled: Bool = false
 
         private enum LookaheadStepDecision: Sendable {
-            case render
+            case render(UncheckedSendablePDFPageTarget)
             case skip
             case stop
         }
@@ -1106,7 +1106,8 @@ extension PDFPageCanvasView {
             around centerIndex: Int,
             excluding visibleIndices: Set<Int>
         ) {
-            guard currentAutoCropEnabled else {
+            guard currentAutoCropEnabled,
+                  state.session?.storageMode != .ephemeralFile else {
                 return
             }
 
@@ -1128,16 +1129,6 @@ extension PDFPageCanvasView {
                 return
             }
 
-            let targets: [UncheckedSendablePDFPageTarget] = lookaheadIndices.compactMap { pageIndex in
-                guard let page = document.page(at: pageIndex) else {
-                    return nil
-                }
-                return UncheckedSendablePDFPageTarget(pageIndex: pageIndex, page: page)
-            }
-            guard !targets.isEmpty else {
-                return
-            }
-
             let previousTask = lookaheadCropTask
             previousTask?.cancel()
 
@@ -1145,7 +1136,7 @@ extension PDFPageCanvasView {
             let taskID = lookaheadTaskID
             let cropper = state.marginCropper
             let generation = autoCropGeneration
-            queuedLookaheadPageIndices = Set(targets.map(\.pageIndex))
+            queuedLookaheadPageIndices = Set(lookaheadIndices)
 
             lookaheadCropTask = Task.detached(priority: .utility) { [weak self] in
                 await previousTask?.value
@@ -1153,30 +1144,28 @@ extension PDFPageCanvasView {
                     return
                 }
 
-                for target in targets {
+                for pageIndex in lookaheadIndices {
                     guard !Task.isCancelled else {
                         return
                     }
-                    let stepDecision = await MainActor.run {
+                    let cropRect: CGRect?
+                    switch await MainActor.run(body: {
                         guard let coordinator = self else {
                             return LookaheadStepDecision.stop
                         }
                         return coordinator.beginLookaheadCrop(
-                            forPageIndex: target.pageIndex,
+                            forPageIndex: pageIndex,
                             generation: generation,
                             taskID: taskID
                         )
-                    }
-                    switch stepDecision {
-                    case .render:
-                        break
+                    }) {
+                    case .render(let target):
+                        cropRect = cropper.cropRect(for: target.page, pageIndex: target.pageIndex)
                     case .skip:
                         continue
                     case .stop:
                         return
                     }
-
-                    let cropRect = cropper.cropRect(for: target.page, pageIndex: target.pageIndex)
 
                     let shouldContinue = await MainActor.run {
                         guard let coordinator = self else {
@@ -1184,7 +1173,7 @@ extension PDFPageCanvasView {
                         }
                         return coordinator.applyLookaheadCropResult(
                             cropRect,
-                            forPageIndex: target.pageIndex,
+                            forPageIndex: pageIndex,
                             generation: generation,
                             taskID: taskID
                         )
@@ -1208,6 +1197,7 @@ extension PDFPageCanvasView {
             guard autoCropGeneration == generation,
                   lookaheadTaskID == taskID,
                   currentAutoCropEnabled,
+                  state.session?.storageMode != .ephemeralFile,
                   let document = croppedDocument,
                   pdfView?.document === document else {
                 return .stop
@@ -1218,9 +1208,14 @@ extension PDFPageCanvasView {
                 return .skip
             }
 
+            guard let page = document.page(at: pageIndex) else {
+                queuedLookaheadPageIndices.remove(pageIndex)
+                return .skip
+            }
+
             inFlightLookaheadPageIndex = pageIndex
             inFlightLookaheadTaskID = taskID
-            return .render
+            return .render(UncheckedSendablePDFPageTarget(pageIndex: pageIndex, page: page))
         }
 
         private func applyLookaheadCropResult(
