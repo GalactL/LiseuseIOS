@@ -576,19 +576,15 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if tier.usesNativeLiquidGlass {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                nativeLiquidGlassBody(content)
-            } else {
-                fallbackChromeGlassBody(content)
-            }
-            #else
-            fallbackChromeGlassBody(content)
-            #endif
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            nativeLiquidGlassBody(content)
         } else {
-            crystallineCardBody(content)
+            fallbackChromeGlassBody(content)
         }
+        #else
+        fallbackChromeGlassBody(content)
+        #endif
     }
 
     #if compiler(>=6.2)
@@ -620,55 +616,6 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             )
     }
     #endif
-
-    /// Scrolling content card layer: crystal-clear `.ultraThinMaterial` + restrained wash
-    /// + crisp top/leading specular rim highlight + subtle outer contrast hairline.
-    /// Keeps a single structural view tree wrapping `content` so toggling `isReducedGlass`
-    /// preserves SwiftUI view identity (e.g. `Toggle` animations and VoiceOver focus).
-    private func crystallineCardBody(_ content: Content) -> some View {
-        content
-            .background {
-                if isReducedGlass {
-                    shape.fill(reducedTransparencyFill)
-                } else {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(palette.glassTint)
-                    }
-                }
-            }
-            .clipShape(shape)
-            .overlay {
-                if isReducedGlass {
-                    shape
-                        .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
-                        .allowsHitTesting(false)
-                } else {
-                    ZStack {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    palette.insetHighlightTop,
-                                    palette.glassBorder.opacity(0.32),
-                                    palette.insetHighlightTop.opacity(palette.isDark ? 0.08 : 0.22)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                        shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .shadow(
-                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
-                radius: shadowRadius,
-                x: 0,
-                y: shadowYOffset
-            )
-    }
 
     /// Faithful iOS 18-25 translucent Liquid Glass fallback for floating chrome roles.
     private func fallbackChromeGlassBody(_ content: Content) -> some View {
@@ -775,149 +722,6 @@ private struct LiquidGlassCapsuleModifier: ViewModifier {
                 isInteractive: interactive ?? tier.isInteractiveByDefault
             )
         )
-    }
-}
-
-private struct LiquidGlassInteractiveBubbleModifier<S: InsettableShape>: ViewModifier {
-    let shape: S
-    let palette: LiquidGlassPalette
-    let isReducedGlassOverride: Bool?
-    let isHighlighted: Bool
-
-    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
-
-    private var isReducedGlass: Bool {
-        if let isReducedGlassOverride {
-            return isReducedGlassOverride
-        }
-        return appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
-            ?? systemReduceTransparency
-    }
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            nativeBubbleBody(content)
-        } else {
-            fallbackBubbleBody(content)
-        }
-        #else
-        fallbackBubbleBody(content)
-        #endif
-    }
-
-    #if compiler(>=6.2)
-    @available(iOS 26.0, *)
-    private func nativeBubbleBody(_ content: Content) -> some View {
-        let glass: Glass = isReducedGlass
-            ? .identity
-            : .regular.tint(palette.glassBubbleTint).interactive()
-
-        return content
-            .background {
-                if isReducedGlass {
-                    shape.fill(palette.reducedTransparencyActivePillBg)
-                }
-            }
-            .glassEffect(glass, in: shape)
-            .overlay {
-                if isReducedGlass {
-                    shape
-                        .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
-                        .allowsHitTesting(false)
-                } else if isHighlighted {
-                    shape
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.45 : 0.85),
-                                    palette.glassBubbleBorder.opacity(0.65),
-                                    .clear
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                        .allowsHitTesting(false)
-                }
-            }
-    }
-    #endif
-
-    private func fallbackBubbleBody(_ content: Content) -> some View {
-        content
-            .background {
-                if isReducedGlass {
-                    shape.fill(palette.reducedTransparencyActivePillBg)
-                } else {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(palette.glassBubbleTint)
-                        shape.fill(
-                            LinearGradient(
-                                colors: [
-                                    palette.glassBubbleHighlight.opacity(
-                                        isHighlighted
-                                            ? (palette.isDark ? 0.34 : 0.56)
-                                            : (palette.isDark ? 0.18 : 0.36)
-                                    ),
-                                    .clear,
-                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.08 : 0.16)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    }
-                }
-            }
-            .clipShape(shape)
-            .overlay {
-                if isReducedGlass {
-                    shape
-                        .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
-                        .allowsHitTesting(false)
-                } else {
-                    ZStack {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    palette.glassBubbleHighlight,
-                                    palette.glassBubbleBorder,
-                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.22 : 0.40)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: isHighlighted ? 1.25 : 1.0
-                        )
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [palette.glassBubbleHighlight, .clear],
-                                startPoint: .top,
-                                endPoint: .center
-                            ),
-                            lineWidth: 0.75
-                        )
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .shadow(
-                color: isReducedGlass
-                    ? .clear
-                    : palette.accentFill.opacity(
-                        palette.isDark
-                            ? (isHighlighted ? 0.32 : 0.20)
-                            : (isHighlighted ? 0.22 : 0.12)
-                    ),
-                radius: isReducedGlass ? 0 : (isHighlighted ? 10 : 6),
-                x: 0,
-                y: isReducedGlass ? 0 : 2
-            )
     }
 }
 
@@ -1225,38 +1029,6 @@ extension View {
                 palette: palette,
                 interactive: interactive
             )
-        )
-    }
-
-    /// Applies an interactive Liquid Glass lens bubble (native iOS 26 `.glassEffect(.regular.tint(...).interactive(), in:)`
-    /// in full glass mode, faithful material refraction on iOS 18-25, and a crisp solid opaque pill in Reduced Glass mode).
-    func liquidGlassInteractiveBubble<S: InsettableShape>(
-        in shape: S,
-        palette: LiquidGlassPalette,
-        isReducedGlass: Bool? = nil,
-        isHighlighted: Bool = false
-    ) -> some View {
-        modifier(
-            LiquidGlassInteractiveBubbleModifier(
-                shape: shape,
-                palette: palette,
-                isReducedGlassOverride: isReducedGlass,
-                isHighlighted: isHighlighted
-            )
-        )
-    }
-
-    /// Capsule convenience overload for interactive Liquid Glass bubbles (such as the floating tab bar active lens).
-    func liquidGlassInteractiveBubble(
-        palette: LiquidGlassPalette,
-        isReducedGlass: Bool? = nil,
-        isHighlighted: Bool = false
-    ) -> some View {
-        liquidGlassInteractiveBubble(
-            in: Capsule(style: .continuous),
-            palette: palette,
-            isReducedGlass: isReducedGlass,
-            isHighlighted: isHighlighted
         )
     }
 

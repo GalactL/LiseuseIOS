@@ -887,7 +887,14 @@ struct LibraryView: View {
                     .foregroundStyle(palette.accentText)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .liquidGlassCapsule(.card, palette: palette)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.accentTintBg)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
             .padding(.top, 4)

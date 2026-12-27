@@ -648,8 +648,12 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     ) {
         if let navController = controller as? UINavigationController {
             if navController.isViewLoaded {
-                navController.view.backgroundColor = .clear
-                navController.view.isOpaque = false
+                if navController.view.backgroundColor != .clear {
+                    navController.view.backgroundColor = .clear
+                }
+                if navController.view.isOpaque {
+                    navController.view.isOpaque = false
+                }
             }
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
