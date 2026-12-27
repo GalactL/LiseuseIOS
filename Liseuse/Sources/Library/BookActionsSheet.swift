@@ -660,6 +660,7 @@ private struct SingleBookMoveShelvesSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 18)
                 }
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Déplacer")
             .navigationBarTitleDisplayMode(.inline)

@@ -497,6 +497,7 @@ struct LibraryView: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
+        .scrollIndicators(.hidden)
     }
 
     // MARK: - Empty Library
@@ -558,6 +559,7 @@ struct LibraryView: View {
             .frame(maxWidth: 540)
             .frame(maxWidth: .infinity)
         }
+        .scrollIndicators(.hidden)
     }
 
     // MARK: - Populated Library
@@ -602,6 +604,7 @@ struct LibraryView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
@@ -1482,6 +1485,7 @@ private struct BatchMoveShelvesSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 18)
                 }
+                .scrollIndicators(.hidden)
             }
             .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)

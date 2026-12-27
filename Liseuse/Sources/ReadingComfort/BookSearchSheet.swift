@@ -220,6 +220,7 @@ struct BookSearchSheet: View {
             .padding(.vertical, 10)
         }
         .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
     }
 
     private func searchResultRow(_ result: BookSearchResult) -> some View {

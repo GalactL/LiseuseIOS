@@ -215,6 +215,7 @@ struct ReaderNavigationSheet: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
+                .scrollIndicators(.hidden)
                 .task(id: activeID) {
                     guard activeID != nil else {
                         return
@@ -379,6 +380,7 @@ struct ReaderNavigationSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .background(theme.backgroundColor)
         }
     }

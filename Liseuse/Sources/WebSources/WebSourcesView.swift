@@ -79,6 +79,7 @@ struct WebSourcesView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .background(Color.clear)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: scrollToTopTrigger) { _, _ in

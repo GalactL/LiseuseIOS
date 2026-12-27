@@ -110,6 +110,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .background(Color.clear)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {

@@ -635,6 +635,7 @@ private struct SandboxedWKWebViewRepresentable: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.backgroundColor = canvasColor
+        webView.scrollView.showsVerticalScrollIndicator = false
 
         controller.webView = webView
         context.coordinator.observe(webView: webView)

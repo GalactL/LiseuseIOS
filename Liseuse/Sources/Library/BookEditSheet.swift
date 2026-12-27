@@ -120,6 +120,7 @@ struct BookEditSheet: View {
                     .padding(.bottom, 28)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Renommer le livre")
             .navigationBarTitleDisplayMode(.inline)

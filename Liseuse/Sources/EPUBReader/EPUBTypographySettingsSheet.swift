@@ -122,7 +122,7 @@ struct EPUBTypographySettingsSheet: View {
                     .padding(.vertical, 12)
                 }
                 .scrollContentBackground(.hidden)
-                .scrollIndicators(.visible)
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)

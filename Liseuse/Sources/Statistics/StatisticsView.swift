@@ -160,6 +160,7 @@ struct StatisticsView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .scrollIndicators(.hidden)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
@@ -203,6 +204,7 @@ struct StatisticsView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .scrollIndicators(.hidden)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
