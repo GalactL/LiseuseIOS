@@ -244,7 +244,7 @@ struct RootShellView: View {
     }
 
     private var effectiveBubbleProgress: CGFloat {
-        let raw = swipeDragProgress ?? tabBarScrubProgress ?? CGFloat(selectedIndex)
+        let raw = tabBarScrubProgress ?? swipeDragProgress ?? CGFloat(selectedIndex)
         let maxIndex = CGFloat(max(0, sections.count - 1))
         return min(max(raw, 0), maxIndex)
     }
@@ -351,7 +351,9 @@ struct RootShellView: View {
             exclusionRects: activeExclusionRects,
             reduceMotion: reduceMotion,
             onInteractiveProgressChanged: { progress in
-                swipeDragProgress = progress
+                if swipeDragProgress != progress {
+                    swipeDragProgress = progress
+                }
             },
             onCommittedIndexChanged: { index in
                 guard sections.indices.contains(index) else {
@@ -440,6 +442,9 @@ struct RootShellView: View {
         isDragging: Bool,
         isDecelerating: Bool
     ) {
+        guard isPagerDragging != isDragging || isPagerDecelerating != isDecelerating else {
+            return
+        }
         let wasActive = isPagerDragging || isPagerDecelerating
         isPagerDragging = isDragging
         isPagerDecelerating = isDecelerating
@@ -725,6 +730,8 @@ struct RootShellView: View {
                 if tabBarScrubProgress == nil {
                     dismissActiveKeyboard()
                     cancelSlideCooldown()
+                    swipeDragProgress = nil
+                    isPagerDecelerating = false
                     selectionFeedbackGenerator.prepare()
                     lastScrubHapticIndex = selectedIndex
                 }
@@ -837,6 +844,8 @@ struct RootShellView: View {
         }
 
         dismissActiveKeyboard()
+        swipeDragProgress = nil
+        isPagerDecelerating = false
         selectSection(section, animated: true, triggerTapBloom: true)
     }
 

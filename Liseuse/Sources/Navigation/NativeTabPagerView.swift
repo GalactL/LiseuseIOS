@@ -27,6 +27,18 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
 
     var exclusionRects: [CGRect] = []
     var activePageViewProvider: (() -> UIView?)?
+    var onInteractionPossiblyInterrupted: (() -> Void)?
+
+    var isMidPageTransition: Bool {
+        if isDecelerating {
+            return true
+        }
+        guard bounds.width > 0, bounds.width.isFinite, contentOffset.x.isFinite else {
+            return false
+        }
+        let nearestPageOffset = (contentOffset.x / bounds.width).rounded() * bounds.width
+        return abs(contentOffset.x - nearestPageOffset) > 0.5
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -53,6 +65,26 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         keyboardDismissMode = .onDrag
         backgroundColor = .clear
         autoresizingMask = []
+        panGestureRecognizer.addTarget(self, action: #selector(handlePanGestureStateChanged(_:)))
+    }
+
+    @objc private func handlePanGestureStateChanged(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .ended, .cancelled, .failed:
+            onInteractionPossiblyInterrupted?()
+        default:
+            break
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        onInteractionPossiblyInterrupted?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        onInteractionPossiblyInterrupted?()
     }
 
     /// Critical UIKit override: `UIScrollView` defaults to returning `false` for `UIControl`
@@ -72,23 +104,31 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         }
 
         guard isSwipeEnabled else {
+            onInteractionPossiblyInterrupted?()
             return false
+        }
+
+        if isMidPageTransition {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
         let locationInPage = activePageLocation(for: panGestureRecognizer)
         if exclusionRects.contains(where: { $0.contains(locationInPage) }) {
+            onInteractionPossiblyInterrupted?()
             return false
         }
 
         let velocity = panGestureRecognizer.velocity(in: self)
         if velocity != .zero {
             guard abs(velocity.x) > abs(velocity.y) * 1.05 else {
+                onInteractionPossiblyInterrupted?()
                 return false
             }
         } else {
             let translation = panGestureRecognizer.translation(in: self)
             if translation != .zero {
                 guard abs(translation.x) > abs(translation.y) * 1.05 else {
+                    onInteractionPossiblyInterrupted?()
                     return false
                 }
             }
@@ -191,15 +231,17 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
 
 @MainActor
 final class TabPagerViewController<PageContent: View>: UIViewController, UIScrollViewDelegate {
-    private let scrollView = TabPagerScrollView()
+    let scrollView = TabPagerScrollView()
     private var hostingControllers: [UIHostingController<PageContent>] = []
 
     private var currentCommittedIndex: Int
     private var currentScrubProgress: CGFloat? = nil
+    private var currentReduceMotion: Bool = false
     private var lastLayoutSize: CGSize = .zero
     private var isAdjustingLayout: Bool = false
     private var isUserInteracting: Bool = false
     private var isProgrammaticScrollAnimating: Bool = false
+    private var isRecoveryCheckScheduled: Bool = false
 
     private var lastRootViewSelectedIndex: Int? = nil
     private var lastRootViewBlocked: Bool? = nil
@@ -244,6 +286,9 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             }
             return self.hostingControllers[self.currentCommittedIndex].view
         }
+        scrollView.onInteractionPossiblyInterrupted = { [weak self] in
+            self?.scheduleStuckInteractionRecoveryCheck()
+        }
         view.addSubview(scrollView)
 
         for hostingController in hostingControllers {
@@ -286,15 +331,22 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         }
 
         lastLayoutSize = bounds.size
+        isProgrammaticScrollAnimating = false
 
-        if !scrollView.isDragging && !scrollView.isDecelerating {
+        if !scrollView.isDragging {
+            let shouldCancelInteraction = isUserInteracting || scrollView.isDecelerating
+            isUserInteracting = false
             let targetX: CGFloat
             if let scrubProgress = currentScrubProgress {
                 targetX = clampedOffsetX(forProgress: scrubProgress, pageWidth: pageWidth)
             } else {
                 targetX = CGFloat(currentCommittedIndex) * pageWidth
             }
-            scrollView.contentOffset = CGPoint(x: targetX, y: 0)
+            scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+            if shouldCancelInteraction {
+                onInteractiveProgressChanged?(nil)
+                onInteractionStateChanged?(false, false)
+            }
         }
     }
 
@@ -313,6 +365,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         self.onInteractiveProgressChanged = onInteractiveProgressChanged
         self.onCommittedIndexChanged = onCommittedIndexChanged
         self.onInteractionStateChanged = onInteractionStateChanged
+        self.currentReduceMotion = reduceMotion
 
         scrollView.isSwipeEnabled = isSwipeEnabled
         scrollView.exclusionRects = exclusionRects
@@ -355,12 +408,12 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
         // If swiping was disabled mid-drag (e.g., selection mode or subroute push),
         // cancel interactive state and settle cleanly without triggering delegate callbacks.
-        if !isSwipeEnabled && isUserInteracting {
+        if !isSwipeEnabled && (isUserInteracting || scrollView.isDecelerating) {
             isUserInteracting = false
             isProgrammaticScrollAnimating = false
             currentCommittedIndex = clampedSelectedIndex
             let targetX = CGFloat(clampedSelectedIndex) * pageWidth
-            if abs(scrollView.contentOffset.x - targetX) > 0.5 {
+            if scrollView.isDecelerating || abs(scrollView.contentOffset.x - targetX) > 0.5 {
                 isAdjustingLayout = true
                 scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
                 isAdjustingLayout = false
@@ -370,10 +423,14 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
         // 1. Live bottom tab-bar scrubbing drives the pager continuously without animation.
         if let scrubProgress {
-            if !scrollView.isDragging && !scrollView.isDecelerating {
+            if !scrollView.isDragging {
+                let wasDeceleratingOrInteracting = isUserInteracting || scrollView.isDecelerating
+                if wasDeceleratingOrInteracting {
+                    cancelActiveUserInteraction()
+                }
                 isProgrammaticScrollAnimating = false
                 let targetX = clampedOffsetX(forProgress: scrubProgress, pageWidth: pageWidth)
-                if abs(scrollView.contentOffset.x - targetX) > 0.25 {
+                if wasDeceleratingOrInteracting || abs(scrollView.contentOffset.x - targetX) > 0.25 {
                     isAdjustingLayout = true
                     scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
                     isAdjustingLayout = false
@@ -384,29 +441,33 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
         // 2. Scrubbing just ended -> smoothly settle on the committed tab.
         if previousScrubProgress != nil {
+            if isUserInteracting || scrollView.isDecelerating {
+                cancelActiveUserInteraction()
+            }
             currentCommittedIndex = clampedSelectedIndex
             let targetX = CGFloat(clampedSelectedIndex) * pageWidth
-            if abs(scrollView.contentOffset.x - targetX) > 0.5 {
-                isProgrammaticScrollAnimating = !reduceMotion
-                scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: !reduceMotion)
-            } else {
-                isProgrammaticScrollAnimating = false
-                isAdjustingLayout = true
-                scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
-                isAdjustingLayout = false
-            }
+            scrollToOffsetX(targetX, animated: !reduceMotion)
             return
         }
 
-        // 3. Programmatic tab switch (direct tap or external selection change) while idle.
-        if !isUserInteracting {
+        // 3. Programmatic tab switch (direct tap or external selection change).
+        //    Also preempts active deceleration when a different tab is selected.
+        if !scrollView.isDragging {
             let selectionChanged = clampedSelectedIndex != currentCommittedIndex
-            currentCommittedIndex = clampedSelectedIndex
-            let targetX = CGFloat(clampedSelectedIndex) * pageWidth
-            let needsOffsetUpdate = abs(scrollView.contentOffset.x - targetX) > 0.5
-            if needsOffsetUpdate && (selectionChanged || !isProgrammaticScrollAnimating) {
-                isProgrammaticScrollAnimating = !reduceMotion
-                scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: !reduceMotion)
+            if isUserInteracting {
+                if selectionChanged {
+                    cancelActiveUserInteraction()
+                    currentCommittedIndex = clampedSelectedIndex
+                    let targetX = CGFloat(clampedSelectedIndex) * pageWidth
+                    scrollToOffsetX(targetX, animated: !reduceMotion)
+                }
+            } else {
+                currentCommittedIndex = clampedSelectedIndex
+                let targetX = CGFloat(clampedSelectedIndex) * pageWidth
+                let needsOffsetUpdate = abs(scrollView.contentOffset.x - targetX) > 0.5
+                if needsOffsetUpdate && (selectionChanged || !isProgrammaticScrollAnimating) {
+                    scrollToOffsetX(targetX, animated: !reduceMotion)
+                }
             }
         }
     }
@@ -449,6 +510,72 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     }
 
     // MARK: - Helpers
+
+    func recoverStuckUserInteractionIfNeeded() {
+        guard isUserInteracting,
+              !scrollView.isTracking,
+              !scrollView.isDragging,
+              !scrollView.isDecelerating else {
+            return
+        }
+
+        let pageWidth = scrollView.bounds.width
+        if pageWidth > 0 {
+            let rawPage = scrollView.contentOffset.x / pageWidth
+            let settledIndex = TabSwipeEngine.nearestIndex(
+                for: rawPage,
+                tabCount: hostingControllers.count
+            )
+            let targetX = CGFloat(settledIndex) * pageWidth
+            if abs(scrollView.contentOffset.x - targetX) > 0.5 {
+                scrollToOffsetX(targetX, animated: !currentReduceMotion)
+            } else {
+                isProgrammaticScrollAnimating = false
+            }
+        }
+
+        finishUserPaging(scrollView)
+    }
+
+    private func scheduleStuckInteractionRecoveryCheck() {
+        guard isUserInteracting, !isRecoveryCheckScheduled else {
+            return
+        }
+        isRecoveryCheckScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    return
+                }
+                self.isRecoveryCheckScheduled = false
+                self.recoverStuckUserInteractionIfNeeded()
+            }
+        }
+    }
+
+    private func cancelActiveUserInteraction() {
+        let wasInteracting = isUserInteracting || scrollView.isDecelerating
+        isUserInteracting = false
+        guard wasInteracting else {
+            return
+        }
+        onInteractiveProgressChanged?(nil)
+        onInteractionStateChanged?(false, false)
+    }
+
+    private func scrollToOffsetX(_ targetX: CGFloat, animated: Bool) {
+        if animated && abs(scrollView.contentOffset.x - targetX) > 0.5 {
+            isProgrammaticScrollAnimating = true
+            isAdjustingLayout = true
+            scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
+            isAdjustingLayout = false
+        } else {
+            isProgrammaticScrollAnimating = false
+            isAdjustingLayout = true
+            scrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+            isAdjustingLayout = false
+        }
+    }
 
     private func finishUserPaging(_ scrollView: UIScrollView) {
         guard isUserInteracting else {
