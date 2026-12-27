@@ -21,6 +21,8 @@ struct EPUBReaderView: View {
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
     @State private var pinchPillSizePoints: Double? = nil
     @State private var pinchPillDismissTask: Task<Void, Never>? = nil
+    @State private var isDoubleTapHintVisible: Bool = false
+    @State private var doubleTapHintDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
@@ -91,6 +93,14 @@ struct EPUBReaderView: View {
             ?? systemReduceTransparency
     }
 
+    private var isScreenshotMode: Bool {
+        #if DEBUG
+        return ScreenshotLaunchConfiguration.isActive
+        #else
+        return false
+        #endif
+    }
+
     var body: some View {
         applyingEyeProtection {
             GeometryReader { geometry in
@@ -127,6 +137,17 @@ struct EPUBReaderView: View {
                     } else if let previewSize = pinchPillSizePoints {
                         pinchFontSizeIndicatorPill(fontSizePoints: previewSize)
                             .transition(.opacity)
+                    }
+
+                    if isDoubleTapHintVisible && !readerState.isHUDVisible {
+                        VStack(spacing: 0) {
+                            ReaderDoubleTapHintPill(glass: glass)
+                                .padding(.top, 16)
+                                .padding(.horizontal, 20)
+                            Spacer(minLength: 0)
+                        }
+                        .allowsHitTesting(false)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
 
                     if readerState.session != nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
@@ -187,7 +208,7 @@ struct EPUBReaderView: View {
                                     .bottom,
                                     readerState.isHUDVisible
                                         ? 116
-                                        : (activeReadingPrefs.isRemainingTimeEnabled ? 46 : 32)
+                                        : (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden ? 46 : 32)
                                 )
                         }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -195,6 +216,7 @@ struct EPUBReaderView: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
         }
@@ -216,6 +238,7 @@ struct EPUBReaderView: View {
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 dismissPinchPill()
+                dismissDoubleTapHint()
                 epubSearchTextCache.removeAll()
                 readerState.onUserActivity = nil
                 readerState.closeSession()
@@ -235,7 +258,7 @@ struct EPUBReaderView: View {
                         .environment(activeOrientationLock)
                 }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.fraction(0.68), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(item: $activeNavigationTab) { tab in
@@ -335,6 +358,16 @@ struct EPUBReaderView: View {
                 pinchPillSizePoints = newSize
             }
         }
+        .onChange(of: readerState.session != nil) { _, isLoaded in
+            if isLoaded {
+                maybeShowDoubleTapHint()
+            }
+        }
+        .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
+            if isHUDVisible {
+                dismissDoubleTapHint()
+            }
+        }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
@@ -347,6 +380,9 @@ struct EPUBReaderView: View {
             }
             readerState.open()
             sessionTracker.start()
+            if readerState.session != nil {
+                maybeShowDoubleTapHint()
+            }
         }
         .onDisappear {
             isDismissing = true
@@ -354,6 +390,7 @@ struct EPUBReaderView: View {
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             dismissPinchPill()
+            dismissDoubleTapHint()
             epubSearchTextCache.removeAll()
             readerState.onUserActivity = nil
             if !readerState.didDeleteCurrentBook {
@@ -371,6 +408,7 @@ struct EPUBReaderView: View {
                 }
             case .background:
                 leftEdgeTapResolver.cancel()
+                dismissDoubleTapHint()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
@@ -574,6 +612,34 @@ struct EPUBReaderView: View {
         pinchPillDismissTask?.cancel()
         pinchPillDismissTask = nil
         pinchPillSizePoints = nil
+    }
+
+    private func maybeShowDoubleTapHint() {
+        guard !isDismissing,
+              readerState.session != nil,
+              activeReadingPrefs.shouldShowDoubleTapHint(
+                  isScreenshotMode: isScreenshotMode,
+                  isHUDVisible: readerState.isHUDVisible
+              ) else {
+            return
+        }
+        activeReadingPrefs.markDoubleTapHintSeen()
+        isDoubleTapHintVisible = true
+        doubleTapHintDismissTask?.cancel()
+        doubleTapHintDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else {
+                return
+            }
+            isDoubleTapHintVisible = false
+            doubleTapHintDismissTask = nil
+        }
+    }
+
+    private func dismissDoubleTapHint() {
+        doubleTapHintDismissTask?.cancel()
+        doubleTapHintDismissTask = nil
+        isDoubleTapHintVisible = false
     }
 
     private static func formattedFontSize(_ sizePoints: Double) -> String {
@@ -795,6 +861,7 @@ struct EPUBReaderView: View {
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         dismissPinchPill()
+        dismissDoubleTapHint()
         epubSearchTextCache.removeAll()
         if !readerState.didDeleteCurrentBook {
             sessionTracker.stopAndFlush()

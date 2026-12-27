@@ -103,7 +103,7 @@ struct EPUBTypographySettingsSheet: View {
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
                         themeSection
                         fontFamilySection
                         fontSizeSection
@@ -119,8 +119,9 @@ struct EPUBTypographySettingsSheet: View {
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 12)
                 }
+                .scrollIndicators(.visible)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
@@ -148,7 +149,7 @@ struct EPUBTypographySettingsSheet: View {
     // MARK: - Sections
 
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Thème de lecture")
 
             HStack(spacing: 10) {
@@ -157,7 +158,7 @@ struct EPUBTypographySettingsSheet: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
@@ -167,7 +168,7 @@ struct EPUBTypographySettingsSheet: View {
         return Button {
             state.setTheme(candidateTheme)
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 HStack {
                     Spacer(minLength: 0)
                     if isSelected {
@@ -179,8 +180,8 @@ struct EPUBTypographySettingsSheet: View {
                             .frame(width: 14, height: 14)
                     }
                 }
-                .padding(.top, 6)
-                .padding(.trailing, 6)
+                .padding(.top, 5)
+                .padding(.trailing, 5)
 
                 Text("Aa")
                     .font(.system(.title3, design: .serif).weight(.medium))
@@ -189,9 +190,9 @@ struct EPUBTypographySettingsSheet: View {
                 Text(candidateTheme.displayName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(candidateTheme.foregroundColor)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
             }
-            .frame(maxWidth: .infinity, minHeight: 78)
+            .frame(maxWidth: .infinity, minHeight: 68)
             .background(
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(candidateTheme.backgroundColor)
@@ -210,7 +211,7 @@ struct EPUBTypographySettingsSheet: View {
     }
 
     private var fontFamilySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Police de lecture")
 
             HStack(spacing: 10) {
@@ -219,7 +220,7 @@ struct EPUBTypographySettingsSheet: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
@@ -241,7 +242,7 @@ struct EPUBTypographySettingsSheet: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 6)
             .background(
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
@@ -286,7 +287,7 @@ struct EPUBTypographySettingsSheet: View {
     }
 
     private var fontSizeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 sectionTitle("Taille du texte")
                 Spacer(minLength: 8)
@@ -350,7 +351,7 @@ struct EPUBTypographySettingsSheet: View {
                 .accessibilityLabel("Augmenter la taille du texte")
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 

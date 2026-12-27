@@ -532,8 +532,15 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertFalse(state.isHUDVisible)
 
         // Double-tap toggles HUD when unzoomed
+        let hintSuiteName = "com.galactl.liseuse.tests.pdf-double-tap-hint.\(UUID().uuidString)"
+        let hintDefaults = try XCTUnwrap(UserDefaults(suiteName: hintSuiteName))
+        defer { hintDefaults.removePersistentDomain(forName: hintSuiteName) }
+        let displayPrefs = ReadingDisplayPreferencesStore(userDefaults: hintDefaults)
+        XCTAssertTrue(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
+
         state.handleDoubleTap()
         XCTAssertTrue(state.isHUDVisible)
+        XCTAssertFalse(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
         state.handleDoubleTap()
         XCTAssertFalse(state.isHUDVisible)
 

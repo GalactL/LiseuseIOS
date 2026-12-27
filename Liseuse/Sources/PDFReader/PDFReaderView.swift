@@ -21,6 +21,8 @@ struct PDFReaderView: View {
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
+    @State private var isDoubleTapHintVisible: Bool = false
+    @State private var doubleTapHintDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
@@ -89,6 +91,14 @@ struct PDFReaderView: View {
             ?? systemReduceTransparency
     }
 
+    private var isScreenshotMode: Bool {
+        #if DEBUG
+        return ScreenshotLaunchConfiguration.isActive
+        #else
+        return false
+        #endif
+    }
+
     private var zoomResetBottomPadding: CGFloat {
         readerState.isHUDVisible ? 132 : 28
     }
@@ -141,6 +151,17 @@ struct PDFReaderView: View {
                 if readerState.isAdjustingBrightness {
                     brightnessIndicatorPill
                         .transition(.opacity)
+                }
+
+                if isDoubleTapHintVisible && !readerState.isHUDVisible {
+                    VStack(spacing: 0) {
+                        ReaderDoubleTapHintPill(glass: glass)
+                            .padding(.top, 16)
+                            .padding(.horizontal, 20)
+                        Spacer(minLength: 0)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 }
 
                 if readerState.document != nil {
@@ -215,6 +236,7 @@ struct PDFReaderView: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isZoomed)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
@@ -237,6 +259,7 @@ struct PDFReaderView: View {
                 leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
+                dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 readerState.onUserActivity = nil
@@ -251,7 +274,7 @@ struct PDFReaderView: View {
                     .environment(activeOrientationLock)
                     .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.fraction(0.68), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(item: $dictionaryLookupRequest) { request in
@@ -344,6 +367,16 @@ struct PDFReaderView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .onChange(of: readerState.document != nil) { _, isLoaded in
+            if isLoaded {
+                maybeShowDoubleTapHint()
+            }
+        }
+        .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
+            if isHUDVisible {
+                dismissDoubleTapHint()
+            }
+        }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
@@ -356,12 +389,16 @@ struct PDFReaderView: View {
             }
             readerState.open()
             sessionTracker.start()
+            if readerState.document != nil {
+                maybeShowDoubleTapHint()
+            }
         }
         .onDisappear {
             isDismissing = true
             leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
+            dismissDoubleTapHint()
             searchCacheGeneration &+= 1
             pdfPageTextCache.removeAll()
             readerState.onUserActivity = nil
@@ -385,6 +422,7 @@ struct PDFReaderView: View {
                 }
             case .background:
                 leftEdgeTapResolver.cancel()
+                dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
@@ -715,6 +753,34 @@ struct PDFReaderView: View {
         bookmarkFeedbackShowsViewAction = false
     }
 
+    private func maybeShowDoubleTapHint() {
+        guard !isDismissing,
+              readerState.document != nil,
+              activeReadingPrefs.shouldShowDoubleTapHint(
+                  isScreenshotMode: isScreenshotMode,
+                  isHUDVisible: readerState.isHUDVisible
+              ) else {
+            return
+        }
+        activeReadingPrefs.markDoubleTapHintSeen()
+        isDoubleTapHintVisible = true
+        doubleTapHintDismissTask?.cancel()
+        doubleTapHintDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else {
+                return
+            }
+            isDoubleTapHintVisible = false
+            doubleTapHintDismissTask = nil
+        }
+    }
+
+    private func dismissDoubleTapHint() {
+        doubleTapHintDismissTask?.cancel()
+        doubleTapHintDismissTask = nil
+        isDoubleTapHintVisible = false
+    }
+
     private func bookmarkFeedbackToast(message: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: bookmarkFeedbackShowsViewAction ? "bookmark.fill" : "bookmark.slash")
@@ -790,6 +856,7 @@ struct PDFReaderView: View {
         leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
+        dismissDoubleTapHint()
         searchCacheGeneration &+= 1
         pdfPageTextCache.removeAll()
         readerState.onUserActivity = nil
