@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum WebSourcesNavigationRoute: Hashable, Sendable {
+    case authorizedSources
+}
+
 struct WebSourcesView: View {
     @Bindable var store: WebSourcesStore
     private let onOpenSettings: (() -> Void)?
@@ -67,6 +71,13 @@ struct WebSourcesView: View {
             }
         }
         .navigationTitle(AppSection.sources.title)
+        .liquidGlassScrollHeader(palette: palette)
+        .navigationDestination(for: WebSourcesNavigationRoute.self) { route in
+            switch route {
+            case .authorizedSources:
+                AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
+            }
+        }
         .onAppear {
             store.reload()
         }
@@ -129,6 +140,7 @@ struct WebSourcesView: View {
                         Capsule()
                             .fill(palette.accentButtonBg)
                     )
+                    .liquidGlassAccentCapsuleRim(palette: palette)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Ouvrir \(book.title) dans la bibliothèque")
@@ -515,6 +527,12 @@ struct WebSourcesView: View {
                 Capsule()
                     .stroke(palette.hairline, lineWidth: isPrimary ? 0 : 1)
             )
+            .modifier(
+                OptionalAccentCapsuleRimModifier(
+                    isEnabled: isPrimary,
+                    palette: palette
+                )
+            )
         }
         .buttonStyle(.plain)
         .disabled(store.activeDownloadID != nil || store.isKeyMismatch)
@@ -531,9 +549,7 @@ struct WebSourcesView: View {
 
                 Spacer()
 
-                NavigationLink {
-                    AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
-                } label: {
+                NavigationLink(value: WebSourcesNavigationRoute.authorizedSources) {
                     Text("Gérer")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.accentText)
@@ -549,9 +565,7 @@ struct WebSourcesView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 10) {
-                        NavigationLink {
-                            AuthorizedSourcesSettingsView(store: store, presentsSettingsErrorAlert: true)
-                        } label: {
+                        NavigationLink(value: WebSourcesNavigationRoute.authorizedSources) {
                             Text("Ajouter un site")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.accentButtonText)
@@ -561,6 +575,7 @@ struct WebSourcesView: View {
                                     Capsule()
                                         .fill(palette.accentButtonBg)
                                 )
+                                .liquidGlassAccentCapsuleRim(palette: palette)
                         }
                         .buttonStyle(.plain)
 
@@ -634,6 +649,19 @@ struct WebSourcesView: View {
             }
         }
         .liquidGlassCard(palette: palette)
+    }
+}
+
+private struct OptionalAccentCapsuleRimModifier: ViewModifier {
+    let isEnabled: Bool
+    let palette: LiquidGlassPalette
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.liquidGlassAccentCapsuleRim(palette: palette)
+        } else {
+            content
+        }
     }
 }
 

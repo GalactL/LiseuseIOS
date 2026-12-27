@@ -286,6 +286,141 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         XCTAssertEqual(libraryStore.books.first { $0.id == bookSepia.id }?.preferredTheme, .sepia)
     }
 
+    @MainActor
+    func testReducedGlassPreferencePersistenceAndEffectiveResolution() {
+        let store = AppAppearanceStore(userDefaults: userDefaults)
+        XCTAssertFalse(store.isReducedGlassEnabled)
+        XCTAssertFalse(store.effectiveReducedGlass(systemReduceTransparency: false))
+        XCTAssertTrue(store.effectiveReducedGlass(systemReduceTransparency: true))
+
+        // Enabling persists under isReducedGlassEnabledKey
+        store.isReducedGlassEnabled = true
+        XCTAssertTrue(userDefaults.bool(forKey: AppAppearanceStore.isReducedGlassEnabledKey))
+        XCTAssertTrue(store.effectiveReducedGlass(systemReduceTransparency: false))
+        XCTAssertTrue(store.effectiveReducedGlass(systemReduceTransparency: true))
+
+        // Fresh store restores persisted reduced glass toggle
+        let reloaded = AppAppearanceStore(userDefaults: userDefaults)
+        XCTAssertTrue(reloaded.isReducedGlassEnabled)
+        XCTAssertTrue(reloaded.effectiveReducedGlass(systemReduceTransparency: false))
+
+        // Disabling persists false
+        reloaded.isReducedGlassEnabled = false
+        XCTAssertFalse(userDefaults.bool(forKey: AppAppearanceStore.isReducedGlassEnabledKey))
+        let reloadedOff = AppAppearanceStore(userDefaults: userDefaults)
+        XCTAssertFalse(reloadedOff.isReducedGlassEnabled)
+        XCTAssertFalse(reloadedOff.effectiveReducedGlass(systemReduceTransparency: false))
+    }
+
+    func testCrystallineLiquidGlassTokensAndWCAGAAContrast() {
+        let light = LiquidGlassPalette.light
+        let dark = LiquidGlassPalette.dark
+
+        // Crystalline calibrated translucency alphas & bubble tokens
+        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.58)
+        assertColor(light.glassElevatedTint, matchesHex: 0xFCFCFE, opacity: 0.72)
+        assertColor(light.glassNavTint, matchesHex: 0xFAFCFF, opacity: 0.66)
+        assertColor(light.glassBubbleTint, matchesHex: 0xFFFFFF, opacity: 0.78)
+        assertColor(light.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.96)
+        assertColor(light.glassBubbleBorder, matchesHex: 0x0066D6, opacity: 0.22)
+
+        assertColor(dark.glassTint, matchesHex: 0x242832, opacity: 0.48)
+        assertColor(dark.glassElevatedTint, matchesHex: 0x1E222C, opacity: 0.68)
+        assertColor(dark.glassNavTint, matchesHex: 0x181C26, opacity: 0.60)
+        assertColor(dark.glassBubbleTint, matchesHex: 0x0A84FF, opacity: 0.26)
+        assertColor(dark.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.36)
+        assertColor(dark.glassBubbleBorder, matchesHex: 0x64D2FF, opacity: 0.42)
+
+        // Verify WCAG AA (>= 4.5:1) across full glass & reduced-glass surfaces
+        for palette in [light, dark] {
+            let glassCardBg = composite(palette.glassTint, over: palette.canvasBg)
+            let glassElevatedBg = composite(palette.glassElevatedTint, over: palette.canvasBg)
+            let glassNavBg = composite(palette.glassNavTint, over: palette.canvasBg)
+
+            for surface in [
+                glassCardBg,
+                glassElevatedBg,
+                glassNavBg,
+                palette.reducedTransparencyCardBg,
+                palette.reducedTransparencyNavBg
+            ] {
+                XCTAssertGreaterThanOrEqual(contrastRatio(palette.textPrimary, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(palette.textSecondary, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(palette.accentText, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(palette.destructive, surface), 4.5)
+            }
+
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(palette.accentButtonText, palette.accentButtonBg),
+                4.5
+            )
+        }
+
+        // Verify ReaderGlassPalette calibrated translucency & WCAG AA contrast
+        let readerCases: [(ReaderGlassPalette, Color)] = [
+            (.papier, EditorialPalette.papier),
+            (.sepia, EditorialPalette.sepia),
+            (.nuit, EditorialPalette.nuit)
+        ]
+
+        for (readerPalette, pageBase) in readerCases {
+            let hudBg = composite(readerPalette.hudTint, over: pageBase)
+            let sheetBg = composite(readerPalette.sheetTint, over: pageBase)
+
+            for surface in [hudBg, sheetBg, readerPalette.reducedTransparencyBg] {
+                XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.textPrimary, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.textSecondary, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.accentText, surface), 4.5)
+                XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.destructive, surface), 4.5)
+            }
+
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(readerPalette.accentButtonText, readerPalette.accentButtonBg),
+                4.5
+            )
+        }
+    }
+
+    private func rgbaComponents(of color: Color) -> (r: Double, g: Double, b: Double, a: Double) {
+        let uiColor = UIColor(color)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        XCTAssertTrue(uiColor.getRed(&r, green: &g, blue: &b, alpha: &a))
+        return (Double(r), Double(g), Double(b), Double(a))
+    }
+
+    private func composite(_ top: Color, over bottom: Color) -> Color {
+        let t = rgbaComponents(of: top)
+        let b = rgbaComponents(of: bottom)
+        let alpha = min(max(t.a, 0), 1)
+        return Color(
+            .sRGB,
+            red: (t.r * alpha) + (b.r * (1 - alpha)),
+            green: (t.g * alpha) + (b.g * (1 - alpha)),
+            blue: (t.b * alpha) + (b.b * (1 - alpha)),
+            opacity: 1.0
+        )
+    }
+
+    private func relativeLuminance(of color: Color) -> Double {
+        let c = rgbaComponents(of: color)
+        func linearize(_ channel: Double) -> Double {
+            let clamped = min(max(channel, 0), 1)
+            return clamped <= 0.03928 ? (clamped / 12.92) : pow((clamped + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(c.r) + 0.7152 * linearize(c.g) + 0.0722 * linearize(c.b)
+    }
+
+    private func contrastRatio(_ foreground: Color, _ background: Color) -> Double {
+        let l1 = relativeLuminance(of: foreground)
+        let l2 = relativeLuminance(of: background)
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
     // MARK: - EyeProtectionSchedule & EyeProtectionController
 
     func testEyeProtectionScheduleDaytimeMidnightAndFormatting() throws {

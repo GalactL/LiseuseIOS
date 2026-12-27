@@ -44,6 +44,7 @@ struct StatisticsView: View {
             }
         }
         .navigationTitle(AppSection.statistiques.title)
+        .liquidGlassScrollHeader(palette: palette)
     }
 
     // MARK: - Empty State
@@ -315,6 +316,10 @@ struct StatisticsView: View {
                 .background(
                     Capsule()
                         .fill(palette.accentTintBg)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(palette.glassActivePillBorder, lineWidth: 0.75)
                 )
 
             Text(formattedDuration)

@@ -149,6 +149,7 @@ struct LibraryView: View {
             .allowsHitTesting(false)
         }
         .navigationTitle(AppSection.bibliotheque.title)
+        .liquidGlassScrollHeader(palette: palette)
         .toolbar {
             if isSelectionMode {
                 ToolbarItem(placement: .topBarLeading) {
@@ -175,6 +176,7 @@ struct LibraryView: View {
                                 Capsule()
                                     .fill(palette.accentButtonBg)
                             )
+                            .liquidGlassAccentCapsuleRim(palette: palette)
                     }
                     .buttonStyle(.plain)
                 }
@@ -489,6 +491,7 @@ struct LibraryView: View {
                             Capsule()
                                 .fill(palette.accentButtonBg)
                         )
+                        .liquidGlassAccentCapsuleRim(palette: palette)
                         .shadow(
                             color: palette.accentButtonBg.opacity(0.28),
                             radius: 10,
@@ -712,6 +715,7 @@ struct LibraryView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
+        .tabSwipeExclusionZone()
     }
 
     @ViewBuilder
@@ -733,6 +737,7 @@ struct LibraryView: View {
                         Capsule()
                             .fill(palette.accentButtonBg)
                     )
+                    .liquidGlassAccentCapsuleRim(palette: palette)
                     .shadow(
                         color: palette.accentButtonBg.opacity(0.28),
                         radius: 8,
@@ -1088,17 +1093,7 @@ struct LibraryView: View {
                     Capsule()
                         .fill(palette.accentButtonBg)
                 )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.42), .clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.9
-                        )
-                )
+                .liquidGlassAccentCapsuleRim(palette: palette)
                 .shadow(
                     color: palette.accentButtonBg.opacity(0.30),
                     radius: 8,
@@ -1354,6 +1349,7 @@ private struct BatchMoveShelvesSheet: View {
             }
             .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -1404,6 +1400,7 @@ private struct BatchMoveShelvesSheet: View {
                         Capsule()
                             .fill(palette.accentButtonBg)
                     )
+                    .liquidGlassAccentCapsuleRim(palette: palette)
             }
             .buttonStyle(.plain)
         }

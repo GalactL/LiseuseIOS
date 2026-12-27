@@ -106,6 +106,9 @@ struct LiquidGlassPalette: Equatable, Sendable {
     let glassSubtleBg: Color
     let glassActivePillBg: Color
     let glassActivePillBorder: Color
+    let glassBubbleTint: Color
+    let glassBubbleHighlight: Color
+    let glassBubbleBorder: Color
     let glassBorder: Color
     let glassOuterRim: Color
     let hairline: Color
@@ -151,18 +154,21 @@ struct LiquidGlassPalette: Equatable, Sendable {
     static let light = LiquidGlassPalette(
         mode: .light,
         canvasBg: hexColor(0xF2F4F8),
-        haloBlue: hexColor(0x007AFF, opacity: 0.09),
-        haloWarm: srgbColor(218, 192, 152, opacity: 0.16),
-        glassTint: srgbColor(255, 255, 255, opacity: 0.72),
-        glassElevatedTint: hexColor(0xFCFCFE, opacity: 0.88),
-        glassNavTint: hexColor(0xFAFCFF, opacity: 0.86),
+        haloBlue: hexColor(0x007AFF, opacity: 0.11),
+        haloWarm: srgbColor(218, 192, 152, opacity: 0.18),
+        glassTint: srgbColor(255, 255, 255, opacity: 0.58),
+        glassElevatedTint: hexColor(0xFCFCFE, opacity: 0.72),
+        glassNavTint: hexColor(0xFAFCFF, opacity: 0.66),
         glassSubtleBg: hexColor(0x1C1C1E, opacity: 0.055),
-        glassActivePillBg: srgbColor(255, 255, 255, opacity: 0.90),
-        glassActivePillBorder: hexColor(0x0066D6, opacity: 0.16),
-        glassBorder: srgbColor(255, 255, 255, opacity: 0.88),
+        glassActivePillBg: srgbColor(255, 255, 255, opacity: 0.82),
+        glassActivePillBorder: hexColor(0x0066D6, opacity: 0.20),
+        glassBubbleTint: srgbColor(255, 255, 255, opacity: 0.78),
+        glassBubbleHighlight: srgbColor(255, 255, 255, opacity: 0.96),
+        glassBubbleBorder: hexColor(0x0066D6, opacity: 0.22),
+        glassBorder: srgbColor(255, 255, 255, opacity: 0.90),
         glassOuterRim: hexColor(0x1D1D1F, opacity: 0.08),
         hairline: hexColor(0x1D1D1F, opacity: 0.10),
-        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.95),
+        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.98),
         shadowColor: srgbColor(15, 23, 42, opacity: 0.10),
         reducedTransparencyBg: hexColor(0xF6F8FC),
         reducedTransparencyCardBg: hexColor(0xFFFFFF),
@@ -194,18 +200,21 @@ struct LiquidGlassPalette: Equatable, Sendable {
     static let dark = LiquidGlassPalette(
         mode: .dark,
         canvasBg: hexColor(0x07080C),
-        haloBlue: hexColor(0x0A84FF, opacity: 0.14),
-        haloWarm: srgbColor(180, 145, 98, opacity: 0.08),
-        glassTint: srgbColor(36, 38, 46, opacity: 0.62),
-        glassElevatedTint: srgbColor(32, 34, 42, opacity: 0.88),
-        glassNavTint: srgbColor(26, 28, 36, opacity: 0.86),
+        haloBlue: hexColor(0x0A84FF, opacity: 0.16),
+        haloWarm: srgbColor(180, 145, 98, opacity: 0.10),
+        glassTint: srgbColor(36, 40, 50, opacity: 0.48),
+        glassElevatedTint: srgbColor(30, 34, 44, opacity: 0.68),
+        glassNavTint: srgbColor(24, 28, 38, opacity: 0.60),
         glassSubtleBg: srgbColor(255, 255, 255, opacity: 0.08),
-        glassActivePillBg: hexColor(0x0A84FF, opacity: 0.20),
-        glassActivePillBorder: hexColor(0x64D2FF, opacity: 0.28),
-        glassBorder: srgbColor(255, 255, 255, opacity: 0.18),
-        glassOuterRim: srgbColor(255, 255, 255, opacity: 0.06),
+        glassActivePillBg: hexColor(0x0A84FF, opacity: 0.24),
+        glassActivePillBorder: hexColor(0x64D2FF, opacity: 0.34),
+        glassBubbleTint: hexColor(0x0A84FF, opacity: 0.26),
+        glassBubbleHighlight: srgbColor(255, 255, 255, opacity: 0.36),
+        glassBubbleBorder: hexColor(0x64D2FF, opacity: 0.42),
+        glassBorder: srgbColor(255, 255, 255, opacity: 0.24),
+        glassOuterRim: srgbColor(255, 255, 255, opacity: 0.07),
         hairline: srgbColor(255, 255, 255, opacity: 0.12),
-        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.22),
+        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.32),
         shadowColor: srgbColor(0, 0, 0, opacity: 0.48),
         reducedTransparencyBg: hexColor(0x171920),
         reducedTransparencyCardBg: hexColor(0x20232C),
@@ -281,13 +290,13 @@ struct ReaderGlassPalette: Equatable, Sendable {
     static let papier = ReaderGlassPalette(
         theme: .papier,
         isDark: false,
-        hudTint: srgbColor(255, 255, 255, opacity: 0.80),
-        sheetTint: srgbColor(252, 251, 248, opacity: 0.90),
-        cardTint: srgbColor(255, 255, 255, opacity: 0.78),
-        border: srgbColor(255, 255, 255, opacity: 0.92),
+        hudTint: srgbColor(255, 255, 255, opacity: 0.70),
+        sheetTint: srgbColor(252, 251, 248, opacity: 0.78),
+        cardTint: srgbColor(255, 255, 255, opacity: 0.66),
+        border: srgbColor(255, 255, 255, opacity: 0.94),
         outerRim: srgbColor(28, 27, 24, opacity: 0.10),
         hairline: srgbColor(28, 27, 24, opacity: 0.10),
-        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.96),
+        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.98),
         shadowColor: srgbColor(28, 27, 24, opacity: 0.11),
         reducedTransparencyBg: hexColor(0xFFFFFF),
         textPrimary: hexColor(0x1C1B18),
@@ -308,13 +317,13 @@ struct ReaderGlassPalette: Equatable, Sendable {
     static let sepia = ReaderGlassPalette(
         theme: .sepia,
         isDark: false,
-        hudTint: srgbColor(250, 243, 227, opacity: 0.84),
-        sheetTint: srgbColor(247, 240, 223, opacity: 0.92),
-        cardTint: srgbColor(255, 251, 241, opacity: 0.76),
-        border: srgbColor(255, 250, 238, opacity: 0.85),
+        hudTint: srgbColor(250, 243, 227, opacity: 0.72),
+        sheetTint: srgbColor(247, 240, 223, opacity: 0.80),
+        cardTint: srgbColor(255, 251, 241, opacity: 0.66),
+        border: srgbColor(255, 250, 238, opacity: 0.88),
         outerRim: srgbColor(62, 46, 28, opacity: 0.14),
         hairline: srgbColor(62, 46, 28, opacity: 0.14),
-        insetHighlightTop: srgbColor(255, 252, 244, opacity: 0.92),
+        insetHighlightTop: srgbColor(255, 252, 244, opacity: 0.95),
         shadowColor: srgbColor(60, 42, 20, opacity: 0.13),
         reducedTransparencyBg: hexColor(0xFAF3E3),
         textPrimary: hexColor(0x1C1B18),
@@ -335,13 +344,13 @@ struct ReaderGlassPalette: Equatable, Sendable {
     static let nuit = ReaderGlassPalette(
         theme: .nuit,
         isDark: true,
-        hudTint: srgbColor(32, 32, 30, opacity: 0.82),
-        sheetTint: srgbColor(28, 28, 26, opacity: 0.92),
-        cardTint: srgbColor(44, 44, 42, opacity: 0.68),
-        border: srgbColor(255, 255, 255, opacity: 0.16),
-        outerRim: srgbColor(255, 255, 255, opacity: 0.06),
+        hudTint: srgbColor(32, 32, 30, opacity: 0.74),
+        sheetTint: srgbColor(28, 28, 26, opacity: 0.82),
+        cardTint: srgbColor(44, 44, 42, opacity: 0.58),
+        border: srgbColor(255, 255, 255, opacity: 0.22),
+        outerRim: srgbColor(255, 255, 255, opacity: 0.07),
         hairline: srgbColor(237, 234, 226, opacity: 0.14),
-        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.18),
+        insetHighlightTop: srgbColor(255, 255, 255, opacity: 0.28),
         shadowColor: srgbColor(0, 0, 0, opacity: 0.52),
         reducedTransparencyBg: hexColor(0x222220),
         textPrimary: hexColor(0xEDEAE2),
@@ -374,11 +383,17 @@ struct ReaderGlassPalette: Equatable, Sendable {
 struct LiquidGlassCanvasBackground: View {
     let palette: LiquidGlassPalette
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
 
     var body: some View {
         ZStack {
-            if reduceTransparency {
+            if isReducedGlass {
                 palette.reducedTransparencyBg
             } else {
                 palette.canvasBg
@@ -424,17 +439,14 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tier: LiquidGlassSurfaceTier
     let palette: LiquidGlassPalette
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let isReducedGlass: Bool
 
     private var material: Material {
         switch tier {
-        case .card:
+        case .card, .nav:
             return .ultraThinMaterial
         case .elevated:
             return .thinMaterial
-        case .nav:
-            return .regularMaterial
         }
     }
 
@@ -459,6 +471,9 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var shadowRadius: CGFloat {
+        if isReducedGlass {
+            return tier == .card ? 3 : 6
+        }
         switch tier {
         case .card:
             return 14
@@ -468,6 +483,9 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var shadowYOffset: CGFloat {
+        if isReducedGlass {
+            return tier == .card ? 1.5 : 3
+        }
         switch tier {
         case .card:
             return 6
@@ -476,41 +494,120 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
+    private var innerSheenOpacity: Double {
+        palette.isDark ? 0.12 : 0.34
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
-                if reduceTransparency {
+                if isReducedGlass {
                     shape.fill(reducedTransparencyFill)
                 } else {
                     ZStack {
                         shape.fill(material)
                         shape.fill(tintColor)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop.opacity(innerSheenOpacity),
+                                    .clear
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .center
+                            )
+                        )
                     }
                 }
             }
             .clipShape(shape)
             .overlay {
                 Group {
-                    if reduceTransparency {
+                    if isReducedGlass {
                         shape.strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
                     } else {
                         ZStack {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        palette.insetHighlightTop,
+                                        palette.glassBorder.opacity(0.45),
+                                        palette.insetHighlightTop.opacity(palette.isDark ? 0.12 : 0.32)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
                             shape.strokeBorder(
                                 LinearGradient(
                                     colors: [palette.insetHighlightTop, .clear],
                                     startPoint: .top,
                                     endPoint: .center
                                 ),
-                                lineWidth: 1
+                                lineWidth: 0.75
                             )
-                            shape.strokeBorder(palette.glassBorder, lineWidth: 0.75)
                             shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
                         }
                     }
                 }
                 .allowsHitTesting(false)
             }
-            .shadow(color: palette.shadowColor, radius: shadowRadius, x: 0, y: shadowYOffset)
+            .shadow(
+                color: isReducedGlass ? palette.shadowColor.opacity(0.45) : palette.shadowColor,
+                radius: shadowRadius,
+                x: 0,
+                y: shadowYOffset
+            )
+    }
+}
+
+private struct LiquidGlassSurfaceModifier: ViewModifier {
+    let tier: LiquidGlassSurfaceTier
+    let cornerRadius: CGFloat
+    let palette: LiquidGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            LiquidGlassShapeModifier(
+                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                tier: tier,
+                palette: palette,
+                isReducedGlass: isReducedGlass
+            )
+        )
+    }
+}
+
+private struct LiquidGlassCapsuleModifier: ViewModifier {
+    let tier: LiquidGlassSurfaceTier
+    let palette: LiquidGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            LiquidGlassShapeModifier(
+                shape: Capsule(style: .continuous),
+                tier: tier,
+                palette: palette,
+                isReducedGlass: isReducedGlass
+            )
+        )
     }
 }
 
@@ -518,17 +615,14 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tier: ReaderGlassSurfaceTier
     let palette: ReaderGlassPalette
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let isReducedGlass: Bool
 
     private var material: Material {
         switch tier {
-        case .card:
+        case .card, .hud:
             return .ultraThinMaterial
-        case .hud:
-            return .thinMaterial
         case .sheet:
-            return .regularMaterial
+            return .thinMaterial
         }
     }
 
@@ -544,6 +638,9 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var shadowRadius: CGFloat {
+        if isReducedGlass {
+            return tier == .card ? 2 : 6
+        }
         switch tier {
         case .card:
             return 8
@@ -555,6 +652,9 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var shadowYOffset: CGFloat {
+        if isReducedGlass {
+            return tier == .card ? 1 : 3
+        }
         switch tier {
         case .card:
             return 3
@@ -565,41 +665,175 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
+    private var innerSheenOpacity: Double {
+        palette.isDark ? 0.10 : 0.28
+    }
+
     func body(content: Content) -> some View {
         content
             .background {
-                if reduceTransparency {
+                if isReducedGlass {
                     shape.fill(palette.reducedTransparencyBg)
                 } else {
                     ZStack {
                         shape.fill(material)
                         shape.fill(tintColor)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop.opacity(innerSheenOpacity),
+                                    .clear
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .center
+                            )
+                        )
                     }
                 }
             }
             .clipShape(shape)
             .overlay {
                 Group {
-                    if reduceTransparency {
+                    if isReducedGlass {
                         shape.strokeBorder(palette.hairline, lineWidth: 1)
                     } else {
                         ZStack {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        palette.insetHighlightTop,
+                                        palette.border.opacity(0.45),
+                                        palette.insetHighlightTop.opacity(palette.isDark ? 0.12 : 0.28)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
                             shape.strokeBorder(
                                 LinearGradient(
                                     colors: [palette.insetHighlightTop, .clear],
                                     startPoint: .top,
                                     endPoint: .center
                                 ),
-                                lineWidth: 1
+                                lineWidth: 0.75
                             )
-                            shape.strokeBorder(palette.border, lineWidth: 0.75)
                             shape.stroke(palette.outerRim, lineWidth: 0.5)
                         }
                     }
                 }
                 .allowsHitTesting(false)
             }
-            .shadow(color: palette.shadowColor, radius: shadowRadius, x: 0, y: shadowYOffset)
+            .shadow(
+                color: isReducedGlass ? palette.shadowColor.opacity(0.45) : palette.shadowColor,
+                radius: shadowRadius,
+                x: 0,
+                y: shadowYOffset
+            )
+    }
+}
+
+private struct ReaderGlassSurfaceModifier: ViewModifier {
+    let tier: ReaderGlassSurfaceTier
+    let cornerRadius: CGFloat
+    let palette: ReaderGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            ReaderGlassShapeModifier(
+                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                tier: tier,
+                palette: palette,
+                isReducedGlass: isReducedGlass
+            )
+        )
+    }
+}
+
+private struct ReaderGlassCapsuleModifier: ViewModifier {
+    let tier: ReaderGlassSurfaceTier
+    let palette: ReaderGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        content.modifier(
+            ReaderGlassShapeModifier(
+                shape: Capsule(style: .continuous),
+                tier: tier,
+                palette: palette,
+                isReducedGlass: isReducedGlass
+            )
+        )
+    }
+}
+
+private struct LiquidGlassScrollHeaderModifier: ViewModifier {
+    let palette: LiquidGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        if isReducedGlass {
+            content
+                .toolbarBackground(palette.reducedTransparencyNavBg, for: .navigationBar)
+        } else {
+            content
+                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        }
+    }
+}
+
+private struct LiquidGlassAccentCapsuleRimModifier: ViewModifier {
+    let palette: LiquidGlassPalette
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if !isReducedGlass {
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(palette.isDark ? 0.34 : 0.48),
+                                    Color.white.opacity(0.08)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -610,9 +844,9 @@ extension View {
         palette: LiquidGlassPalette
     ) -> some View {
         modifier(
-            LiquidGlassShapeModifier(
-                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            LiquidGlassSurfaceModifier(
                 tier: tier,
+                cornerRadius: cornerRadius,
                 palette: palette
             )
         )
@@ -623,8 +857,7 @@ extension View {
         palette: LiquidGlassPalette
     ) -> some View {
         modifier(
-            LiquidGlassShapeModifier(
-                shape: Capsule(style: .continuous),
+            LiquidGlassCapsuleModifier(
                 tier: tier,
                 palette: palette
             )
@@ -637,9 +870,9 @@ extension View {
         palette: ReaderGlassPalette
     ) -> some View {
         modifier(
-            ReaderGlassShapeModifier(
-                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            ReaderGlassSurfaceModifier(
                 tier: tier,
+                cornerRadius: cornerRadius,
                 palette: palette
             )
         )
@@ -650,11 +883,22 @@ extension View {
         palette: ReaderGlassPalette
     ) -> some View {
         modifier(
-            ReaderGlassShapeModifier(
-                shape: Capsule(style: .continuous),
+            ReaderGlassCapsuleModifier(
                 tier: tier,
                 palette: palette
             )
         )
+    }
+
+    /// Configures a frosted glass scrolling navigation bar header that switches automatically
+    /// to a solid opaque background when reduced glass or Reduce Transparency is active.
+    func liquidGlassScrollHeader(palette: LiquidGlassPalette) -> some View {
+        modifier(LiquidGlassScrollHeaderModifier(palette: palette))
+    }
+
+    /// Adds a subtle diagonal specular highlight rim to accent-filled capsule buttons and chips
+    /// in full Liquid Glass mode, while staying crisp and flat in reduced-glass mode.
+    func liquidGlassAccentCapsuleRim(palette: LiquidGlassPalette) -> some View {
+        modifier(LiquidGlassAccentCapsuleRimModifier(palette: palette))
     }
 }

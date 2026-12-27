@@ -5,7 +5,7 @@ struct AuthorizedSourcesSettingsView: View {
     private let presentsSettingsErrorAlert: Bool
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
@@ -23,8 +23,12 @@ struct AuthorizedSourcesSettingsView: View {
         appearanceStore.palette
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+    }
+
     private var rowBackground: Color {
-        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -108,6 +112,7 @@ struct AuthorizedSourcesSettingsView: View {
         )
         .navigationTitle("Sites autorisés")
         .navigationBarTitleDisplayMode(.inline)
+        .liquidGlassScrollHeader(palette: palette)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -270,6 +275,7 @@ struct AuthorizedSourcesSettingsView: View {
                             Capsule()
                                 .fill(palette.accentButtonBg)
                         )
+                        .liquidGlassAccentCapsuleRim(palette: palette)
                 }
                 .buttonStyle(.plain)
                 .disabled(store.isKeyMismatch)
@@ -292,7 +298,7 @@ private struct WebSourceEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(EyeProtectionController.self) private var eyeProtection
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var name: String
     @State private var baseURLString: String
@@ -322,8 +328,12 @@ private struct WebSourceEditorSheet: View {
         appearanceStore.palette
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+    }
+
     private var rowBackground: Color {
-        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var navigationTitle: String {
@@ -466,6 +476,7 @@ private struct WebSourceEditorSheet: View {
             }
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {

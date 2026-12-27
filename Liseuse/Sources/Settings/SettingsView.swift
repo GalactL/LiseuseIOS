@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum SettingsNavigationRoute: Hashable, Sendable {
+    case authorizedSources
+}
+
 struct SettingsView: View {
     @Bindable var webSourcesStore: WebSourcesStore
 
@@ -8,6 +12,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
     init(webSourcesStore: WebSourcesStore) {
@@ -20,6 +25,25 @@ struct SettingsView: View {
 
     private var palette: LiquidGlassPalette {
         appearanceStore.palette
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+    }
+
+    private var reducedGlassBinding: Binding<Bool> {
+        Binding(
+            get: { appearanceStore.isReducedGlassEnabled },
+            set: { enabled in
+                if reduceMotion {
+                    appearanceStore.isReducedGlassEnabled = enabled
+                } else {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        appearanceStore.isReducedGlassEnabled = enabled
+                    }
+                }
+            }
+        )
     }
 
     private var internetArchiveBinding: Binding<Bool> {
@@ -77,6 +101,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(AppSection.reglages.title)
+        .liquidGlassScrollHeader(palette: palette)
+        .navigationDestination(for: SettingsNavigationRoute.self) { route in
+            switch route {
+            case .authorizedSources:
+                AuthorizedSourcesSettingsView(store: webSourcesStore)
+            }
+        }
         .onAppear {
             webSourcesStore.reload()
         }
@@ -129,6 +160,21 @@ struct SettingsView: View {
 
                 hairlineDivider
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Effet verre réduit", isOn: reducedGlassBinding)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .tint(palette.accentFill)
+                        .accessibilityHint("Active des surfaces plus sobres avec moins d'effets de transparence")
+
+                    Text("Allège la transparence et les reflets de verre pour un rendu plus sobre et plus fluide sur les iPhone plus anciens.")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                hairlineDivider
+
                 EyeProtectionControlSection(
                     controller: eyeProtection,
                     primaryColor: palette.textPrimary,
@@ -171,13 +217,33 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, minHeight: 36)
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    let pillShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    pillShape
                         .fill(palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(palette.glassActivePillBorder, lineWidth: 0.75)
+                            pillShape
+                                .strokeBorder(
+                                    isReducedGlass
+                                        ? AnyShapeStyle(palette.glassActivePillBorder)
+                                        : AnyShapeStyle(
+                                            LinearGradient(
+                                                colors: [
+                                                    palette.insetHighlightTop,
+                                                    palette.glassActivePillBorder
+                                                ],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        ),
+                                    lineWidth: 0.9
+                                )
                         )
-                        .shadow(color: palette.shadowColor.opacity(0.65), radius: 4, x: 0, y: 2)
+                        .shadow(
+                            color: palette.shadowColor.opacity(isReducedGlass ? 0.35 : 0.65),
+                            radius: isReducedGlass ? 2 : 4,
+                            x: 0,
+                            y: isReducedGlass ? 1 : 2
+                        )
                 }
             }
             .contentShape(Rectangle())
@@ -238,9 +304,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("Sites autorisés")
 
-            NavigationLink {
-                AuthorizedSourcesSettingsView(store: webSourcesStore)
-            } label: {
+            NavigationLink(value: SettingsNavigationRoute.authorizedSources) {
                 HStack(spacing: 12) {
                     Text("Sites autorisés")
                         .font(.body)
