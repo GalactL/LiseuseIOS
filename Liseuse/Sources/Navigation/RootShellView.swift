@@ -1,3 +1,4 @@
+import Observation
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -78,6 +79,75 @@ struct TabSwipeExclusionRectsPreferenceKey: PreferenceKey {
     }
 }
 
+/// Per-tab scroll-to-top event bus so retapping the active tab only invalidates that single
+/// tab's leaf observer without re-evaluating `RootShellView.body` or reassigning all 4
+/// `UIHostingController.rootView`s.
+@MainActor
+@Observable
+final class TabScrollToTopBus {
+    var libraryTrigger: Int = 0
+    var sourcesTrigger: Int = 0
+    var statsTrigger: Int = 0
+    var settingsTrigger: Int = 0
+
+    func trigger(for section: AppSection) -> Int {
+        switch section {
+        case .bibliotheque:
+            return libraryTrigger
+        case .sources:
+            return sourcesTrigger
+        case .statistiques:
+            return statsTrigger
+        case .reglages:
+            return settingsTrigger
+        }
+    }
+
+    func sendScrollToTop(for section: AppSection) {
+        switch section {
+        case .bibliotheque:
+            libraryTrigger &+= 1
+        case .sources:
+            sourcesTrigger &+= 1
+        case .statistiques:
+            statsTrigger &+= 1
+        case .reglages:
+            settingsTrigger &+= 1
+        }
+    }
+}
+
+/// Equatable/Hashable signature capturing only the shared chrome and store inputs that affect
+/// hosted tab pages in `TabPagerViewController`, intentionally excluding `selectedIndex` and
+/// scroll-to-top triggers so ordinary tab switches and retaps skip all 4 `rootView` reassignments.
+private struct TabPagerRootViewSignature: Hashable {
+    let isTabBarHidden: Bool
+    let shouldShowFloatingTabBar: Bool
+    let safeAreaBottomHundredths: Int
+    let appearanceMode: AppAppearanceMode
+    let isReducedGlass: Bool
+    let backgroundPreset: AppBackgroundColorPreset?
+    let sourcesPathCount: Int
+    let settingsPathCount: Int
+    let libraryStoreID: ObjectIdentifier
+    let webSourcesStoreID: ObjectIdentifier
+    let appearanceStoreID: ObjectIdentifier?
+    let eyeProtectionID: ObjectIdentifier?
+    let readingDisplayPrefsID: ObjectIdentifier?
+    let orientationLockID: ObjectIdentifier?
+}
+
+@MainActor
+private struct TabScrollToTopObserverView<Content: View>: View {
+    let bus: TabScrollToTopBus
+    let section: AppSection
+    let content: @MainActor (Int) -> Content
+
+    var body: some View {
+        content(bus.trigger(for: section))
+    }
+}
+
 /// Non-observed storage for per-section horizontal swipe exclusion rects.
 /// Mutating this plain reference type avoids invalidating `RootShellView.body`
 /// when vertical scrolling updates `TabSwipeExclusionRectsPreferenceKey` at 120 Hz.
@@ -131,7 +201,7 @@ struct RootShellView: View {
     // Per-tab NavigationPaths for tabs that can push subroutes (preserving native swipe-back)
     @State private var sourcesPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
-    @State private var scrollToTopTriggers: [AppSection: Int] = [:]
+    @State private var scrollToTopBus = TabScrollToTopBus()
 
     // Native UIKit pager & slide invincibility state
     @State private var pagerLiveProgress = TabPagerLiveProgress()
@@ -391,6 +461,27 @@ struct RootShellView: View {
 
     // MARK: - Persistent Mounted Swipeable Tabs
 
+    private var rootViewSignature: TabPagerRootViewSignature {
+        TabPagerRootViewSignature(
+            isTabBarHidden: isTabBarHidden,
+            shouldShowFloatingTabBar: shouldShowFloatingTabBar,
+            safeAreaBottomHundredths: safeAreaBottom.isFinite
+                ? Int((safeAreaBottom * 100).rounded())
+                : 0,
+            appearanceMode: mode,
+            isReducedGlass: isReducedGlass,
+            backgroundPreset: appearanceStore?.backgroundPreset,
+            sourcesPathCount: sourcesPath.count,
+            settingsPathCount: settingsPath.count,
+            libraryStoreID: ObjectIdentifier(activeStore),
+            webSourcesStoreID: ObjectIdentifier(activeWebSourcesStore),
+            appearanceStoreID: appearanceStore.map(ObjectIdentifier.init),
+            eyeProtectionID: eyeProtection.map(ObjectIdentifier.init),
+            readingDisplayPrefsID: readingDisplayPrefs.map(ObjectIdentifier.init),
+            orientationLockID: orientationLock.map(ObjectIdentifier.init)
+        )
+    }
+
     private var swipeableTabContainer: some View {
         let registry = exclusionRegistry
         let selectionBinding = activeSelection
@@ -406,6 +497,7 @@ struct RootShellView: View {
             },
             reduceMotion: reduceMotion,
             liveProgress: pagerLiveProgress,
+            rootViewContentVersion: AnyHashable(rootViewSignature),
             onCommittedIndexChanged: { index in
                 guard sections.indices.contains(index) else {
                     return
@@ -429,42 +521,48 @@ struct RootShellView: View {
 
     @ViewBuilder
     private func tabPage(for section: AppSection) -> some View {
-        let isSelected = activeSelection.wrappedValue == section
-
         Group {
             switch section {
             case .bibliotheque:
                 NavigationStack {
-                    LibraryView(
-                        store: activeStore,
-                        isSelectionModeActive: $isTabBarHidden,
-                        scrollToTopTrigger: scrollToTopTriggers[.bibliotheque, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .bibliotheque) { trigger in
+                        LibraryView(
+                            store: activeStore,
+                            isSelectionModeActive: $isTabBarHidden,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .sources:
                 NavigationStack(path: $sourcesPath) {
-                    WebSourcesView(
-                        store: activeWebSourcesStore,
-                        scrollToTopTrigger: scrollToTopTriggers[.sources, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .sources) { trigger in
+                        WebSourcesView(
+                            store: activeWebSourcesStore,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .statistiques:
                 NavigationStack {
-                    StatisticsView(
-                        store: activeStore,
-                        onOpenBook: nil,
-                        scrollToTopTrigger: scrollToTopTriggers[.statistiques, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .statistiques) { trigger in
+                        StatisticsView(
+                            store: activeStore,
+                            onOpenBook: nil,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .reglages:
                 NavigationStack(path: $settingsPath) {
-                    SettingsView(
-                        webSourcesStore: activeWebSourcesStore,
-                        scrollToTopTrigger: scrollToTopTriggers[.reglages, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .reglages) { trigger in
+                        SettingsView(
+                            webSourcesStore: activeWebSourcesStore,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
             }
         }
@@ -483,8 +581,6 @@ struct RootShellView: View {
         .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
             exclusionRegistry.update(rects, for: section)
         }
-        .allowsHitTesting(isSelected)
-        .accessibilityHidden(!isSelected)
     }
 
     private func handlePagerInteractionStateChanged(
@@ -596,7 +692,7 @@ struct RootShellView: View {
             case .reglages where !settingsPath.isEmpty:
                 settingsPath = NavigationPath()
             default:
-                scrollToTopTriggers[section, default: 0] &+= 1
+                scrollToTopBus.sendScrollToTop(for: section)
             }
             return
         }

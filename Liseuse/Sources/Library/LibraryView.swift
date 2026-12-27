@@ -63,7 +63,7 @@ struct LibraryView: View {
                     && !isShelvesSheetPresented
                     && !isBatchMoveSheetPresented
                     && actionMenuBook == nil
-                    && store.selectedBookToOpen == nil
+                    && store.presentedReaderBook == nil
             },
             set: { isPresented in
                 if !isPresented {
@@ -75,10 +75,10 @@ struct LibraryView: View {
 
     private var bookToOpenBinding: Binding<Book?> {
         Binding(
-            get: { store.selectedBookToOpen },
+            get: { store.presentedReaderBook },
             set: { newValue in
                 if newValue == nil {
-                    store.selectedBookToOpen = nil
+                    store.closePresentedReader()
                     activeZoomSourceID = nil
                 }
             }
@@ -89,8 +89,8 @@ struct LibraryView: View {
         Set(store.filteredBooks.map(\.id))
     }
 
-    private var areAllFilteredBooksSelected: Bool {
-        let filteredIDs = filteredBookIDs
+    private func areAllFilteredBooksSelected(in filteredBooks: [Book]) -> Bool {
+        let filteredIDs = Set(filteredBooks.map(\.id))
         return !filteredIDs.isEmpty && filteredIDs.isSubset(of: selectedBookIDs)
     }
 
@@ -110,16 +110,19 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let displaySnapshot = store.visibleDisplaySnapshot
+        let isLibraryEmpty = !displaySnapshot.hasBooks
+
         ZStack {
             if store.isKeyMismatch {
                 keyMismatchRecoveryView
-            } else if store.books.isEmpty {
+            } else if isLibraryEmpty {
                 emptyLibraryView
             } else {
-                populatedLibraryView
+                populatedLibraryView(snapshot: displaySnapshot)
             }
 
-            if isSelectionMode && !store.books.isEmpty && !store.isKeyMismatch {
+            if isSelectionMode && !isLibraryEmpty && !store.isKeyMismatch {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     floatingSelectionBar
@@ -161,11 +164,15 @@ struct LibraryView: View {
                     Button {
                         toggleSelectAllFilteredBooks()
                     } label: {
-                        Text(areAllFilteredBooksSelected ? "Tout désélectionner" : "Tout sélectionner")
+                        Text(
+                            areAllFilteredBooksSelected(in: displaySnapshot.filteredBooks)
+                                ? "Tout désélectionner"
+                                : "Tout sélectionner"
+                        )
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.accentText)
                     }
-                    .disabled(store.filteredBooks.isEmpty)
+                    .disabled(displaySnapshot.filteredBooks.isEmpty)
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -173,7 +180,7 @@ struct LibraryView: View {
                 }
             } else {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !store.books.isEmpty && !store.isKeyMismatch {
+                    if !isLibraryEmpty && !store.isKeyMismatch {
                         Button {
                             enterSelectionMode()
                         } label: {
@@ -242,12 +249,17 @@ struct LibraryView: View {
                 : .spring(response: 0.32, dampingFraction: 0.85),
             value: isSelectionMode
         )
-        .onChange(of: store.books.isEmpty) { _, isEmpty in
+        .onChange(of: isLibraryEmpty) { _, isEmpty in
             if isEmpty {
                 store.resetFilters()
                 if isSelectionMode {
                     exitSelectionMode()
                 }
+            }
+        }
+        .onChange(of: store.presentedReaderBook == nil) { _, isDismissed in
+            if isDismissed && activeZoomSourceID != nil {
+                activeZoomSourceID = nil
             }
         }
         .onChange(of: store.bookMetadataRevision) { _, _ in
@@ -567,7 +579,7 @@ struct LibraryView: View {
 
     // MARK: - Populated Library
 
-    private var populatedLibraryView: some View {
+    private func populatedLibraryView(snapshot: LibraryDisplaySnapshot) -> some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -580,24 +592,24 @@ struct LibraryView: View {
                             selectionBanner
                                 .padding(.horizontal, 20)
                         } else if !store.hasActiveSearchOrFilter,
-                                  let recentBook = store.continueReadingBook {
+                                  let recentBook = snapshot.continueReadingBook {
                             continueReadingCard(for: recentBook)
                                 .padding(.horizontal, 20)
                         }
 
                         filterStrip
 
-                        if store.filteredBooks.isEmpty {
+                        if snapshot.filteredBooks.isEmpty {
                             emptyFilteredView
                                 .padding(.horizontal, 20)
                                 .padding(.top, 12)
                         } else {
                             switch store.displayMode {
                             case .grid:
-                                booksGridView
+                                booksGridView(books: snapshot.filteredBooks)
                                     .padding(.horizontal, 20)
                             case .list:
-                                booksListView
+                                booksListView(books: snapshot.filteredBooks)
                                     .padding(.horizontal, 20)
                             }
                         }
@@ -939,9 +951,9 @@ struct LibraryView: View {
 
     // MARK: - Grid & List Representations
 
-    private var booksGridView: some View {
+    private func booksGridView(books: [Book]) -> some View {
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 20) {
-            ForEach(store.filteredBooks) { book in
+            ForEach(books) { book in
                 gridBookCard(for: book)
             }
         }
@@ -1054,9 +1066,9 @@ struct LibraryView: View {
         }
     }
 
-    private var booksListView: some View {
+    private func booksListView(books: [Book]) -> some View {
         LazyVStack(spacing: 12) {
-            ForEach(store.filteredBooks) { book in
+            ForEach(books) { book in
                 listBookRow(for: book)
             }
         }

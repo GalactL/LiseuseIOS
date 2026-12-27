@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -2093,6 +2094,133 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertFalse(store.hasPendingReadingStateSaves)
         let reloadedStore = makeStore(keyStore: keyStore)
         XCTAssertNotNil(reloadedStore.books.first { $0.id == pdfA.id }?.lastOpenedAt)
+    }
+
+    @MainActor
+    func testPresentedReaderBookAndDisplaySnapshotStayFrozenDuringDebouncedReadingUpdates() throws {
+        final class ObservationFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var triggered = false
+
+            var wasTriggered: Bool {
+                lock.lock()
+                let value = triggered
+                lock.unlock()
+                return value
+            }
+
+            func markTriggered() {
+                lock.lock()
+                triggered = true
+                lock.unlock()
+            }
+        }
+
+        let store = makeStore()
+        store.readingStateSaveDebounceInterval = 30.0
+
+        let pdfBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 12, title: "PDF Lecture Fluide"),
+                fileExtension: "pdf"
+            )
+        )
+        let epubBook = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "EPUB Lecture Fluide", chapterCount: 6),
+                fileExtension: "epub"
+            )
+        )
+
+        // 1. Opening a book sets both selectedBookToOpen and presentedReaderBook
+        store.openBook(pdfBook)
+        XCTAssertEqual(store.selectedBookToOpen?.id, pdfBook.id)
+        XCTAssertEqual(store.presentedReaderBook?.id, pdfBook.id)
+
+        let initialPresentedBook = try XCTUnwrap(store.presentedReaderBook)
+        let filteredCountBeforeTurns = store.filteredBooksComputationCount
+        let continueCountBeforeTurns = store.continueReadingComputationCount
+
+        // 2. While the reader is presented, observing `presentedReaderBook` and `visibleDisplaySnapshot`
+        //    must NOT fire on debounced PDF/EPUB page turns, while `selectedBookToOpen` stays in sync.
+        let pageTurnFlag = ObservationFlag()
+        let frozenSnapshot = withObservationTracking {
+            _ = store.presentedReaderBook
+            return store.visibleDisplaySnapshot
+        } onChange: {
+            pageTurnFlag.markTriggered()
+        }
+        XCTAssertTrue(frozenSnapshot.hasBooks)
+        XCTAssertEqual(frozenSnapshot.filteredBooks.count, 2)
+
+        for page in 1...5 {
+            store.savePDFReadingState(
+                bookID: pdfBook.id,
+                currentPageIndex: page,
+                preferredTheme: .sepia,
+                autoCropMargins: true,
+                didAdvancePosition: true
+            )
+        }
+        store.saveEPUBReadingState(
+            bookID: epubBook.id,
+            currentChapterIndex: 2,
+            chapterProgressFraction: 0.5,
+            preferredTheme: .nuit,
+            didAdvancePosition: true
+        )
+
+        XCTAssertFalse(pageTurnFlag.wasTriggered)
+        XCTAssertEqual(store.presentedReaderBook, initialPresentedBook)
+        XCTAssertEqual(store.selectedBookToOpen?.currentPageIndex, 5)
+        XCTAssertEqual(store.selectedBookToOpen?.preferredTheme, .sepia)
+        XCTAssertEqual(store.selectedBookToOpen?.autoCropMargins, true)
+        XCTAssertEqual(store.filteredBooksComputationCount, filteredCountBeforeTurns)
+        XCTAssertEqual(store.continueReadingComputationCount, continueCountBeforeTurns)
+
+        // 3. Closing the presented reader triggers observation, clears both tokens, and refreshes live display snapshot
+        let closeFlag = ObservationFlag()
+        _ = withObservationTracking {
+            store.presentedReaderBook
+        } onChange: {
+            closeFlag.markTriggered()
+        }
+        store.closePresentedReader()
+        XCTAssertTrue(closeFlag.wasTriggered)
+        XCTAssertNil(store.presentedReaderBook)
+        XCTAssertNil(store.selectedBookToOpen)
+
+        let postCloseSnapshot = store.visibleDisplaySnapshot
+        let refreshedPDF = try XCTUnwrap(postCloseSnapshot.filteredBooks.first { $0.id == pdfBook.id })
+        let refreshedEPUB = try XCTUnwrap(postCloseSnapshot.filteredBooks.first { $0.id == epubBook.id })
+        XCTAssertEqual(refreshedPDF.currentPageIndex, 5)
+        XCTAssertEqual(refreshedEPUB.currentChapterIndex, 2)
+
+        // 4. Deleting the presented book (single, batch) or resetting vault clears presentedReaderBook & selectedBookToOpen
+        store.openBook(pdfBook)
+        XCTAssertEqual(store.presentedReaderBook?.id, pdfBook.id)
+        store.deleteBook(id: pdfBook.id)
+        XCTAssertNil(store.presentedReaderBook)
+        XCTAssertNil(store.selectedBookToOpen)
+
+        store.openBook(epubBook)
+        XCTAssertEqual(store.presentedReaderBook?.id, epubBook.id)
+        store.deleteBooks(ids: Set([epubBook.id]))
+        XCTAssertNil(store.presentedReaderBook)
+        XCTAssertNil(store.selectedBookToOpen)
+
+        let thirdBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 3, title: "Reset Vault Reader"),
+                fileExtension: "pdf"
+            )
+        )
+        store.openBook(thirdBook)
+        XCTAssertEqual(store.presentedReaderBook?.id, thirdBook.id)
+        store.resetVault()
+        XCTAssertNil(store.presentedReaderBook)
+        XCTAssertNil(store.selectedBookToOpen)
+        XCTAssertFalse(store.visibleDisplaySnapshot.hasBooks)
     }
 
     private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {

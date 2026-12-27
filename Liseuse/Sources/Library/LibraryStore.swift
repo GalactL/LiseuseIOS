@@ -32,6 +32,12 @@ struct PendingDuplicateImport: Identifiable, Equatable, Sendable {
     }
 }
 
+struct LibraryDisplaySnapshot: Equatable, Sendable {
+    let hasBooks: Bool
+    let continueReadingBook: Book?
+    let filteredBooks: [Book]
+}
+
 enum BatchShelfSelectionState: Equatable, Hashable, Sendable {
     case none
     case partial
@@ -128,7 +134,25 @@ final class LibraryStore {
             invalidateFilteredBooksCache()
         }
     }
-    var selectedBookToOpen: Book? = nil
+    var selectedBookToOpen: Book? = nil {
+        didSet {
+            if selectedBookToOpen == nil, presentedReaderBook != nil {
+                presentedReaderBook = nil
+            }
+        }
+    }
+    var presentedReaderBook: Book? = nil {
+        didSet {
+            if presentedReaderBook == nil {
+                frozenDisplaySnapshotForReader = nil
+                if selectedBookToOpen != nil {
+                    selectedBookToOpen = nil
+                }
+            } else if frozenDisplaySnapshotForReader == nil {
+                frozenDisplaySnapshotForReader = makeLiveDisplaySnapshot()
+            }
+        }
+    }
     var pendingDuplicate: PendingDuplicateImport? = nil
     var errorMessage: String? = nil
     private(set) var isKeyMismatch: Bool = false
@@ -159,6 +183,7 @@ final class LibraryStore {
 
     @ObservationIgnored private var cachedFilteredBooks: [Book]? = nil
     @ObservationIgnored private var cachedContinueReadingBook: Book?? = nil
+    @ObservationIgnored private var frozenDisplaySnapshotForReader: LibraryDisplaySnapshot? = nil
     @ObservationIgnored internal private(set) var filteredBooksComputationCount: Int = 0
     @ObservationIgnored internal private(set) var continueReadingComputationCount: Int = 0
 
@@ -278,6 +303,25 @@ final class LibraryStore {
         cachedFilteredBooks = sorted
         filteredBooksComputationCount &+= 1
         return sorted
+    }
+
+    /// Returns the live library display snapshot while browsing, or the frozen pre-presentation
+    /// snapshot while a full-screen reader is active (`presentedReaderBook != nil`) without
+    /// reading the observed `books` property — preventing hidden `LibraryView` rebuilds and
+    /// O(N log N) library sorts on every debounced page turn.
+    var visibleDisplaySnapshot: LibraryDisplaySnapshot {
+        if presentedReaderBook != nil, let frozen = frozenDisplaySnapshotForReader {
+            return frozen
+        }
+        return makeLiveDisplaySnapshot()
+    }
+
+    private func makeLiveDisplaySnapshot() -> LibraryDisplaySnapshot {
+        LibraryDisplaySnapshot(
+            hasBooks: !books.isEmpty,
+            continueReadingBook: continueReadingBook,
+            filteredBooks: filteredBooks
+        )
     }
 
     private func invalidateFilteredBooksCache() {
@@ -477,7 +521,19 @@ final class LibraryStore {
 
     func openBook(_ book: Book) {
         markBookOpened(id: book.id)
-        selectedBookToOpen = books.first(where: { $0.id == book.id }) ?? book
+        let resolvedBook = books.first(where: { $0.id == book.id }) ?? book
+        frozenDisplaySnapshotForReader = makeLiveDisplaySnapshot()
+        selectedBookToOpen = resolvedBook
+        presentedReaderBook = resolvedBook
+    }
+
+    func closePresentedReader() {
+        if presentedReaderBook != nil {
+            presentedReaderBook = nil
+        }
+        if selectedBookToOpen != nil {
+            selectedBookToOpen = nil
+        }
     }
 
     func markBookOpened(id: UUID) {
@@ -729,6 +785,9 @@ final class LibraryStore {
             removeCachedThumbnail(for: id)
             BookCoverImageCache.shared.removeImages(for: id)
             missingThumbnailIDs.remove(id)
+            if presentedReaderBook?.id == id {
+                presentedReaderBook = nil
+            }
             if selectedBookToOpen?.id == id {
                 selectedBookToOpen = nil
             }
@@ -770,6 +829,9 @@ final class LibraryStore {
                 removeCachedThumbnail(for: id)
                 BookCoverImageCache.shared.removeImages(for: id)
                 missingThumbnailIDs.remove(id)
+                if presentedReaderBook?.id == id {
+                    presentedReaderBook = nil
+                }
                 if selectedBookToOpen?.id == id {
                     selectedBookToOpen = nil
                 }
@@ -1338,6 +1400,7 @@ final class LibraryStore {
         selectedFilter = .all
         selectedShelfID = nil
         searchQuery = ""
+        presentedReaderBook = nil
         selectedBookToOpen = nil
         pendingDuplicate = nil
         vault = nil

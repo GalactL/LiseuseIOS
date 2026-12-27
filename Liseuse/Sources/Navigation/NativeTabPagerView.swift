@@ -206,6 +206,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
     let exclusionRectsProvider: () -> [CGRect]
     let reduceMotion: Bool
     let liveProgress: TabPagerLiveProgress?
+    let rootViewContentVersion: AnyHashable?
     let onInteractiveProgressChanged: (CGFloat?) -> Void
     let onCommittedIndexChanged: (Int) -> Void
     let onInteractionStateChanged: (_ isDragging: Bool, _ isDecelerating: Bool) -> Void
@@ -221,6 +222,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
         exclusionRectsProvider: @escaping () -> [CGRect] = { [] },
         reduceMotion: Bool,
         liveProgress: TabPagerLiveProgress? = nil,
+        rootViewContentVersion: AnyHashable? = nil,
         onInteractiveProgressChanged: @escaping (CGFloat?) -> Void = { _ in },
         onCommittedIndexChanged: @escaping (Int) -> Void,
         onInteractionStateChanged: @escaping (_ isDragging: Bool, _ isDecelerating: Bool) -> Void,
@@ -235,6 +237,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
         self.exclusionRectsProvider = exclusionRectsProvider
         self.reduceMotion = reduceMotion
         self.liveProgress = liveProgress
+        self.rootViewContentVersion = rootViewContentVersion
         self.onInteractiveProgressChanged = onInteractiveProgressChanged
         self.onCommittedIndexChanged = onCommittedIndexChanged
         self.onInteractionStateChanged = onInteractionStateChanged
@@ -245,6 +248,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
         let controller = TabPagerViewController<PageContent>(
             pageCount: pageCount,
             initialSelectedIndex: selectedIndex,
+            initialRootViewContentVersion: rootViewContentVersion,
             pageContent: pageContent
         )
         controller.update(
@@ -255,6 +259,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
             exclusionRectsProvider: exclusionRectsProvider,
             reduceMotion: reduceMotion,
             liveProgress: liveProgress,
+            rootViewContentVersion: rootViewContentVersion,
             onInteractiveProgressChanged: onInteractiveProgressChanged,
             onCommittedIndexChanged: onCommittedIndexChanged,
             onInteractionStateChanged: onInteractionStateChanged,
@@ -275,6 +280,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
             exclusionRectsProvider: exclusionRectsProvider,
             reduceMotion: reduceMotion,
             liveProgress: liveProgress,
+            rootViewContentVersion: rootViewContentVersion,
             onInteractiveProgressChanged: onInteractiveProgressChanged,
             onCommittedIndexChanged: onCommittedIndexChanged,
             onInteractionStateChanged: onInteractionStateChanged,
@@ -322,6 +328,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     private var lastRootViewSelectedIndex: Int? = nil
     private var lastRootViewSwipeEnabled: Bool? = nil
     private var lastObservedContentInteractionBlocked: Bool? = nil
+    private var lastRootViewContentVersion: AnyHashable? = nil
+    private var hasAppliedRootViewContentVersion: Bool = false
 
     private var liveProgress: TabPagerLiveProgress?
     private var onInteractiveProgressChanged: ((CGFloat?) -> Void)?
@@ -339,6 +347,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     init(
         pageCount: Int,
         initialSelectedIndex: Int,
+        initialRootViewContentVersion: AnyHashable? = nil,
         pageContent: (Int) -> PageContent
     ) {
         let safeCount = max(0, pageCount)
@@ -347,13 +356,20 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             : 0
         self.currentCommittedIndex = clampedInitial
         self.lastObservedSelectedIndex = clampedInitial
+        if let initialRootViewContentVersion {
+            self.lastRootViewContentVersion = initialRootViewContentVersion
+            self.hasAppliedRootViewContentVersion = true
+        }
         super.init(nibName: nil, bundle: nil)
 
         self.hostingControllers = (0..<safeCount).map { index in
             let hostingController = TransparentTabHostingController(rootView: pageContent(index))
+            let isActivePage = (index == clampedInitial)
             hostingController.view.backgroundColor = .clear
             hostingController.view.isOpaque = false
             hostingController.view.autoresizingMask = []
+            hostingController.view.isUserInteractionEnabled = isActivePage
+            hostingController.view.accessibilityElementsHidden = !isActivePage
             hostingController.onLayoutOrAppear = { [weak self, weak hostingController] in
                 guard let self, let hostingController else {
                     return
@@ -493,6 +509,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         exclusionRectsProvider: (() -> [CGRect])? = nil,
         reduceMotion: Bool,
         liveProgress: TabPagerLiveProgress? = nil,
+        rootViewContentVersion: AnyHashable? = nil,
         onInteractiveProgressChanged: @escaping (CGFloat?) -> Void = { _ in },
         onCommittedIndexChanged: @escaping (Int) -> Void,
         onInteractionStateChanged: @escaping (_ isDragging: Bool, _ isDecelerating: Bool) -> Void,
@@ -574,35 +591,54 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             effectiveSelectedIndex = clampedSelectedIndex
         }
 
-        // Keep UIKit hit-testing disabled on inactive pages and during active drag/deceleration/
-        // scrub/cooldown invincibility, while keeping `scrollView.isUserInteractionEnabled == true`
-        // so the user can still start a chained horizontal swipe immediately.
+        // Keep UIKit hit-testing and accessibility disabled on inactive pages, and keep hit-testing
+        // disabled during active drag/deceleration/scrub/cooldown invincibility, while keeping
+        // `scrollView.isUserInteractionEnabled == true` so the user can still start a chained
+        // horizontal swipe immediately.
         for (index, hostingController) in hostingControllers.enumerated() {
-            let shouldAllowInteraction = (index == effectiveSelectedIndex) && !isContentInteractionBlocked
+            let isActivePage = (index == effectiveSelectedIndex)
+            let shouldAllowInteraction = isActivePage && !isContentInteractionBlocked
             if hostingController.view.isUserInteractionEnabled != shouldAllowInteraction {
                 hostingController.view.isUserInteractionEnabled = shouldAllowInteraction
             }
+            let shouldHideAccessibility = !isActivePage
+            if hostingController.view.accessibilityElementsHidden != shouldHideAccessibility {
+                hostingController.view.accessibilityElementsHidden = shouldHideAccessibility
+            }
         }
 
-        // Skip re-assigning all 4 `UIHostingController.rootView`s on high-frequency interactive
-        // frames, blocked-state-only cooldown transitions (handled by UIKit `isUserInteractionEnabled`),
-        // and stale pending-commit frames so SwiftUI does not flash stale `isSelected` state.
-        let isBlockedOnlyTransition = (lastObservedContentInteractionBlocked != nil)
-            && (lastObservedContentInteractionBlocked != isContentInteractionBlocked)
-            && lastRootViewSelectedIndex == effectiveSelectedIndex
-            && lastRootViewSwipeEnabled == isSwipeEnabled
+        // Skip re-assigning all 4 `UIHostingController.rootView`s whenever the caller supplies a
+        // content-version signature that has not changed (eliminating synchronous 4-tab rebuilds on
+        // tab taps, swipe commits, scrub commits, and scroll-to-top retaps), and fall back to the
+        // interactive/blocked/stale guards when no signature is provided.
+        let shouldRebuildRootViews: Bool
+        if let rootViewContentVersion {
+            shouldRebuildRootViews = !isStalePendingUpdate
+                && (!hasAppliedRootViewContentVersion || lastRootViewContentVersion != rootViewContentVersion)
+        } else {
+            let isBlockedOnlyTransition = (lastObservedContentInteractionBlocked != nil)
+                && (lastObservedContentInteractionBlocked != isContentInteractionBlocked)
+                && lastRootViewSelectedIndex == effectiveSelectedIndex
+                && lastRootViewSwipeEnabled == isSwipeEnabled
+            let isHighFrequencyInteractiveFrame = (isUserInteracting || resolvedScrubProgress != nil)
+                && lastRootViewSelectedIndex == effectiveSelectedIndex
+                && lastRootViewSwipeEnabled == isSwipeEnabled
+            shouldRebuildRootViews = !isHighFrequencyInteractiveFrame
+                && !isBlockedOnlyTransition
+                && !isStalePendingUpdate
+        }
         lastObservedContentInteractionBlocked = isContentInteractionBlocked
 
-        let isHighFrequencyInteractiveFrame = (isUserInteracting || resolvedScrubProgress != nil)
-            && lastRootViewSelectedIndex == effectiveSelectedIndex
-            && lastRootViewSwipeEnabled == isSwipeEnabled
-
-        if !isHighFrequencyInteractiveFrame && !isBlockedOnlyTransition && !isStalePendingUpdate {
+        if shouldRebuildRootViews {
             for (index, hostingController) in hostingControllers.enumerated() {
                 hostingController.rootView = pageContent(index)
             }
             lastRootViewSelectedIndex = effectiveSelectedIndex
             lastRootViewSwipeEnabled = isSwipeEnabled
+            if let rootViewContentVersion {
+                lastRootViewContentVersion = rootViewContentVersion
+                hasAppliedRootViewContentVersion = true
+            }
         }
 
         let pageWidth = scrollView.bounds.width
