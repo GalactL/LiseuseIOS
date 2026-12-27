@@ -250,8 +250,11 @@ struct LibraryView: View {
                 }
             }
         }
-        .onChange(of: store.books) { _, updatedBooks in
-            let validIDs = Set(updatedBooks.map(\.id))
+        .onChange(of: store.bookMetadataRevision) { _, _ in
+            guard !selectedBookIDs.isEmpty else {
+                return
+            }
+            let validIDs = Set(store.books.map(\.id))
             selectedBookIDs.formIntersection(validIDs)
         }
         .onChange(of: isSelectionMode) { _, active in

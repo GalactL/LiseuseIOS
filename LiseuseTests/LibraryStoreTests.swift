@@ -1928,6 +1928,126 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletingOneBookDoesNotInvalidateConcurrentCoverLoadsForOtherBooks() async throws {
+        BookCoverImageCache.shared.removeAll()
+        defer { BookCoverImageCache.shared.removeAll() }
+
+        // 1. Direct BookCoverImageCache: removeImages(for: deletedBookID) must not invalidate
+        //    an in-flight loadDownsampledImage(for: otherBookID, ...).
+        let isolatedCache = BookCoverImageCache(countLimit: 10, totalCostLimit: 4 * 1024 * 1024)
+        let deletedBookID = UUID()
+        let otherBookID = UUID()
+        let deletedPNG = try XCTUnwrap(
+            makeSolidPNGData(color: .systemRed, size: CGSize(width: 96, height: 144))
+        )
+        let otherPNG = try XCTUnwrap(
+            makeSolidPNGData(color: .systemTeal, size: CGSize(width: 96, height: 144))
+        )
+
+        let preloadedDeleted = await isolatedCache.loadDownsampledImage(
+            for: deletedBookID,
+            data: deletedPNG,
+            targetPixelSize: 256
+        )
+        XCTAssertNotNil(preloadedDeleted)
+
+        @MainActor
+        final class StartFlag {
+            var started = false
+        }
+
+        let cacheLoadFlag = StartFlag()
+        let otherDecodeTask = Task { @MainActor in
+            cacheLoadFlag.started = true
+            return await isolatedCache.loadDownsampledImage(
+                for: otherBookID,
+                data: otherPNG,
+                targetPixelSize: 256
+            )
+        }
+        while !cacheLoadFlag.started {
+            await Task.yield()
+        }
+        isolatedCache.removeImages(for: deletedBookID)
+
+        let decodedOther = await otherDecodeTask.value
+        XCTAssertNotNil(decodedOther)
+        XCTAssertNil(isolatedCache.cachedImage(for: deletedBookID, targetPixelSize: 256))
+        let cachedOther = try XCTUnwrap(
+            isolatedCache.cachedImage(for: otherBookID, targetPixelSize: 256)
+        )
+        XCTAssertTrue(decodedOther === cachedOther)
+
+        // 2. LibraryStore: deleting Book A (single or batch) while Book B's async thumbnail load
+        //    is in flight preserves Book B's loaded & cached thumbnail while evicting deleted books.
+        let keyStore = InMemoryVaultKeyStore()
+        let seedStore = makeStore(keyStore: keyStore)
+        let bookA = try XCTUnwrap(
+            seedStore.importData(
+                EPUBTestFixture.makeEPUB(title: "Livre Supprimé A", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+        let bookB = try XCTUnwrap(
+            seedStore.importData(
+                EPUBTestFixture.makeEPUB(title: "Livre Préservé B", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+        let bookC = try XCTUnwrap(
+            seedStore.importData(
+                EPUBTestFixture.makeEPUB(title: "Livre Supprimé Lot C", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+
+        let store = makeStore(keyStore: keyStore)
+        let preloadedBookA = await store.loadDownsampledThumbnail(for: bookA.id, targetPixelSize: 256)
+        let preloadedBookC = await store.loadDownsampledThumbnail(for: bookC.id, targetPixelSize: 256)
+        XCTAssertNotNil(preloadedBookA)
+        XCTAssertNotNil(preloadedBookC)
+
+        let singleDeleteFlag = StartFlag()
+        let bookBCompactTask = Task { @MainActor in
+            singleDeleteFlag.started = true
+            return await store.loadDownsampledThumbnail(for: bookB.id, targetPixelSize: 256)
+        }
+        while !singleDeleteFlag.started {
+            await Task.yield()
+        }
+        store.deleteBook(id: bookA.id)
+
+        let loadedBookBCompact = await bookBCompactTask.value
+        XCTAssertNotNil(loadedBookBCompact)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: bookA.id, targetPixelSize: 256))
+        let cachedBookBCompact = try XCTUnwrap(
+            store.cachedDownsampledThumbnail(for: bookB.id, targetPixelSize: 256)
+        )
+        XCTAssertTrue(loadedBookBCompact === cachedBookBCompact)
+
+        let batchDeleteFlag = StartFlag()
+        let bookBGridTask = Task { @MainActor in
+            batchDeleteFlag.started = true
+            return await store.loadDownsampledThumbnail(for: bookB.id, targetPixelSize: 512)
+        }
+        while !batchDeleteFlag.started {
+            await Task.yield()
+        }
+        store.deleteBooks(ids: Set([bookC.id]))
+
+        let loadedBookBGrid = await bookBGridTask.value
+        XCTAssertNotNil(loadedBookBGrid)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: bookC.id, targetPixelSize: 256))
+        let cachedBookBGrid = try XCTUnwrap(
+            store.cachedDownsampledThumbnail(for: bookB.id, targetPixelSize: 512)
+        )
+        XCTAssertTrue(loadedBookBGrid === cachedBookBGrid)
+        XCTAssertTrue(
+            store.cachedDownsampledThumbnail(for: bookB.id, targetPixelSize: 256) === cachedBookBCompact
+        )
+    }
+
+    @MainActor
     func testBookmarkForPDFDirectScanAndDebouncedMarkBookOpened() throws {
         let keyStore = InMemoryVaultKeyStore()
         let store = makeStore(keyStore: keyStore)

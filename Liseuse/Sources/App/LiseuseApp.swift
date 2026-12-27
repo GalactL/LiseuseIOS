@@ -90,12 +90,6 @@ struct LiseuseApp: App {
                     eyeProtection.stopPeriodicEvaluation()
                     purgeActiveVaultEphemeralFiles()
                 }
-                .onReceive(
-                    NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
-                ) { _ in
-                    libraryStore.clearDecryptedThumbnailCache()
-                    BookCoverImageCache.shared.removeAll()
-                }
         }
     }
 
@@ -111,7 +105,6 @@ struct LiseuseApp: App {
     @MainActor
     private func purgeActiveVaultEphemeralFiles() {
         libraryStore.clearDecryptedThumbnailCache()
-        BookCoverImageCache.shared.removeAll()
         #if DEBUG
         if let screenshotVaultRootDirectory {
             EncryptedVault.purgeEphemeralFiles(in: screenshotVaultRootDirectory)

@@ -142,10 +142,8 @@ struct RootShellView: View {
     @State private var slideCooldownTask: Task<Void, Never>? = nil
     @State private var exclusionRegistry = TabSwipeExclusionRegistry()
 
-    // Bottom glass capsule finger-scrubbing & elastic tap bloom state
+    // Bottom glass capsule finger-scrubbing state
     @State private var isTabBarScrubbing: Bool = false
-    @State private var bubbleTapPulse: Bool = false
-    @State private var tapPulseTask: Task<Void, Never>? = nil
 
     private let providedStore: LibraryStore?
     private let providedWebSourcesStore: WebSourcesStore?
@@ -292,7 +290,6 @@ struct RootShellView: View {
                         isReducedGlass: isReducedGlass,
                         reduceMotion: reduceMotion,
                         pagerLiveProgress: pagerLiveProgress,
-                        bubbleTapPulse: bubbleTapPulse,
                         onScrubBegan: {
                             dismissActiveKeyboard()
                             cancelSlideCooldown()
@@ -386,8 +383,6 @@ struct RootShellView: View {
             }
         }
         .onDisappear {
-            tapPulseTask?.cancel()
-            tapPulseTask = nil
             slideCooldownTask?.cancel()
             slideCooldownTask = nil
             isPostSlideCooldownActive = false
@@ -603,20 +598,18 @@ struct RootShellView: View {
             default:
                 scrollToTopTriggers[section, default: 0] &+= 1
             }
-            triggerBubbleTapBloom()
             return
         }
 
         dismissActiveKeyboard()
         pagerLiveProgress.interactiveProgress = nil
         isPagerDecelerating = false
-        selectSection(section, animated: true, triggerTapBloom: true)
+        selectSection(section, animated: true)
     }
 
     private func selectSection(
         _ section: AppSection,
-        animated: Bool,
-        triggerTapBloom: Bool
+        animated: Bool
     ) {
         if animated {
             if reduceMotion {
@@ -630,29 +623,6 @@ struct RootShellView: View {
             }
         } else {
             activeSelection.wrappedValue = section
-        }
-
-        if triggerTapBloom {
-            triggerBubbleTapBloom()
-        }
-    }
-
-    private func triggerBubbleTapBloom() {
-        guard !reduceMotion else {
-            return
-        }
-        tapPulseTask?.cancel()
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
-            bubbleTapPulse = true
-        }
-        tapPulseTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 140_000_000)
-            guard !Task.isCancelled else {
-                return
-            }
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-                bubbleTapPulse = false
-            }
         }
     }
 }
@@ -672,7 +642,6 @@ private struct FloatingLiquidGlassTabBar: View {
     let isReducedGlass: Bool
     let reduceMotion: Bool
     let pagerLiveProgress: TabPagerLiveProgress
-    let bubbleTapPulse: Bool
     let onScrubBegan: () -> Void
     let onScrubEnded: (AppSection) -> Void
     let onScrubCancelled: () -> Void
@@ -681,6 +650,8 @@ private struct FloatingLiquidGlassTabBar: View {
     @State private var measuredBarWidth: CGFloat = 0
     @State private var lastScrubHapticIndex: Int? = nil
     @State private var lastScrubEndedAt: TimeInterval = 0
+    @State private var bubbleTapPulse: Bool = false
+    @State private var tapPulseTask: Task<Void, Never>? = nil
     @GestureState private var isTabBarScrubActive: Bool = false
     @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
 
@@ -764,6 +735,9 @@ private struct FloatingLiquidGlassTabBar: View {
                 lastScrubHapticIndex = nil
                 onScrubCancelled()
             }
+        }
+        .onDisappear {
+            cancelBubbleTapBloom()
         }
     }
 
@@ -859,6 +833,7 @@ private struct FloatingLiquidGlassTabBar: View {
                 let nearest = TabSwipeEngine.nearestIndex(for: progress, tabCount: sections.count)
 
                 if pagerLiveProgress.scrubProgress == nil {
+                    cancelBubbleTapBloom()
                     onScrubBegan()
                     selectionFeedbackGenerator.prepare()
                     lastScrubHapticIndex = selectedIndex
@@ -902,6 +877,7 @@ private struct FloatingLiquidGlassTabBar: View {
             guard CACurrentMediaTime() - lastScrubEndedAt >= 0.08 else {
                 return
             }
+            triggerBubbleTapBloom()
             onDirectTap(section)
         } label: {
             VStack(spacing: 2) {
@@ -929,6 +905,34 @@ private struct FloatingLiquidGlassTabBar: View {
         .accessibilityAddTraits(isCommittedSelection ? .isSelected : [])
         .accessibilityShowsLargeContentViewer {
             Label(section.title, systemImage: section.systemImage)
+        }
+    }
+
+    private func triggerBubbleTapBloom() {
+        guard !reduceMotion else {
+            return
+        }
+        tapPulseTask?.cancel()
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.64)) {
+            bubbleTapPulse = true
+        }
+        tapPulseTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled else {
+                return
+            }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                bubbleTapPulse = false
+            }
+            tapPulseTask = nil
+        }
+    }
+
+    private func cancelBubbleTapBloom() {
+        tapPulseTask?.cancel()
+        tapPulseTask = nil
+        if bubbleTapPulse {
+            bubbleTapPulse = false
         }
     }
 }

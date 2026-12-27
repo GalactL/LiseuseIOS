@@ -25,7 +25,8 @@ final class BookCoverImageCache {
     private let cache: NSCache<NSString, UIImage>
     private var activeKeysByBookID: [UUID: Set<NSString>] = [:]
     private var activeFingerprintByBookID: [UUID: DataFingerprint] = [:]
-    private var evictionGeneration: UInt64 = 0
+    private var globalEvictionGeneration: UInt64 = 0
+    private var evictionGenerationByBookID: [UUID: UInt64] = [:]
 
     init(
         countLimit: Int = 120,
@@ -134,14 +135,16 @@ final class BookCoverImageCache {
             return cached
         }
 
-        let capturedGeneration = evictionGeneration
+        let capturedGlobalGeneration = globalEvictionGeneration
+        let capturedBookGeneration = evictionGenerationByBookID[bookID] ?? 0
 
         let decoded = await Task.detached(priority: .userInitiated) {
             BookCoverImageCache.downsampleAndPrepare(data: data, maxPixelSize: safePixelSize)
         }.value
 
         guard !Task.isCancelled,
-              evictionGeneration == capturedGeneration,
+              globalEvictionGeneration == capturedGlobalGeneration,
+              (evictionGenerationByBookID[bookID] ?? 0) == capturedBookGeneration,
               let decoded else {
             return nil
         }
@@ -188,7 +191,7 @@ final class BookCoverImageCache {
     }
 
     func removeImages(for bookID: UUID) {
-        evictionGeneration &+= 1
+        evictionGenerationByBookID[bookID, default: 0] &+= 1
         activeFingerprintByBookID.removeValue(forKey: bookID)
         guard let keys = activeKeysByBookID.removeValue(forKey: bookID) else {
             return
@@ -199,10 +202,11 @@ final class BookCoverImageCache {
     }
 
     func removeAll() {
-        evictionGeneration &+= 1
+        globalEvictionGeneration &+= 1
         cache.removeAllObjects()
         activeKeysByBookID.removeAll()
         activeFingerprintByBookID.removeAll()
+        evictionGenerationByBookID.removeAll()
     }
 
     private func fullSizeCacheKey(for bookID: UUID, fingerprint: DataFingerprint) -> NSString {
@@ -296,6 +300,7 @@ struct BookCoverView: View {
     @State private var loadedPixelSize: Int = 0
     @State private var loadedFingerprint: BookCoverImageCache.DataFingerprint? = nil
     @State private var reloadGeneration: Int = 0
+    @State private var memoryWarningRecoveryTask: Task<Void, Never>? = nil
 
     init(
         book: Book,
@@ -418,6 +423,8 @@ struct BookCoverView: View {
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .background:
+                    memoryWarningRecoveryTask?.cancel()
+                    memoryWarningRecoveryTask = nil
                     loadedImage = nil
                     loadedFingerprint = nil
                     loadedBookID = nil
@@ -428,6 +435,35 @@ struct BookCoverView: View {
                 default:
                     break
                 }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: UIApplication.didReceiveMemoryWarningNotification
+                )
+            ) { _ in
+                guard scenePhase == .active,
+                      book.hasThumbnail,
+                      resolvedImage == nil else {
+                    return
+                }
+                memoryWarningRecoveryTask?.cancel()
+                memoryWarningRecoveryTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    memoryWarningRecoveryTask = nil
+                    guard scenePhase == .active,
+                          book.hasThumbnail,
+                          resolvedImage == nil else {
+                        return
+                    }
+                    reloadGeneration &+= 1
+                }
+            }
+            .onDisappear {
+                memoryWarningRecoveryTask?.cancel()
+                memoryWarningRecoveryTask = nil
             }
             .accessibilityHidden(true)
     }

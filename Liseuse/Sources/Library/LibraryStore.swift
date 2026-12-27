@@ -142,6 +142,7 @@ final class LibraryStore {
     @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
     @ObservationIgnored private var thumbnailCacheOrder: [UUID] = []
     @ObservationIgnored private var thumbnailCacheGeneration: UInt64 = 0
+    @ObservationIgnored private var thumbnailGenerationByBookID: [UUID: UInt64] = [:]
     @ObservationIgnored private var missingThumbnailIDs: Set<UUID> = []
     @ObservationIgnored private var lastBookMetadataSnapshot: [StatisticsBookMetadataSnapshot] = []
 
@@ -724,7 +725,7 @@ final class LibraryStore {
         }
         do {
             try vault.deleteBook(id: id)
-            thumbnailCacheGeneration &+= 1
+            thumbnailGenerationByBookID[id, default: 0] &+= 1
             removeCachedThumbnail(for: id)
             BookCoverImageCache.shared.removeImages(for: id)
             missingThumbnailIDs.remove(id)
@@ -765,7 +766,7 @@ final class LibraryStore {
         for id in matchingIDs {
             do {
                 try vault.deleteBook(id: id)
-                thumbnailCacheGeneration &+= 1
+                thumbnailGenerationByBookID[id, default: 0] &+= 1
                 removeCachedThumbnail(for: id)
                 BookCoverImageCache.shared.removeImages(for: id)
                 missingThumbnailIDs.remove(id)
@@ -876,8 +877,10 @@ final class LibraryStore {
         if let existing = bookmarkForPDF(bookID: bookID, pageIndex: safePageIndex) {
             do {
                 try vault.deleteBookmark(id: existing.id)
-                errorMessage = nil
-                reload()
+                bookmarks.removeAll { $0.id == existing.id }
+                if errorMessage != nil {
+                    errorMessage = nil
+                }
             } catch {
                 errorMessage = Self.localizedMessage(for: error)
                 VaultLogger.error("Failed to remove PDF bookmark", code: "remove_pdf_bookmark")
@@ -894,8 +897,14 @@ final class LibraryStore {
 
         do {
             let saved = try vault.addBookmark(bookmark)
-            errorMessage = nil
-            reload()
+            if let existingIndex = bookmarks.firstIndex(where: { $0.id == saved.id }) {
+                bookmarks[existingIndex] = saved
+            } else {
+                bookmarks.append(saved)
+            }
+            if errorMessage != nil {
+                errorMessage = nil
+            }
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -931,8 +940,10 @@ final class LibraryStore {
         ) {
             do {
                 try vault.deleteBookmark(id: existing.id)
-                errorMessage = nil
-                reload()
+                bookmarks.removeAll { $0.id == existing.id }
+                if errorMessage != nil {
+                    errorMessage = nil
+                }
             } catch {
                 errorMessage = Self.localizedMessage(for: error)
                 VaultLogger.error("Failed to remove EPUB bookmark", code: "remove_epub_bookmark")
@@ -957,8 +968,14 @@ final class LibraryStore {
 
         do {
             let saved = try vault.addBookmark(bookmark)
-            errorMessage = nil
-            reload()
+            if let existingIndex = bookmarks.firstIndex(where: { $0.id == saved.id }) {
+                bookmarks[existingIndex] = saved
+            } else {
+                bookmarks.append(saved)
+            }
+            if errorMessage != nil {
+                errorMessage = nil
+            }
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -974,8 +991,10 @@ final class LibraryStore {
         }
         do {
             try vault.deleteBookmark(id: id)
-            errorMessage = nil
-            reload()
+            bookmarks.removeAll { $0.id == id }
+            if errorMessage != nil {
+                errorMessage = nil
+            }
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to delete bookmark", code: "delete_bookmark")
@@ -1006,8 +1025,14 @@ final class LibraryStore {
 
         do {
             let saved = try vault.addReadingSession(session)
-            errorMessage = nil
-            reload()
+            if let existingIndex = readingSessions.firstIndex(where: { $0.id == saved.id }) {
+                readingSessions[existingIndex] = saved
+            } else {
+                readingSessions.append(saved)
+            }
+            if errorMessage != nil {
+                errorMessage = nil
+            }
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1169,6 +1194,7 @@ final class LibraryStore {
 
     func clearDecryptedThumbnailCache() {
         thumbnailCacheGeneration &+= 1
+        thumbnailGenerationByBookID.removeAll()
         thumbnailCache.removeAll()
         thumbnailCacheOrder.removeAll()
         BookCoverImageCache.shared.removeAll()
@@ -1197,6 +1223,7 @@ final class LibraryStore {
 
         let capturedGeneration = persistenceGeneration
         let capturedThumbGen = thumbnailCacheGeneration
+        let capturedBookThumbGen = thumbnailGenerationByBookID[bookID] ?? 0
 
         if let cachedData = thumbnailCache[bookID] {
             touchThumbnailCacheOrder(for: bookID)
@@ -1208,6 +1235,7 @@ final class LibraryStore {
             guard !Task.isCancelled,
                   persistenceGeneration == capturedGeneration,
                   thumbnailCacheGeneration == capturedThumbGen,
+                  (thumbnailGenerationByBookID[bookID] ?? 0) == capturedBookThumbGen,
                   books.contains(where: { $0.id == bookID }) else {
                 return nil
             }
@@ -1239,6 +1267,7 @@ final class LibraryStore {
         guard !Task.isCancelled,
               persistenceGeneration == capturedGeneration,
               thumbnailCacheGeneration == capturedThumbGen,
+              (thumbnailGenerationByBookID[bookID] ?? 0) == capturedBookThumbGen,
               books.contains(where: { $0.id == bookID }) else {
             return nil
         }

@@ -293,7 +293,7 @@ struct SettingsView: View {
                     .font(.caption.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.70)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
