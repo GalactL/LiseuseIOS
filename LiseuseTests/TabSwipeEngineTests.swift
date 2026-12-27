@@ -788,6 +788,247 @@ final class TabSwipeEngineTests: XCTestCase {
         XCTAssertTrue(progressEvents.isEmpty)
     }
 
+    // MARK: - Stale-Binding Rollback Prevention & Live Progress Channel
+
+    func testSelectionReconcilerClassifiesCaughtUpStaleAndOverride() {
+        let pending = TabPagerPendingCommit(targetIndex: 1, previousSelectedIndex: 0, epoch: 3)
+
+        XCTAssertEqual(
+            TabPagerSelectionReconciler.reconcile(incomingSelectedIndex: 1, pendingCommit: pending),
+            .caughtUp
+        )
+        XCTAssertEqual(
+            TabPagerSelectionReconciler.reconcile(incomingSelectedIndex: 0, pendingCommit: pending),
+            .ignoreStale
+        )
+        XCTAssertEqual(
+            TabPagerSelectionReconciler.reconcile(incomingSelectedIndex: 3, pendingCommit: pending),
+            .overrideWithNewSelection
+        )
+    }
+
+    @MainActor
+    func testStaleParentBindingAfterSwipeDoesNotRollBackOrFlicker() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var committedIndices: [Int] = []
+
+        func applyUpdate(
+            selectedIndex: Int,
+            isContentInteractionBlocked: Bool = false
+        ) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: nil,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: isContentInteractionBlocked,
+                exclusionRects: [],
+                reduceMotion: true,
+                onInteractiveProgressChanged: { _ in },
+                onCommittedIndexChanged: { committedIndices.append($0) },
+                onInteractionStateChanged: { _, _ in },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 0, accuracy: 0.001)
+        XCTAssertEqual(controller.committedIndex, 0)
+        XCTAssertFalse(controller.hasPendingUserCommit)
+
+        // User swipes from tab 0 -> tab 1 and finishes deceleration.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+
+        XCTAssertEqual(committedIndices, [1])
+        XCTAssertEqual(controller.committedIndex, 1)
+        XCTAssertTrue(controller.hasPendingUserCommit)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+
+        // Stale parent binding (selectedIndex == 0) arrives before parent state propagates.
+        applyUpdate(selectedIndex: 0, isContentInteractionBlocked: false)
+
+        // Must NOT roll back contentOffset.x to 0 or overwrite committedIndex.
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertEqual(controller.committedIndex, 1)
+        XCTAssertTrue(controller.hasPendingUserCommit)
+        XCTAssertFalse(controller.children[0].view.isUserInteractionEnabled)
+        XCTAssertTrue(controller.children[1].view.isUserInteractionEnabled)
+
+        // Parent catches up with selectedIndex == 1 -> clears pending commit cleanly with no jump.
+        applyUpdate(selectedIndex: 1, isContentInteractionBlocked: false)
+
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertEqual(controller.committedIndex, 1)
+        XCTAssertFalse(controller.hasPendingUserCommit)
+        XCTAssertTrue(controller.children[1].view.isUserInteractionEnabled)
+    }
+
+    @MainActor
+    func testDirectTabTapOverridesActivePendingUserCommit() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        func applyUpdate(selectedIndex: Int) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: nil,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: true,
+                onInteractiveProgressChanged: { _ in },
+                onCommittedIndexChanged: { _ in },
+                onInteractionStateChanged: { _, _ in },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0)
+
+        // Swipe 0 -> 1 leaves pendingUserCommit(target: 1, previous: 0).
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+        XCTAssertTrue(controller.hasPendingUserCommit)
+        XCTAssertEqual(controller.committedIndex, 1)
+
+        // User immediately taps tab 3 before parent propagates tab 1.
+        applyUpdate(selectedIndex: 3)
+
+        XCTAssertFalse(controller.hasPendingUserCommit)
+        XCTAssertEqual(controller.committedIndex, 3)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 1200, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testRapidChainedSwipesAndCancelledPartialSwipeSettleWithoutRollback() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var committedIndices: [Int] = []
+
+        func applyUpdate(selectedIndex: Int) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: nil,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: true,
+                onInteractiveProgressChanged: { _ in },
+                onCommittedIndexChanged: { committedIndices.append($0) },
+                onInteractionStateChanged: { _, _ in },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0)
+
+        // 1. Rapid chained swipe 0 -> 1 -> 2 before parent delivers 1.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+        XCTAssertEqual(controller.committedIndex, 1)
+
+        // Start second swipe immediately toward tab 2.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 620, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+
+        // Stale selectedIndex == 0 arrives mid-deceleration of swipe 2 -> must NOT cancel or roll back.
+        applyUpdate(selectedIndex: 0)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 620, accuracy: 0.001)
+
+        // Swipe 2 finishes at tab 2.
+        controller.scrollView.contentOffset = CGPoint(x: 800, y: 0)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+        XCTAssertEqual(controller.committedIndex, 2)
+        XCTAssertTrue(controller.hasPendingUserCommit)
+
+        // Stale selectedIndex == 0 arrives after swipe 2 settles -> still ignored.
+        applyUpdate(selectedIndex: 0)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 800, accuracy: 0.001)
+        XCTAssertEqual(controller.committedIndex, 2)
+
+        // Parent catches up to 2 -> clears pending commit cleanly.
+        applyUpdate(selectedIndex: 2)
+        XCTAssertFalse(controller.hasPendingUserCommit)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 800, accuracy: 0.001)
+        XCTAssertEqual(committedIndices, [1, 2])
+
+        // 2. Cancelled partial swipe from tab 2 (drags 80 pt, snaps back to tab 2).
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 880, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 800, y: 0)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+
+        XCTAssertEqual(controller.committedIndex, 2)
+        XCTAssertFalse(controller.hasPendingUserCommit)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 800, accuracy: 0.001)
+
+        applyUpdate(selectedIndex: 2)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 800, accuracy: 0.001)
+        XCTAssertEqual(controller.committedIndex, 2)
+    }
+
+    @MainActor
+    func testLiveProgressChannelIsolatesScrollFramesFromClosureCallback() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        let liveProgress = TabPagerLiveProgress()
+        var legacyCallbackCount = 0
+
+        controller.update(
+            selectedIndex: 0,
+            scrubProgress: nil,
+            isSwipeEnabled: true,
+            isContentInteractionBlocked: false,
+            exclusionRects: [],
+            reduceMotion: true,
+            liveProgress: liveProgress,
+            onInteractiveProgressChanged: { _ in legacyCallbackCount += 1 },
+            onCommittedIndexChanged: { _ in },
+            onInteractionStateChanged: { _, _ in },
+            pageContent: { _ in EmptyView() }
+        )
+
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 100, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        XCTAssertEqual(liveProgress.interactiveProgress ?? -1, 0.25, accuracy: 0.0001)
+
+        controller.scrollView.contentOffset = CGPoint(x: 300, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        XCTAssertEqual(liveProgress.interactiveProgress ?? -1, 0.75, accuracy: 0.0001)
+
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+        XCTAssertNil(liveProgress.interactiveProgress)
+        XCTAssertEqual(legacyCallbackCount, 0)
+    }
+
     @MainActor
     private func flushMainQueue() {
         let drained = expectation(description: "Drain main queue")

@@ -184,10 +184,39 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
     let isContentInteractionBlocked: Bool
     let exclusionRects: [CGRect]
     let reduceMotion: Bool
+    let liveProgress: TabPagerLiveProgress?
     let onInteractiveProgressChanged: (CGFloat?) -> Void
     let onCommittedIndexChanged: (Int) -> Void
     let onInteractionStateChanged: (_ isDragging: Bool, _ isDecelerating: Bool) -> Void
     let pageContent: (Int) -> PageContent
+
+    init(
+        pageCount: Int,
+        selectedIndex: Int,
+        scrubProgress: CGFloat?,
+        isSwipeEnabled: Bool,
+        isContentInteractionBlocked: Bool,
+        exclusionRects: [CGRect],
+        reduceMotion: Bool,
+        liveProgress: TabPagerLiveProgress? = nil,
+        onInteractiveProgressChanged: @escaping (CGFloat?) -> Void = { _ in },
+        onCommittedIndexChanged: @escaping (Int) -> Void,
+        onInteractionStateChanged: @escaping (_ isDragging: Bool, _ isDecelerating: Bool) -> Void,
+        pageContent: @escaping (Int) -> PageContent
+    ) {
+        self.pageCount = pageCount
+        self.selectedIndex = selectedIndex
+        self.scrubProgress = scrubProgress
+        self.isSwipeEnabled = isSwipeEnabled
+        self.isContentInteractionBlocked = isContentInteractionBlocked
+        self.exclusionRects = exclusionRects
+        self.reduceMotion = reduceMotion
+        self.liveProgress = liveProgress
+        self.onInteractiveProgressChanged = onInteractiveProgressChanged
+        self.onCommittedIndexChanged = onCommittedIndexChanged
+        self.onInteractionStateChanged = onInteractionStateChanged
+        self.pageContent = pageContent
+    }
 
     func makeUIViewController(context: Context) -> TabPagerViewController<PageContent> {
         let controller = TabPagerViewController<PageContent>(
@@ -202,6 +231,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
             isContentInteractionBlocked: isContentInteractionBlocked,
             exclusionRects: exclusionRects,
             reduceMotion: reduceMotion,
+            liveProgress: liveProgress,
             onInteractiveProgressChanged: onInteractiveProgressChanged,
             onCommittedIndexChanged: onCommittedIndexChanged,
             onInteractionStateChanged: onInteractionStateChanged,
@@ -221,6 +251,7 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
             isContentInteractionBlocked: isContentInteractionBlocked,
             exclusionRects: exclusionRects,
             reduceMotion: reduceMotion,
+            liveProgress: liveProgress,
             onInteractiveProgressChanged: onInteractiveProgressChanged,
             onCommittedIndexChanged: onCommittedIndexChanged,
             onInteractionStateChanged: onInteractionStateChanged,
@@ -235,6 +266,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     private var hostingControllers: [UIHostingController<PageContent>] = []
 
     private var currentCommittedIndex: Int
+    private var lastObservedSelectedIndex: Int
+    private var pendingUserCommit: TabPagerPendingCommit? = nil
     private var currentScrubProgress: CGFloat? = nil
     private var currentReduceMotion: Bool = false
     private var lastLayoutSize: CGSize = .zero
@@ -248,9 +281,18 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
     private var lastRootViewBlocked: Bool? = nil
     private var lastRootViewSwipeEnabled: Bool? = nil
 
+    private var liveProgress: TabPagerLiveProgress?
     private var onInteractiveProgressChanged: ((CGFloat?) -> Void)?
     private var onCommittedIndexChanged: ((Int) -> Void)?
     private var onInteractionStateChanged: ((_ isDragging: Bool, _ isDecelerating: Bool) -> Void)?
+
+    var committedIndex: Int {
+        currentCommittedIndex
+    }
+
+    var hasPendingUserCommit: Bool {
+        pendingUserCommit != nil
+    }
 
     init(
         pageCount: Int,
@@ -258,9 +300,11 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         pageContent: (Int) -> PageContent
     ) {
         let safeCount = max(0, pageCount)
-        self.currentCommittedIndex = safeCount > 0
+        let clampedInitial = safeCount > 0
             ? min(max(initialSelectedIndex, 0), safeCount - 1)
             : 0
+        self.currentCommittedIndex = clampedInitial
+        self.lastObservedSelectedIndex = clampedInitial
         super.init(nibName: nil, bundle: nil)
 
         self.hostingControllers = (0..<safeCount).map { index in
@@ -358,16 +402,19 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         isContentInteractionBlocked: Bool,
         exclusionRects: [CGRect],
         reduceMotion: Bool,
+        liveProgress: TabPagerLiveProgress? = nil,
         onInteractiveProgressChanged: @escaping (CGFloat?) -> Void,
         onCommittedIndexChanged: @escaping (Int) -> Void,
         onInteractionStateChanged: @escaping (_ isDragging: Bool, _ isDecelerating: Bool) -> Void,
         pageContent: (Int) -> PageContent
     ) {
+        self.liveProgress = liveProgress
         self.onInteractiveProgressChanged = onInteractiveProgressChanged
         self.onCommittedIndexChanged = onCommittedIndexChanged
         self.onInteractionStateChanged = onInteractionStateChanged
         self.currentReduceMotion = reduceMotion
 
+        let previousSwipeEnabled = scrollView.isSwipeEnabled
         scrollView.isSwipeEnabled = isSwipeEnabled
         scrollView.exclusionRects = exclusionRects
 
@@ -375,35 +422,83 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         let previousScrubProgress = currentScrubProgress
         currentScrubProgress = scrubProgress
 
+        // Starting a bottom-bar scrub supersedes any pending swipe commit.
+        if scrubProgress != nil {
+            pendingUserCommit = nil
+        }
+
+        let previousObservedSelectedIndex = lastObservedSelectedIndex
+        var isStalePendingUpdate = false
+        if let pending = pendingUserCommit {
+            switch TabPagerSelectionReconciler.reconcile(
+                incomingSelectedIndex: clampedSelectedIndex,
+                pendingCommit: pending
+            ) {
+            case .caughtUp:
+                pendingUserCommit = nil
+                lastObservedSelectedIndex = clampedSelectedIndex
+            case .ignoreStale:
+                if !isSwipeEnabled && previousSwipeEnabled {
+                    pendingUserCommit = nil
+                    lastObservedSelectedIndex = clampedSelectedIndex
+                } else {
+                    isStalePendingUpdate = true
+                }
+            case .overrideWithNewSelection:
+                pendingUserCommit = nil
+                lastObservedSelectedIndex = clampedSelectedIndex
+            }
+        } else {
+            lastObservedSelectedIndex = clampedSelectedIndex
+        }
+
+        let didParentSelectionChange = !isStalePendingUpdate
+            && (clampedSelectedIndex != previousObservedSelectedIndex)
+        let effectiveSelectedIndex: Int
+        if isStalePendingUpdate {
+            effectiveSelectedIndex = currentCommittedIndex
+        } else if isUserInteracting && !didParentSelectionChange {
+            effectiveSelectedIndex = currentCommittedIndex
+        } else {
+            effectiveSelectedIndex = clampedSelectedIndex
+        }
+
         // Keep UIKit hit-testing disabled on inactive pages and during active drag/deceleration/
         // scrub/cooldown invincibility, while keeping `scrollView.isUserInteractionEnabled == true`
         // so the user can still start a chained horizontal swipe immediately.
         for (index, hostingController) in hostingControllers.enumerated() {
-            let shouldAllowInteraction = (index == clampedSelectedIndex) && !isContentInteractionBlocked
+            let shouldAllowInteraction = (index == effectiveSelectedIndex) && !isContentInteractionBlocked
             if hostingController.view.isUserInteractionEnabled != shouldAllowInteraction {
                 hostingController.view.isUserInteractionEnabled = shouldAllowInteraction
             }
         }
 
         // Skip re-assigning all 4 `UIHostingController.rootView`s on high-frequency 60/120 Hz
-        // interactive progress frames when page-level props have not changed.
+        // interactive progress frames when page-level props have not changed, and skip stale
+        // pending-commit frames so SwiftUI does not flash stale `isSelected` state.
         let isHighFrequencyInteractiveFrame = (isUserInteracting || scrubProgress != nil)
-            && lastRootViewSelectedIndex == clampedSelectedIndex
+            && lastRootViewSelectedIndex == effectiveSelectedIndex
             && lastRootViewBlocked == isContentInteractionBlocked
             && lastRootViewSwipeEnabled == isSwipeEnabled
 
-        if !isHighFrequencyInteractiveFrame {
+        if !isHighFrequencyInteractiveFrame && !isStalePendingUpdate {
             for (index, hostingController) in hostingControllers.enumerated() {
                 hostingController.rootView = pageContent(index)
             }
-            lastRootViewSelectedIndex = clampedSelectedIndex
+            lastRootViewSelectedIndex = effectiveSelectedIndex
             lastRootViewBlocked = isContentInteractionBlocked
             lastRootViewSwipeEnabled = isSwipeEnabled
         }
 
         let pageWidth = scrollView.bounds.width
         guard pageWidth > 0 else {
-            currentCommittedIndex = clampedSelectedIndex
+            currentCommittedIndex = effectiveSelectedIndex
+            return
+        }
+
+        // Stale parent binding arrived before the parent caught up to `pendingUserCommit`.
+        // Keep `currentCommittedIndex` and `scrollView.contentOffset` untouched.
+        if isStalePendingUpdate {
             return
         }
 
@@ -413,7 +508,9 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             interactionEpoch &+= 1
             isUserInteracting = false
             isProgrammaticScrollAnimating = false
+            pendingUserCommit = nil
             currentCommittedIndex = clampedSelectedIndex
+            lastObservedSelectedIndex = clampedSelectedIndex
             let targetX = CGFloat(clampedSelectedIndex) * pageWidth
             if scrollView.isDecelerating || abs(scrollView.contentOffset.x - targetX) > 0.5 {
                 isAdjustingLayout = true
@@ -457,7 +554,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         if !scrollView.isDragging {
             let selectionChanged = clampedSelectedIndex != currentCommittedIndex
             if isUserInteracting {
-                if selectionChanged {
+                if selectionChanged && didParentSelectionChange {
                     cancelActiveUserInteraction(deferCallbacks: true)
                     currentCommittedIndex = clampedSelectedIndex
                     let targetX = CGFloat(clampedSelectedIndex) * pageWidth
@@ -478,6 +575,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         dismissActiveKeyboard()
+        pendingUserCommit = nil
         interactionEpoch &+= 1
         isProgrammaticScrollAnimating = false
         isUserInteracting = true
@@ -493,7 +591,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             return
         }
         let progress = scrollView.contentOffset.x / pageWidth
-        onInteractiveProgressChanged?(progress)
+        emitInteractiveProgress(progress)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -566,9 +664,19 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         notifyInteractionReset(deferred: deferCallbacks)
     }
 
+    private func emitInteractiveProgress(_ progress: CGFloat?) {
+        if let liveProgress {
+            if liveProgress.interactiveProgress != progress {
+                liveProgress.interactiveProgress = progress
+            }
+        } else {
+            onInteractiveProgressChanged?(progress)
+        }
+    }
+
     private func notifyInteractionReset(deferred: Bool) {
         guard deferred else {
-            onInteractiveProgressChanged?(nil)
+            emitInteractiveProgress(nil)
             onInteractionStateChanged?(false, false)
             return
         }
@@ -581,7 +689,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
                       !self.isUserInteracting else {
                     return
                 }
-                self.onInteractiveProgressChanged?(nil)
+                self.emitInteractiveProgress(nil)
                 self.onInteractionStateChanged?(false, false)
             }
         }
@@ -614,6 +722,16 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             for: rawPage,
             tabCount: hostingControllers.count
         )
+
+        if settledIndex != lastObservedSelectedIndex {
+            pendingUserCommit = TabPagerPendingCommit(
+                targetIndex: settledIndex,
+                previousSelectedIndex: lastObservedSelectedIndex,
+                epoch: interactionEpoch
+            )
+        } else {
+            pendingUserCommit = nil
+        }
 
         currentCommittedIndex = settledIndex
         onCommittedIndexChanged?(settledIndex)

@@ -17,13 +17,13 @@ struct LiseuseApp: App {
     @UIApplicationDelegateAdaptor(LiseuseAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryStore: LibraryStore
+    @State private var webSourcesStore: WebSourcesStore
     @State private var selectedSection: AppSection = .bibliotheque
     @State private var appearanceStore = AppAppearanceStore()
     @State private var eyeProtection = EyeProtectionController()
     @State private var readingDisplayPrefs = ReadingDisplayPreferencesStore()
     @State private var orientationLock = ReaderOrientationLockController.shared
     #if DEBUG
-    @State private var screenshotWebSourcesStore: WebSourcesStore?
     private let screenshotVaultRootDirectory: URL?
     #endif
 
@@ -34,16 +34,22 @@ struct LiseuseApp: App {
                 configuration: configuration
             )
             _libraryStore = State(initialValue: bootstrap.libraryStore)
-            _screenshotWebSourcesStore = State(initialValue: bootstrap.webSourcesStore)
+            _webSourcesStore = State(initialValue: bootstrap.webSourcesStore)
             screenshotVaultRootDirectory = bootstrap.rootDirectory
             return
         }
-        _screenshotWebSourcesStore = State(initialValue: nil)
         screenshotVaultRootDirectory = nil
         #endif
 
         EncryptedVault.purgeEphemeralFiles()
-        _libraryStore = State(initialValue: LibraryStore())
+        let store = LibraryStore()
+        _libraryStore = State(initialValue: store)
+        _webSourcesStore = State(
+            initialValue: WebSourcesStore(
+                libraryStore: store,
+                loadImmediately: false
+            )
+        )
     }
 
     var body: some Scene {
@@ -62,7 +68,9 @@ struct LiseuseApp: App {
                     eyeProtection.startPeriodicEvaluation()
                 }
                 .onOpenURL { url in
-                    selectedSection = .bibliotheque
+                    if selectedSection != .bibliotheque {
+                        selectedSection = .bibliotheque
+                    }
                     libraryStore.importFile(at: url)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
@@ -87,18 +95,11 @@ struct LiseuseApp: App {
 
     @ViewBuilder
     private var rootView: some View {
-        #if DEBUG
         RootShellView(
             libraryStore: libraryStore,
-            webSourcesStore: screenshotWebSourcesStore,
+            webSourcesStore: webSourcesStore,
             selectedSection: $selectedSection
         )
-        #else
-        RootShellView(
-            libraryStore: libraryStore,
-            selectedSection: $selectedSection
-        )
-        #endif
     }
 
     @MainActor
