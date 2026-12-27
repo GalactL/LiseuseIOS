@@ -1210,14 +1210,14 @@ extension PDFPageCanvasView {
                     }) {
                     case .render:
                         let cgPageNumber = pageIndex + 1
-                        if let cgDocument = cgHandle.document,
-                           cgPageNumber >= 1,
-                           cgPageNumber <= cgDocument.numberOfPages,
-                           let cgPage = cgDocument.page(at: cgPageNumber) {
-                            cropRect = cropper.cropRect(for: cgPage, pageIndex: pageIndex)
-                        } else {
-                            cropRect = nil
-                        }
+                        cropRect = cgHandle.withDocument { cgDocument -> CGRect? in
+                            guard cgPageNumber >= 1,
+                                  cgPageNumber <= cgDocument.numberOfPages,
+                                  let cgPage = cgDocument.page(at: cgPageNumber) else {
+                                return nil
+                            }
+                            return cropper.cropRect(for: cgPage, pageIndex: pageIndex)
+                        }.flatMap { $0 }
                     case .skip:
                         continue
                     case .stop:

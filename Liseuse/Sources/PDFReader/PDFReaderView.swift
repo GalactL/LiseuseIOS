@@ -443,7 +443,9 @@ struct PDFReaderView: View {
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
-                    readerState.persistReadingState()
+                }
+                readerState.handleScenePhaseBackground()
+                if !readerState.didDeleteCurrentBook {
                     store.flushPendingReadingStateSaves()
                 }
             case .active:

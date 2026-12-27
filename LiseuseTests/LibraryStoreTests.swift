@@ -1759,6 +1759,43 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 570))
     }
 
+    @MainActor
+    func testWillTerminateNotificationImmediatelyFlushesPendingReadingStateToVault() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+
+        let pdfBook = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 8, title: "Sauvegarde Terminaison"),
+                fileExtension: "pdf"
+            )
+        )
+
+        store.readingStateSaveDebounceInterval = 30.0
+        store.savePDFReadingState(
+            bookID: pdfBook.id,
+            currentPageIndex: 5,
+            preferredTheme: .nuit,
+            autoCropMargins: true,
+            didAdvancePosition: true
+        )
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+
+        let directVault = try EncryptedVault(rootDirectory: vaultDirectory, keyStore: keyStore)
+        let preTerminateCatalog = try directVault.loadCatalog()
+        XCTAssertEqual(preTerminateCatalog.books.first { $0.id == pdfBook.id }?.currentPageIndex, 0)
+
+        NotificationCenter.default.post(name: UIApplication.willTerminateNotification, object: nil)
+
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+        let postTerminateCatalog = try directVault.loadCatalog()
+        let flushedBook = try XCTUnwrap(postTerminateCatalog.books.first { $0.id == pdfBook.id })
+        XCTAssertEqual(flushedBook.currentPageIndex, 5)
+        XCTAssertEqual(flushedBook.preferredTheme, .nuit)
+        XCTAssertTrue(flushedBook.autoCropMargins)
+        XCTAssertEqual(flushedBook.status, .reading)
+    }
+
     private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {
         let renderer = UIGraphicsImageRenderer(size: size)
         let image = renderer.image { context in

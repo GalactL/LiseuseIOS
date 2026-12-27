@@ -7,9 +7,19 @@ import UIKit
 final class BookCoverImageCache {
     static let shared = BookCoverImageCache()
 
-    private struct DataFingerprint: Equatable {
+    struct DataFingerprint: Equatable, Hashable, Sendable {
         let count: Int
         let hash: UInt64
+
+        init(count: Int, hash: UInt64) {
+            self.count = count
+            self.hash = hash
+        }
+
+        init(data: Data) {
+            self.count = data.count
+            self.hash = BookCoverImageCache.fastFingerprint(for: data)
+        }
     }
 
     private let cache: NSCache<NSString, UIImage>
@@ -196,11 +206,11 @@ final class BookCoverImageCache {
         "\(bookID.uuidString)-px-\(targetPixelSize)" as NSString
     }
 
-    private static func fingerprint(for data: Data) -> DataFingerprint {
-        DataFingerprint(count: data.count, hash: fastFingerprint(for: data))
+    nonisolated static func fingerprint(for data: Data) -> DataFingerprint {
+        DataFingerprint(data: data)
     }
 
-    private static func fastFingerprint(for data: Data) -> UInt64 {
+    private nonisolated static func fastFingerprint(for data: Data) -> UInt64 {
         data.withUnsafeBytes { rawBuffer in
             let count = rawBuffer.count
             guard count > 0 else {
@@ -256,9 +266,10 @@ final class BookCoverImageCache {
 struct BookCoverView: View {
     private struct CoverLoadTaskID: Equatable {
         let bookID: UUID
-        let dataCount: Int
+        let dataFingerprint: BookCoverImageCache.DataFingerprint?
         let hasThumbnail: Bool
         let targetPixelSize: Int
+        let reloadGeneration: Int
     }
 
     let book: Book
@@ -271,10 +282,13 @@ struct BookCoverView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var loadedImage: UIImage? = nil
     @State private var loadedBookID: UUID? = nil
     @State private var loadedPixelSize: Int = 0
+    @State private var loadedFingerprint: BookCoverImageCache.DataFingerprint? = nil
+    @State private var reloadGeneration: Int = 0
 
     init(
         book: Book,
@@ -325,6 +339,10 @@ struct BookCoverView: View {
         return max(64, Int((longestPointDimension * scale).rounded()))
     }
 
+    private var currentFingerprint: BookCoverImageCache.DataFingerprint? {
+        thumbnailData.map(BookCoverImageCache.DataFingerprint.init(data:))
+    }
+
     @MainActor
     private var resolvedImage: UIImage? {
         if let cached = BookCoverImageCache.shared.cachedImage(
@@ -337,7 +355,7 @@ struct BookCoverView: View {
         if let loadedImage,
            loadedBookID == book.id,
            loadedPixelSize == targetPixelSize,
-           thumbnailData == nil {
+           loadedFingerprint == currentFingerprint {
             return loadedImage
         }
         return nil
@@ -346,9 +364,10 @@ struct BookCoverView: View {
     private var coverLoadTaskID: CoverLoadTaskID {
         CoverLoadTaskID(
             bookID: book.id,
-            dataCount: thumbnailData?.count ?? -1,
+            dataFingerprint: currentFingerprint,
             hasThumbnail: book.hasThumbnail,
-            targetPixelSize: targetPixelSize
+            targetPixelSize: targetPixelSize,
+            reloadGeneration: reloadGeneration
         )
     }
 
@@ -389,12 +408,31 @@ struct BookCoverView: View {
             .task(id: coverLoadTaskID) {
                 await loadCoverIfNeeded()
             }
+            .onChange(of: scenePhase) { _, newPhase in
+                switch newPhase {
+                case .background:
+                    loadedImage = nil
+                    loadedFingerprint = nil
+                    loadedBookID = nil
+                case .active:
+                    if resolvedImage == nil {
+                        reloadGeneration &+= 1
+                    }
+                default:
+                    break
+                }
+            }
             .accessibilityHidden(true)
     }
 
     @MainActor
     private func loadCoverIfNeeded() async {
+        guard scenePhase != .background else {
+            return
+        }
+
         let pixelSize = targetPixelSize
+        let fingerprint = currentFingerprint
 
         if let cached = BookCoverImageCache.shared.cachedImage(
             for: book.id,
@@ -404,6 +442,7 @@ struct BookCoverView: View {
             loadedImage = cached
             loadedBookID = book.id
             loadedPixelSize = pixelSize
+            loadedFingerprint = fingerprint
             return
         }
 
@@ -423,13 +462,14 @@ struct BookCoverView: View {
             decoded = nil
         }
 
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, scenePhase != .background else {
             return
         }
 
         loadedImage = decoded
         loadedBookID = book.id
         loadedPixelSize = pixelSize
+        loadedFingerprint = fingerprint
     }
 
     @ViewBuilder

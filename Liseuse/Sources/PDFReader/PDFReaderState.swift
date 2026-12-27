@@ -64,8 +64,12 @@ final class PDFReaderState {
     @ObservationIgnored private var isClosedByUser: Bool = false
     @ObservationIgnored private var lastPersistedPageIndex: Int
     @ObservationIgnored private var pendingScrubOriginPageIndex: Int? = nil
-    @ObservationIgnored private var sessionLifecycleGeneration: UInt64 = 0
+    @ObservationIgnored internal private(set) var sessionLifecycleGeneration: UInt64 = 0
     @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
+
+    internal var isOpenTaskInFlight: Bool {
+        openSessionTask != nil
+    }
 
     var document: PDFDocument? {
         session?.document
@@ -276,6 +280,20 @@ final class PDFReaderState {
         marginCropper.clearCache()
     }
 
+    func handleScenePhaseBackground() {
+        sessionLifecycleGeneration &+= 1
+        openSessionTask?.cancel()
+        openSessionTask = nil
+
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+            persistCurrentBookState(didAdvancePosition: false)
+            flushPendingSavesClosure?()
+        }
+        session?.close()
+        session = nil
+        outlineItems = []
+    }
+
     func handleScenePhaseActive() {
         guard !isClosedByUser, session == nil || session?.isClosed == true else {
             return
@@ -331,6 +349,7 @@ final class PDFReaderState {
                 return
             }
 
+            var pendingSession: DecryptedPDFSession? = nil
             do {
                 let openedSession: DecryptedPDFSession
                 if let asyncOpener {
@@ -338,35 +357,45 @@ final class PDFReaderState {
                 } else {
                     openedSession = try self.openSessionClosure(targetBookID)
                 }
+                pendingSession = openedSession
 
                 guard !Task.isCancelled,
                       !self.isClosedByUser,
                       self.sessionLifecycleGeneration == generation else {
                     openedSession.close()
+                    pendingSession = nil
                     return
                 }
 
-                let (resolvedPageCount, extractedOutline): (Int, [ReaderOutlineItem]) =
-                    try await Task.detached(priority: .userInitiated) {
-                        guard !openedSession.isClosed, let pdfDocument = openedSession.document else {
-                            openedSession.close()
-                            throw VaultError.corruptedPDF
-                        }
-                        guard pdfDocument.pageCount > 0 else {
-                            openedSession.close()
-                            throw VaultError.emptyPDFPages
-                        }
-                        let outline = PDFOutlineExtractor.extract(from: pdfDocument)
-                        return (pdfDocument.pageCount, outline)
-                    }.value
+                let extractTask = Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else {
+                        throw CancellationError()
+                    }
+                    guard !openedSession.isClosed, let pdfDocument = openedSession.document else {
+                        throw VaultError.corruptedPDF
+                    }
+                    guard pdfDocument.pageCount > 0 else {
+                        throw VaultError.emptyPDFPages
+                    }
+                    let outline = PDFOutlineExtractor.extract(from: pdfDocument)
+                    return (pdfDocument.pageCount, outline)
+                }
+
+                let (resolvedPageCount, extractedOutline) = try await withTaskCancellationHandler {
+                    try await extractTask.value
+                } onCancel: {
+                    extractTask.cancel()
+                }
 
                 guard !Task.isCancelled,
                       !self.isClosedByUser,
                       self.sessionLifecycleGeneration == generation else {
                     openedSession.close()
+                    pendingSession = nil
                     return
                 }
 
+                pendingSession = nil
                 self.finishOpeningSession(
                     openedSession,
                     pageCount: resolvedPageCount,
@@ -374,6 +403,8 @@ final class PDFReaderState {
                     persistInitialOpen: persistInitialOpen
                 )
             } catch {
+                pendingSession?.close()
+                pendingSession = nil
                 guard !Task.isCancelled,
                       !self.isClosedByUser,
                       self.sessionLifecycleGeneration == generation else {

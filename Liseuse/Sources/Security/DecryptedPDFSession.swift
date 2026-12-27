@@ -1,42 +1,75 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import PDFKit
 
 /// Scoped read-only handle to an isolated `CGPDFDocument` coordinated with
-/// `DecryptedPDFSession.close()`. Always releases the `CGPDFDocument` before
-/// allowing any deferred ephemeral temp file unlink to proceed.
+/// `DecryptedPDFSession.close()`. Tracks active borrows so a concurrent `release()`
+/// never drops the `CGPDFDocument` or triggers deferred ephemeral cleanup while a
+/// borrow is executing.
 final class IsolatedCGPDFHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var _document: CGPDFDocument?
-    private let onRelease: (() -> Void)?
+    private var _onRelease: (() -> Void)?
     private var isReleased = false
-
-    var document: CGPDFDocument? {
-        lock.lock()
-        defer { lock.unlock() }
-        return isReleased ? nil : _document
-    }
+    private var activeBorrows = 0
 
     init(document: CGPDFDocument, onRelease: (() -> Void)? = nil) {
         self._document = document
-        self.onRelease = onRelease
+        self._onRelease = onRelease
+    }
+
+    /// Executes `body` while holding a scoped borrow on the underlying `CGPDFDocument`.
+    /// Returns `nil` once `release()` has been called.
+    func withDocument<T>(_ body: (CGPDFDocument) throws -> T) rethrows -> T? {
+        let borrowedDocument: CGPDFDocument?
+        lock.lock()
+        if !isReleased, let doc = _document {
+            activeBorrows += 1
+            borrowedDocument = doc
+        } else {
+            borrowedDocument = nil
+        }
+        lock.unlock()
+
+        guard let borrowedDocument else {
+            return nil
+        }
+
+        defer {
+            var releaseCallback: (() -> Void)? = nil
+            lock.lock()
+            activeBorrows -= 1
+            if isReleased && activeBorrows == 0 {
+                _document = nil
+                releaseCallback = _onRelease
+                _onRelease = nil
+            }
+            lock.unlock()
+            releaseCallback?()
+        }
+
+        return try body(borrowedDocument)
     }
 
     func release() {
-        let callback: (() -> Void)?
+        var releaseCallback: (() -> Void)? = nil
         lock.lock()
         if isReleased {
             lock.unlock()
             return
         }
         isReleased = true
-        // Drop the CoreGraphics document handle before notifying the session so
-        // any deferred ephemeral file removal happens strictly after file access ends.
-        _document = nil
-        callback = onRelease
+        if activeBorrows == 0 {
+            // Drop the CoreGraphics document handle before notifying the session so
+            // any deferred ephemeral file removal happens strictly after file access ends.
+            _document = nil
+            releaseCallback = _onRelease
+            _onRelease = nil
+        }
         lock.unlock()
 
-        callback?()
+        releaseCallback?()
     }
 
     deinit {
@@ -73,10 +106,15 @@ final class DecryptedPDFSession: @unchecked Sendable {
         return _isClosed
     }
 
+    private struct FileDescriptorContext {
+        let fd: Int32
+        let fileSize: off_t
+    }
+
     internal var activeEphemeralFileURL: URL? {
         lock.lock()
         defer { lock.unlock() }
-        return _isClosed ? nil : _ephemeralFileURL
+        return _ephemeralFileURL ?? (_activeEphemeralReaders > 0 ? _pendingEphemeralRemovalURL : nil)
     }
 
     internal var activeEphemeralReaderCount: Int {
@@ -136,8 +174,7 @@ final class DecryptedPDFSession: @unchecked Sendable {
                 return nil
             }
 
-            guard FileManager.default.fileExists(atPath: fileURL.path),
-                  let cgDocument = CGPDFDocument(fileURL as CFURL) else {
+            guard let cgDocument = Self.makePreadCGPDFDocument(for: fileURL) else {
                 releaseEphemeralReader()
                 return nil
             }
@@ -150,15 +187,12 @@ final class DecryptedPDFSession: @unchecked Sendable {
 
     /// Executes `body` with a scoped isolated read-only `CGPDFDocument`, releasing the handle
     /// deterministically on exit.
-    func withIsolatedCGPDFDocument<T>(_ body: (CGPDFDocument) -> T) -> T? {
+    func withIsolatedCGPDFDocument<T>(_ body: (CGPDFDocument) throws -> T) rethrows -> T? {
         guard let handle = acquireIsolatedCGPDFDocument() else {
             return nil
         }
         defer { handle.release() }
-        guard let document = handle.document else {
-            return nil
-        }
-        return body(document)
+        return try handle.withDocument(body)
     }
 
     /// Returns an isolated read-only `CGPDFDocument` for both `.inMemory` and `.ephemeralFile`
@@ -187,18 +221,115 @@ final class DecryptedPDFSession: @unchecked Sendable {
             let fileURL: URL?
             lock.lock()
             if !_isClosed, let url = _ephemeralFileURL {
+                _activeEphemeralReaders += 1
                 fileURL = url
             } else {
                 fileURL = nil
             }
             lock.unlock()
 
-            guard let fileURL,
-                  FileManager.default.fileExists(atPath: fileURL.path) else {
+            guard let fileURL else {
                 return nil
             }
-            return CGPDFDocument(fileURL as CFURL)
+            defer {
+                releaseEphemeralReader()
+            }
+            return Self.makePreadCGPDFDocument(for: fileURL)
         }
+    }
+
+    /// Opens `fileURL` via a POSIX read-only file descriptor and backs `CGPDFDocument`
+    /// with a `pread(2)` `CGDataProvider`. This stays immune to directory entry unlinks
+    /// and avoids `mmap` `SIGBUS` crashes under `.complete` iOS file protection.
+    private static func makePreadCGPDFDocument(for fileURL: URL) -> CGPDFDocument? {
+        let fd: Int32 = fileURL.withUnsafeFileSystemRepresentation { pathPointer in
+            guard let pathPointer else {
+                return -1
+            }
+            return Darwin.open(pathPointer, O_RDONLY | O_CLOEXEC)
+        }
+        guard fd >= 0 else {
+            return nil
+        }
+
+        var fileStat = stat()
+        guard Darwin.fstat(fd, &fileStat) == 0,
+              (UInt32(fileStat.st_mode) & UInt32(S_IFMT)) == UInt32(S_IFREG),
+              fileStat.st_size > 0 else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+        let fileSize = fileStat.st_size
+
+        let contextPointer = UnsafeMutablePointer<FileDescriptorContext>.allocate(capacity: 1)
+        contextPointer.initialize(to: FileDescriptorContext(fd: fd, fileSize: fileSize))
+
+        var callbacks = CGDataProviderDirectCallbacks(
+            version: 0,
+            getBytePointer: nil,
+            releaseBytePointer: nil,
+            getBytesAtPosition: { info, buffer, position, count in
+                guard let info, count > 0, position >= 0 else {
+                    return 0
+                }
+                let context = info.assumingMemoryBound(to: FileDescriptorContext.self).pointee
+                guard position < context.fileSize else {
+                    return 0
+                }
+                let remaining = context.fileSize - position
+                let bytesToRead = Int(min(Int64(count), Int64(remaining)))
+                guard bytesToRead > 0 else {
+                    return 0
+                }
+
+                var totalRead = 0
+                while totalRead < bytesToRead {
+                    let readResult = Darwin.pread(
+                        context.fd,
+                        buffer.advanced(by: totalRead),
+                        bytesToRead - totalRead,
+                        position + off_t(totalRead)
+                    )
+                    if readResult > 0 {
+                        totalRead += readResult
+                    } else if readResult == 0 {
+                        break
+                    } else if errno == EINTR {
+                        continue
+                    } else {
+                        break
+                    }
+                }
+                return totalRead
+            },
+            releaseInfo: { info in
+                guard let info else {
+                    return
+                }
+                let pointer = info.assumingMemoryBound(to: FileDescriptorContext.self)
+                let descriptor = pointer.pointee.fd
+                pointer.deinitialize(count: 1)
+                pointer.deallocate()
+                _ = Darwin.close(descriptor)
+            }
+        )
+
+        let provider = withUnsafePointer(to: &callbacks) { callbacksPointer in
+            CGDataProvider(
+                directInfo: UnsafeMutableRawPointer(contextPointer),
+                size: fileSize,
+                callbacks: callbacksPointer
+            )
+        }
+
+        guard let provider else {
+            contextPointer.deinitialize(count: 1)
+            contextPointer.deallocate()
+            _ = Darwin.close(fd)
+            return nil
+        }
+
+        return CGPDFDocument(provider)
     }
 
     func close() {

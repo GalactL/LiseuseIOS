@@ -1048,23 +1048,47 @@ final class PDFReaderCoreTests: XCTestCase {
 
         let handle = try XCTUnwrap(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
         XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 1)
-        XCTAssertEqual(handle.document?.numberOfPages, 3)
+        XCTAssertEqual(handle.withDocument { $0.numberOfPages }, 3)
 
-        // Closing the session marks it closed immediately, prevents new readers, but keeps the file
-        // alive until the active reader releases its handle.
+        // Closing the session marks it closed immediately, prevents new readers, keeps
+        // activeEphemeralFileURL non-nil while an active reader holds the handle, and
+        // defers file removal until all active borrows finish.
         vaultEphemeralSession.close()
         XCTAssertTrue(vaultEphemeralSession.isClosed)
         XCTAssertNil(vaultEphemeralSession.document)
         XCTAssertNil(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
         XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralFileURL, ephemeralFileURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
-        XCTAssertNotNil(handle.document?.page(at: 1))
 
-        // Releasing the handle drops CGPDFDocument and immediately unlinks the ephemeral file
-        handle.release()
-        XCTAssertNil(handle.document)
+        // Borrow-counted release deferral: calling handle.release() while inside withDocument
+        // keeps the borrowed document valid and defers reader decrement & unlink until exit.
+        let pageValidDuringRelease: Bool? = handle.withDocument { cgDocument in
+            handle.release()
+            XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 1)
+            XCTAssertEqual(vaultEphemeralSession.activeEphemeralFileURL, ephemeralFileURL)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+            XCTAssertNil(handle.withDocument { $0.numberOfPages })
+            return cgDocument.page(at: 1) != nil
+        }
+        XCTAssertEqual(pageValidDuringRelease, true)
+
+        // Once the active borrow exits, CGPDFDocument is dropped and the ephemeral file is unlinked
+        XCTAssertNil(handle.withDocument { $0.numberOfPages })
         XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 0)
+        XCTAssertNil(vaultEphemeralSession.activeEphemeralFileURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+
+        // makeIsolatedCGPDFDocument() for .ephemeralFile uses an unlink-safe POSIX fd + pread
+        // CGDataProvider, so reads remain valid even after close() removes the directory entry.
+        let secondEphemeralSession = try ephemeralVault.openPDF(bookID: ephemeralBook.id)
+        let secondEphemeralURL = try XCTUnwrap(secondEphemeralSession.activeEphemeralFileURL)
+        let detachedEphemeralCGDoc = try XCTUnwrap(secondEphemeralSession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(secondEphemeralSession.activeEphemeralReaderCount, 0)
+        secondEphemeralSession.close()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondEphemeralURL.path))
+        XCTAssertEqual(detachedEphemeralCGDoc.numberOfPages, 3)
+        XCTAssertNotNil(detachedEphemeralCGDoc.page(at: 1))
     }
 
     func testPDFMarginCropperCGPDFPageMatchesPDFPageAndPopulatesCache() throws {
@@ -1398,6 +1422,160 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertTrue(session.isClosed)
         XCTAssertNil(state.session)
         let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+    }
+
+    private final class AsyncOpenGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var callCount = 0
+        private var continuation: CheckedContinuation<DecryptedPDFSession, Error>? = nil
+
+        func nextCallIndex() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            callCount += 1
+            return callCount
+        }
+
+        func store(_ continuation: CheckedContinuation<DecryptedPDFSession, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func takeContinuation() -> CheckedContinuation<DecryptedPDFSession, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            let stored = continuation
+            continuation = nil
+            return stored
+        }
+    }
+
+    @MainActor
+    func testHandleScenePhaseBackgroundCancelsInFlightOpenClosesSessionAndAllowsForegroundReopen() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        store.readingStateSaveDebounceInterval = 30.0
+
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 4, title: "PDF Arrière-plan")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let gate = AsyncOpenGate()
+
+        let state = PDFReaderState(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            pageCount: book.pageCount,
+            openSession: { bookID in
+                try store.openPDFSession(for: bookID)
+            },
+            openSessionAsync: { bookID in
+                if gate.nextCallIndex() == 1 {
+                    return try await withCheckedThrowingContinuation { continuation in
+                        gate.store(continuation)
+                    }
+                }
+                return try await store.openPDFSessionAsync(for: bookID)
+            },
+            flushPendingSaves: {
+                store.flushPendingReadingStateSaves()
+            },
+            persistBookState: { bookID, pageIndex, theme, autoCropMargins, openedAt, didAdvancePosition in
+                store.savePDFReadingState(
+                    bookID: bookID,
+                    currentPageIndex: pageIndex,
+                    preferredTheme: theme,
+                    autoCropMargins: autoCropMargins,
+                    openedAt: openedAt,
+                    didAdvancePosition: didAdvancePosition
+                )
+            },
+            persistPreferences: { _, _, _ in }
+        )
+
+        let initialGeneration = state.sessionLifecycleGeneration
+        state.openAsync()
+        XCTAssertEqual(state.sessionLifecycleGeneration, initialGeneration + 1)
+        XCTAssertTrue(state.isOpenTaskInFlight)
+
+        var pendingContinuation: CheckedContinuation<DecryptedPDFSession, Error>? = nil
+        for _ in 0..<40 {
+            if let captured = gate.takeContinuation() {
+                pendingContinuation = captured
+                break
+            }
+            await Task.yield()
+        }
+        let continuation = try XCTUnwrap(pendingContinuation)
+
+        // Backgrounding while openAsync() is in flight bumps generation, cancels/nils task,
+        // and preserves isClosedByUser == false.
+        let generationBeforeBackground = state.sessionLifecycleGeneration
+        state.handleScenePhaseBackground()
+        XCTAssertEqual(state.sessionLifecycleGeneration, generationBeforeBackground + 1)
+        XCTAssertFalse(state.isOpenTaskInFlight)
+        XCTAssertNil(state.session)
+
+        // Late completion of the cancelled background open must immediately close the stale
+        // session and never attach it to state.
+        let staleSession = try store.openPDFSession(for: book.id)
+        XCTAssertFalse(staleSession.isClosed)
+        continuation.resume(returning: staleSession)
+
+        for _ in 0..<40 where !staleSession.isClosed {
+            await Task.yield()
+        }
+        XCTAssertTrue(staleSession.isClosed)
+        XCTAssertNil(state.session)
+        XCTAssertNil(state.errorMessage)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+
+        // Foregrounding reopens cleanly because isClosedByUser remained false
+        state.handleScenePhaseActiveAsync()
+        await state.waitForOpenCompletion()
+
+        let activeSession = try XCTUnwrap(state.session)
+        XCTAssertFalse(activeSession.isClosed)
+        XCTAssertEqual(activeSession.storageMode, .ephemeralFile)
+        XCTAssertEqual(state.pageCount, 4)
+        XCTAssertNil(state.errorMessage)
+
+        // Advancing page (debounced) then backgrounding persists, flushes, closes & nils session
+        state.goToPage(2)
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+
+        let generationBeforeSecondBackground = state.sessionLifecycleGeneration
+        state.handleScenePhaseBackground()
+        XCTAssertEqual(state.sessionLifecycleGeneration, generationBeforeSecondBackground + 1)
+        XCTAssertTrue(activeSession.isClosed)
+        XCTAssertNil(state.session)
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+
+        let directVault = try EncryptedVault(rootDirectory: vaultDirectory, keyStore: keyStore)
+        let persistedCatalog = try directVault.loadCatalog()
+        XCTAssertEqual(persistedCatalog.books.first { $0.id == book.id }?.currentPageIndex, 2)
+
+        // Returning to foreground reopens transparently at page 2
+        state.handleScenePhaseActiveAsync()
+        await state.waitForOpenCompletion()
+
+        let reopenedSession = try XCTUnwrap(state.session)
+        XCTAssertFalse(reopenedSession === activeSession)
+        XCTAssertFalse(reopenedSession.isClosed)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertEqual(state.document?.pageCount, 4)
+
+        state.closeSession()
+        XCTAssertTrue(reopenedSession.isClosed)
         XCTAssertTrue(
             try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
         )

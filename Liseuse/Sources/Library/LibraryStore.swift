@@ -41,6 +41,32 @@ enum BatchShelfSelectionState: Equatable, Hashable, Sendable {
 @MainActor
 @Observable
 final class LibraryStore {
+    private final class LifecycleObserverBag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tokens: [NSObjectProtocol] = []
+
+        func add(_ token: NSObjectProtocol) {
+            lock.lock()
+            tokens.append(token)
+            lock.unlock()
+        }
+
+        func removeAll() {
+            lock.lock()
+            let currentTokens = tokens
+            tokens.removeAll()
+            lock.unlock()
+
+            for token in currentTokens {
+                NotificationCenter.default.removeObserver(token)
+            }
+        }
+
+        deinit {
+            removeAll()
+        }
+    }
+
     static let sortOptionKey = "liseuse.library.sortOption"
     static let defaultReadingStateSaveDebounceInterval: TimeInterval = 0.5
 
@@ -98,6 +124,7 @@ final class LibraryStore {
     @ObservationIgnored private var pendingReadingStateBooks: [UUID: Book] = [:]
     @ObservationIgnored private var pendingSaveWorkItem: DispatchWorkItem? = nil
     @ObservationIgnored private var persistenceGeneration: UInt64 = 0
+    @ObservationIgnored private let lifecycleObserverBag = LifecycleObserverBag()
 
     @ObservationIgnored private var cachedFilteredBooks: [Book]? = nil
     @ObservationIgnored private var cachedContinueReadingBook: Book?? = nil
@@ -147,6 +174,11 @@ final class LibraryStore {
             self.sortOption = .recentlyRead
         }
         initializeVault()
+        installLifecycleObservers()
+    }
+
+    deinit {
+        lifecycleObserverBag.removeAll()
     }
 
     // MARK: - Computed Properties
@@ -1221,6 +1253,27 @@ final class LibraryStore {
     }
 
     // MARK: - Private Helpers
+
+    private func installLifecycleObservers() {
+        let flushNotifications: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification
+        ]
+
+        for name in flushNotifications {
+            let token = NotificationCenter.default.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.flushPendingReadingStateSaves()
+                }
+            }
+            lifecycleObserverBag.add(token)
+        }
+    }
 
     private func initializeVault() {
         do {
