@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// Local-only reading statistics tab rendered in Liseuse's iOS Liquid Glass style.
@@ -9,18 +10,11 @@ struct StatisticsView: View {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
-    @State private var cachedSummary: ReadingStatisticsSummary = ReadingStatisticsSummary(
-        todayDurationSeconds: 0,
-        thisWeekDurationSeconds: 0,
-        totalDurationSeconds: 0,
-        currentStreakDays: 0,
-        longestStreakDays: 0,
-        totalSessionCount: 0,
-        perBookStats: []
-    )
+    @State private var cachedSummary: ReadingStatisticsSummary? = nil
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -51,13 +45,18 @@ struct StatisticsView: View {
     }
 
     var body: some View {
+        let currentSummary = cachedSummary ?? ReadingStatisticsCalculator.summarize(
+            sessions: store.readingSessions,
+            books: store.books
+        )
+
         ZStack {
             LiquidGlassCanvasBackground(palette: palette)
 
-            if cachedSummary.isEmpty {
+            if currentSummary.isEmpty {
                 emptyStateView
             } else {
-                populatedContent(summary: cachedSummary)
+                populatedContent(summary: currentSummary)
             }
         }
         .navigationTitle(AppSection.statistiques.title)
@@ -76,6 +75,14 @@ struct StatisticsView: View {
                !updatedBooks.contains(where: { $0.id == openBook.id }) {
                 bookToOpen = nil
             }
+            refreshSummary()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshSummary()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             refreshSummary()
         }
     }

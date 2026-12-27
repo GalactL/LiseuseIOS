@@ -278,12 +278,21 @@ extension PDFPageCanvasView {
         private var currentTransitionStyle: PageTransitionStyle = .slide
         private var currentAutoCropEnabled: Bool = false
 
+        private enum LookaheadStepDecision: Sendable {
+            case render
+            case skip
+            case stop
+        }
+
         private var originalCropBoxes: [Int: CGRect] = [:]
         private var evaluatedCropPageIndices: Set<Int> = []
         private var pagesNeedingLayoutAfterLookaheadCrop: Set<Int> = []
         private var autoCropGeneration: UInt64 = 0
+        private var lookaheadTaskID: UInt64 = 0
         private var lookaheadCropTask: Task<Void, Never>? = nil
-        private var activeLookaheadPageIndices: Set<Int> = []
+        private var queuedLookaheadPageIndices: Set<Int> = []
+        private var inFlightLookaheadPageIndex: Int? = nil
+        private var inFlightLookaheadTaskID: UInt64? = nil
 
         private var isApplyingProgrammaticChange: Bool = false
         private var navigationGeneration: UInt64 = 0
@@ -335,7 +344,8 @@ extension PDFPageCanvasView {
 
         func tearDown() {
             tapResolver.cancel()
-            cancelLookaheadCrop()
+            cancelLookaheadCrop(invalidateDocumentGeneration: true)
+            lookaheadCropTask = nil
             highlightClearTask?.cancel()
             highlightClearTask = nil
             lastAppliedHighlightID = nil
@@ -443,7 +453,7 @@ extension PDFPageCanvasView {
                 if autoCropMargins {
                     _ = applyAutoCrop(for: document, around: currentPageIndex)
                 } else {
-                    cancelLookaheadCrop()
+                    cancelLookaheadCrop(invalidateDocumentGeneration: false)
                     restoreAllOriginalCropBoxes()
                 }
                 refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
@@ -1056,9 +1066,11 @@ extension PDFPageCanvasView {
             var didModifyAnyPage = false
 
             for pageIndex in visibleIndices {
-                activeLookaheadPageIndices.remove(pageIndex)
+                if inFlightLookaheadPageIndex == pageIndex {
+                    continue
+                }
 
-            if evaluatedCropPageIndices.contains(pageIndex) {
+                if evaluatedCropPageIndices.contains(pageIndex) {
                     if pagesNeedingLayoutAfterLookaheadCrop.remove(pageIndex) != nil {
                         didModifyAnyPage = true
                     }
@@ -1104,6 +1116,7 @@ extension PDFPageCanvasView {
                     && pageIndex < document.pageCount
                     && !visibleIndices.contains(pageIndex)
                     && !evaluatedCropPageIndices.contains(pageIndex)
+                    && inFlightLookaheadPageIndex != pageIndex
             }
 
             guard !lookaheadIndices.isEmpty else {
@@ -1111,11 +1124,9 @@ extension PDFPageCanvasView {
             }
 
             if lookaheadCropTask != nil,
-               Set(lookaheadIndices).isSubset(of: activeLookaheadPageIndices) {
+               Set(lookaheadIndices).isSubset(of: queuedLookaheadPageIndices) {
                 return
             }
-
-            cancelLookaheadCrop()
 
             let targets: [UncheckedSendablePDFPageTarget] = lookaheadIndices.compactMap { pageIndex in
                 guard let page = document.page(at: pageIndex) else {
@@ -1127,19 +1138,46 @@ extension PDFPageCanvasView {
                 return
             }
 
+            let previousTask = lookaheadCropTask
+            previousTask?.cancel()
+
+            lookaheadTaskID &+= 1
+            let taskID = lookaheadTaskID
             let cropper = state.marginCropper
             let generation = autoCropGeneration
-            activeLookaheadPageIndices = Set(targets.map(\.pageIndex))
+            queuedLookaheadPageIndices = Set(targets.map(\.pageIndex))
 
             lookaheadCropTask = Task.detached(priority: .utility) { [weak self] in
+                await previousTask?.value
+                guard !Task.isCancelled else {
+                    return
+                }
+
                 for target in targets {
                     guard !Task.isCancelled else {
                         return
                     }
-                    let cropRect = cropper.cropRect(for: target.page, pageIndex: target.pageIndex)
-                    guard !Task.isCancelled else {
+                    let stepDecision = await MainActor.run {
+                        guard let coordinator = self else {
+                            return LookaheadStepDecision.stop
+                        }
+                        return coordinator.beginLookaheadCrop(
+                            forPageIndex: target.pageIndex,
+                            generation: generation,
+                            taskID: taskID
+                        )
+                    }
+                    switch stepDecision {
+                    case .render:
+                        break
+                    case .skip:
+                        continue
+                    case .stop:
                         return
                     }
+
+                    let cropRect = cropper.cropRect(for: target.page, pageIndex: target.pageIndex)
+
                     let shouldContinue = await MainActor.run {
                         guard let coordinator = self else {
                             return false
@@ -1147,65 +1185,118 @@ extension PDFPageCanvasView {
                         return coordinator.applyLookaheadCropResult(
                             cropRect,
                             forPageIndex: target.pageIndex,
-                            generation: generation
+                            generation: generation,
+                            taskID: taskID
                         )
                     }
-                    guard shouldContinue else {
+                    guard shouldContinue, !Task.isCancelled else {
                         return
                     }
                 }
 
                 await MainActor.run {
-                    self?.finishLookaheadCrop(generation: generation)
+                    self?.finishLookaheadCrop(taskID: taskID)
                 }
             }
+        }
+
+        private func beginLookaheadCrop(
+            forPageIndex pageIndex: Int,
+            generation: UInt64,
+            taskID: UInt64
+        ) -> LookaheadStepDecision {
+            guard autoCropGeneration == generation,
+                  lookaheadTaskID == taskID,
+                  currentAutoCropEnabled,
+                  let document = croppedDocument,
+                  pdfView?.document === document else {
+                return .stop
+            }
+
+            if evaluatedCropPageIndices.contains(pageIndex) {
+                queuedLookaheadPageIndices.remove(pageIndex)
+                return .skip
+            }
+
+            inFlightLookaheadPageIndex = pageIndex
+            inFlightLookaheadTaskID = taskID
+            return .render
         }
 
         private func applyLookaheadCropResult(
             _ cropRect: CGRect?,
             forPageIndex pageIndex: Int,
-            generation: UInt64
+            generation: UInt64,
+            taskID: UInt64
         ) -> Bool {
+            if inFlightLookaheadTaskID == taskID {
+                inFlightLookaheadPageIndex = nil
+                inFlightLookaheadTaskID = nil
+            }
+            if lookaheadTaskID == taskID {
+                queuedLookaheadPageIndices.remove(pageIndex)
+            }
+
             guard autoCropGeneration == generation,
                   currentAutoCropEnabled,
                   let document = croppedDocument,
-                  pdfView?.document === document else {
+                  let pdfView,
+                  pdfView.document === document else {
                 return false
             }
 
-            activeLookaheadPageIndices.remove(pageIndex)
+            if !evaluatedCropPageIndices.contains(pageIndex) {
+                evaluatedCropPageIndices.insert(pageIndex)
 
-            if evaluatedCropPageIndices.contains(pageIndex) {
-                return true
-            }
-            evaluatedCropPageIndices.insert(pageIndex)
+                if let cropRect,
+                   let page = document.page(at: pageIndex) {
+                    if originalCropBoxes[pageIndex] == nil {
+                        originalCropBoxes[pageIndex] = page.bounds(for: .cropBox)
+                    }
+                    page.setBounds(cropRect, for: .cropBox)
 
-            guard let cropRect,
-                  let page = document.page(at: pageIndex) else {
-                return true
+                    if isPageCurrentlyVisible(pageIndex) {
+                        pdfView.layoutDocumentView()
+                        if !state.isZoomed {
+                            refitScale(in: pdfView, force: false)
+                        }
+                    } else {
+                        pagesNeedingLayoutAfterLookaheadCrop.insert(pageIndex)
+                    }
+                }
             }
 
-            if originalCropBoxes[pageIndex] == nil {
-                originalCropBoxes[pageIndex] = page.bounds(for: .cropBox)
-            }
-            page.setBounds(cropRect, for: .cropBox)
-            pagesNeedingLayoutAfterLookaheadCrop.insert(pageIndex)
-            return true
+            return lookaheadTaskID == taskID
         }
 
-        private func finishLookaheadCrop(generation: UInt64) {
-            guard autoCropGeneration == generation else {
+        private func isPageCurrentlyVisible(_ pageIndex: Int) -> Bool {
+            if pageIndex == state.currentPageIndex {
+                return true
+            }
+            return currentSpreadMode == .twoUp && pageIndex == state.currentPageIndex + 1
+        }
+
+        private func finishLookaheadCrop(taskID: UInt64) {
+            guard lookaheadTaskID == taskID else {
                 return
             }
             lookaheadCropTask = nil
-            activeLookaheadPageIndices.removeAll()
+            queuedLookaheadPageIndices.removeAll()
+            if inFlightLookaheadTaskID == taskID {
+                inFlightLookaheadPageIndex = nil
+                inFlightLookaheadTaskID = nil
+            }
         }
 
-        private func cancelLookaheadCrop() {
-            autoCropGeneration &+= 1
+        private func cancelLookaheadCrop(invalidateDocumentGeneration: Bool = true) {
+            lookaheadTaskID &+= 1
             lookaheadCropTask?.cancel()
-            lookaheadCropTask = nil
-            activeLookaheadPageIndices.removeAll()
+            queuedLookaheadPageIndices.removeAll()
+            if invalidateDocumentGeneration {
+                autoCropGeneration &+= 1
+                inFlightLookaheadPageIndex = nil
+                inFlightLookaheadTaskID = nil
+            }
         }
 
         private func restoreAllOriginalCropBoxes() {
