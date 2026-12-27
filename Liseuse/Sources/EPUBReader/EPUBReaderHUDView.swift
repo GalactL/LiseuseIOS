@@ -105,12 +105,9 @@ struct EPUBReaderHUDView: View {
 
     private var scrubberAccessibilityValue: String {
         if showsRealChapterPageCount {
-            return "\(metrics.chapterIndicatorText), \(metrics.chapterPageText), \(metrics.percentageText)"
+            return "\(metrics.sectionDisplayTitle), \(metrics.chapterPageText), \(metrics.percentageText)"
         }
-        if let title = metrics.chapterTitle, !title.isEmpty {
-            return "\(metrics.chapterIndicatorText), \(title), \(metrics.percentageText)"
-        }
-        return "\(metrics.chapterIndicatorText), \(metrics.percentageText)"
+        return "\(metrics.sectionDisplayTitle), \(metrics.percentageText)"
     }
 
     var body: some View {
@@ -287,27 +284,11 @@ struct EPUBReaderHUDView: View {
     }
 
     private var chapterSummaryLabel: some View {
-        HStack(spacing: 6) {
-            Text(metrics.chapterIndicatorText)
-                .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(glass.textPrimary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-            if let chapterTitle = metrics.chapterTitle, !chapterTitle.isEmpty {
-                Text("·")
-                    .font(.caption)
-                    .foregroundStyle(glass.textSecondary)
-                    .accessibilityHidden(true)
-
-                Text(chapterTitle)
-                    .font(.caption)
-                    .foregroundStyle(glass.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
-        .accessibilityElement(children: .combine)
+        Text(metrics.sectionDisplayTitle)
+            .font(.caption.monospacedDigit().weight(.medium))
+            .foregroundStyle(glass.textPrimary)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 
     private var trimmedRemainingTimeText: String? {

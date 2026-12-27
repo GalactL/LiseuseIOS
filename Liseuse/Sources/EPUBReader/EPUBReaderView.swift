@@ -68,7 +68,7 @@ struct EPUBReaderView: View {
     }
 
     private var footerProgressText: String {
-        "Ch. \(readerState.currentChapterIndex + 1) · \(readerState.metrics.percentageText)"
+        "\(readerState.metrics.compactFooterLabel) · \(readerState.metrics.percentageText)"
     }
 
     private var isCurrentPositionBookmarked: Bool {
@@ -169,6 +169,8 @@ struct EPUBReaderView: View {
                                     sessionTracker.registerActivity()
                                 }
                             )
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         }
                     }
 

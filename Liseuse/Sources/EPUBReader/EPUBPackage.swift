@@ -121,6 +121,8 @@ enum EPUBPackageParser {
             archive: archive
         )
 
+        let metadataTitle = parsedOPF.title ?? validatedTitle
+
         var chapters: [EPUBSpineChapter] = []
         chapters.reserveCapacity(parsedOPF.spineIDRefs.count)
 
@@ -130,12 +132,18 @@ enum EPUBPackageParser {
                 continue
             }
             let mediaType = item.mediaType.isEmpty ? "application/xhtml+xml" : item.mediaType
+            let resolvedTitle = resolveSpineChapterTitle(
+                manifestItem: item,
+                tocTitle: parsedTOC.chapterTitlesByPath[item.archivePath],
+                metadataTitle: metadataTitle,
+                archive: archive
+            )
             let chapter = EPUBSpineChapter(
                 index: chapters.count,
                 idRef: idRef,
                 archivePath: item.archivePath,
                 mediaType: mediaType,
-                title: parsedTOC.chapterTitlesByPath[item.archivePath]
+                title: resolvedTitle
             )
             chapters.append(chapter)
         }
@@ -147,7 +155,7 @@ enum EPUBPackageParser {
         let outline = buildOutline(from: parsedTOC, chapters: chapters, archive: archive)
 
         let package = EPUBPackage(
-            title: parsedOPF.title ?? validatedTitle,
+            title: metadataTitle,
             author: parsedOPF.author ?? validatedAuthor,
             opfPath: opfPath,
             chapters: chapters,
@@ -461,6 +469,224 @@ enum EPUBPackageParser {
         options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
 
+    private static let chapterHTMLH1Regex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "<h1\\b[^>]*>(.*?)</h1>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static let chapterHTMLH2Regex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "<h2\\b[^>]*>(.*?)</h2>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static let epubTypeAttributeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "epub:type\\s*=\\s*[\"']([^\"']+)[\"']",
+        options: [.caseInsensitive]
+    )
+
+    private static let maxExtractedSectionTitleLength = 120
+
+    private static func resolveSpineChapterTitle(
+        manifestItem: EPUBManifestItem,
+        tocTitle: String?,
+        metadataTitle: String?,
+        archive: ZIPArchiveReader
+    ) -> String? {
+        // 1. Prefer TOC title (zero extra XHTML reads when present)
+        if let tocTitle, let normalized = normalizedTitle(tocTitle) {
+            return normalized
+        }
+
+        // Load chapter XHTML once for heading / <title> / epub:type inspection
+        let html = loadChapterHTML(at: manifestItem.archivePath, in: archive)
+
+        // 2. HTML <h1> / <h2> heading
+        if let html, let heading = extractChapterHeading(fromHTML: html) {
+            return heading
+        }
+
+        // 3. HTML <title> (ignoring generic filenames and duplicates of the book's own metadata title)
+        if let html, let htmlTitle = extractChapterHTMLTitle(
+            fromHTML: html,
+            archivePath: manifestItem.archivePath,
+            metadataTitle: metadataTitle
+        ) {
+            return htmlTitle
+        }
+
+        // 4. Front/back-matter semantic fallback from OPF id, href basename, properties, or epub:type
+        let epubTypes = html.map(extractEPUBTypes(fromHTML:)) ?? []
+        if let semanticTitle = resolveSemanticSectionTitle(
+            manifestItem: manifestItem,
+            epubTypes: epubTypes
+        ) {
+            return semanticTitle
+        }
+
+        // 5. Otherwise nil
+        return nil
+    }
+
+    private static func loadChapterHTML(
+        at archivePath: String,
+        in archive: ZIPArchiveReader
+    ) -> String? {
+        guard archive.containsEntry(named: archivePath),
+              let data = try? archive.extractEntry(named: archivePath, maxBytes: maxXMLBytes) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func extractChapterHeading(fromHTML html: String) -> String? {
+        let searchWindow = String(html.prefix(32_768))
+        let nsWindow = searchWindow as NSString
+        let searchRange = NSRange(location: 0, length: nsWindow.length)
+
+        for regex in [chapterHTMLH1Regex, chapterHTMLH2Regex].compactMap({ $0 }) {
+            let matches = regex.matches(in: searchWindow, options: [], range: searchRange)
+            for match in matches where match.numberOfRanges > 1 {
+                let captureRange = match.range(at: 1)
+                guard captureRange.location != NSNotFound, captureRange.length > 0 else {
+                    continue
+                }
+                let rawInner = nsWindow.substring(with: captureRange)
+                let plain = BookSearchEngine.extractPlainText(fromHTML: rawInner)
+                if let candidate = normalizedTitle(plain),
+                   candidate.count <= maxExtractedSectionTitleLength {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func extractEPUBTypes(fromHTML html: String) -> [String] {
+        guard let regex = epubTypeAttributeRegex else {
+            return []
+        }
+        let searchWindow = String(html.prefix(16_384))
+        let nsWindow = searchWindow as NSString
+        let searchRange = NSRange(location: 0, length: nsWindow.length)
+        let matches = regex.matches(in: searchWindow, options: [], range: searchRange)
+        var values: [String] = []
+        values.reserveCapacity(matches.count)
+        for match in matches where match.numberOfRanges > 1 {
+            let captureRange = match.range(at: 1)
+            if captureRange.location != NSNotFound, captureRange.length > 0 {
+                values.append(nsWindow.substring(with: captureRange))
+            }
+        }
+        return values
+    }
+
+    private static func resolveSemanticSectionTitle(
+        manifestItem: EPUBManifestItem,
+        epubTypes: [String]
+    ) -> String? {
+        let lastComponent = (manifestItem.archivePath as NSString).lastPathComponent
+        let hrefBasename = (lastComponent as NSString).deletingPathExtension
+
+        var sources: [String] = [manifestItem.id, hrefBasename]
+        if let properties = manifestItem.properties, !properties.isEmpty {
+            sources.append(properties)
+        }
+        sources.append(contentsOf: epubTypes)
+
+        let foldedSources = sources.map { source in
+            source.folding(
+                options: [.diacriticInsensitive, .caseInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+        }
+
+        var tokens: [String] = []
+        var adjacentPairs = Set<String>()
+        for folded in foldedSources {
+            let sourceTokens = folded
+                .components(separatedBy: CharacterSet.letters.inverted)
+                .filter { !$0.isEmpty }
+            tokens.append(contentsOf: sourceTokens)
+            if sourceTokens.count >= 2 {
+                for idx in 0..<(sourceTokens.count - 1) {
+                    adjacentPairs.insert("\(sourceTokens[idx])-\(sourceTokens[idx + 1])")
+                }
+            }
+        }
+
+        guard !tokens.isEmpty else {
+            return nil
+        }
+
+        let tokenSet = Set(tokens)
+
+        func hasToken(_ candidates: String...) -> Bool {
+            candidates.contains(where: { tokenSet.contains($0) })
+        }
+
+        func hasTokenPrefix(_ prefixes: String...) -> Bool {
+            tokens.contains { token in
+                prefixes.contains(where: { token.hasPrefix($0) })
+            }
+        }
+
+        func hasPair(_ pairs: String...) -> Bool {
+            pairs.contains(where: { adjacentPairs.contains($0) })
+        }
+
+        if hasToken("cover", "couverture", "coverpage", "frontcover") {
+            return "Couverture"
+        }
+        if hasToken("titlepage", "halftitle", "titre")
+            || hasPair("title-page", "half-title") {
+            return "Page de titre"
+        }
+        if hasToken("copyright", "colophon", "imprint", "legal", "mentions")
+            || hasTokenPrefix("copyright", "colophon", "mention") {
+            return "Mentions légales"
+        }
+        if hasToken("dedication", "dedicace") {
+            return "Dédicace"
+        }
+        if hasToken("prologue") {
+            return "Prologue"
+        }
+        if hasToken("introduction") {
+            return "Introduction"
+        }
+        if hasToken("preface", "foreword", "avantpropos")
+            || hasPair("avant-propos") {
+            return "Préface"
+        }
+        if hasToken("epigraph", "exergue") {
+            return "Exergue"
+        }
+        if hasToken("toc", "nav", "contents", "sommaire", "tableofcontents") {
+            return "Sommaire"
+        }
+        if hasTokenPrefix("acknowledg", "remerciement") {
+            return "Remerciements"
+        }
+        if hasToken("epilogue") {
+            return "Épilogue"
+        }
+        if hasToken("postface", "afterword") {
+            return "Postface"
+        }
+        if hasToken("appendix", "appendices", "annexe", "annexes") {
+            return "Annexes"
+        }
+        if hasToken("glossary", "glossaire", "lexique") {
+            return "Glossaire"
+        }
+        if hasToken("map", "maps", "carte", "cartes") {
+            return "Carte"
+        }
+
+        return nil
+    }
+
     private static func buildSpineFallbackOutline(
         from chapters: [EPUBSpineChapter],
         archive: ZIPArchiveReader
@@ -491,13 +717,25 @@ enum EPUBPackageParser {
 
     private static func extractChapterHTMLTitle(
         at archivePath: String,
-        in archive: ZIPArchiveReader
+        in archive: ZIPArchiveReader,
+        metadataTitle: String? = nil
     ) -> String? {
-        guard archive.containsEntry(named: archivePath),
-              let data = try? archive.extractEntry(named: archivePath, maxBytes: maxXMLBytes),
-              let html = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1),
-              let regex = chapterHTMLTitleRegex else {
+        guard let html = loadChapterHTML(at: archivePath, in: archive) else {
+            return nil
+        }
+        return extractChapterHTMLTitle(
+            fromHTML: html,
+            archivePath: archivePath,
+            metadataTitle: metadataTitle
+        )
+    }
+
+    private static func extractChapterHTMLTitle(
+        fromHTML html: String,
+        archivePath: String,
+        metadataTitle: String? = nil
+    ) -> String? {
+        guard let regex = chapterHTMLTitleRegex else {
             return nil
         }
 
@@ -517,9 +755,17 @@ enum EPUBPackageParser {
         let rawTitle = nsWindow.substring(with: captureRange)
         let decoded = BookSearchEngine.extractPlainText(fromHTML: rawTitle)
         guard let candidate = normalizedTitle(decoded),
+              candidate.count <= maxExtractedSectionTitleLength,
               !isGenericFilenameTitle(candidate, archivePath: archivePath) else {
             return nil
         }
+
+        if let metadataTitle,
+           let normalizedBookTitle = normalizedTitle(metadataTitle),
+           candidate.caseInsensitiveCompare(normalizedBookTitle) == .orderedSame {
+            return nil
+        }
+
         return candidate
     }
 

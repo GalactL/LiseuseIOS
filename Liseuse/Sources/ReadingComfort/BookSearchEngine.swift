@@ -346,9 +346,9 @@ enum BookSearchEngine {
             let locationLabel: String
             if let rawTitle = chapter.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawTitle.isEmpty {
-                locationLabel = "Chapitre \(chapter.index + 1) · \(rawTitle)"
+                locationLabel = rawTitle
             } else {
-                locationLabel = "Chapitre \(chapter.index + 1)"
+                locationLabel = "Section \(chapter.index + 1)"
             }
 
             while searchLocation < searchableLength,

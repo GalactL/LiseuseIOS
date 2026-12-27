@@ -419,9 +419,9 @@ struct ReaderNavigationSheet: View {
         case .epub:
             if let title = bookmark.chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                !title.isEmpty {
-                return "Chapitre \(bookmark.pageIndex + 1) · \(title)"
+                return title
             }
-            return "Chapitre \(bookmark.pageIndex + 1)"
+            return "Section \(bookmark.pageIndex + 1)"
         }
     }
 

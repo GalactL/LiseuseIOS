@@ -697,7 +697,7 @@ final class ReadingComfortCoreTests: XCTestCase {
         XCTAssertEqual(firstSearch.results.count, 3)
         XCTAssertEqual(firstSearch.chapterTexts.count, 2)
 
-        XCTAssertEqual(firstSearch.results[0].locationLabel, "Chapitre 1 · L'Aurore")
+        XCTAssertEqual(firstSearch.results[0].locationLabel, "L'Aurore")
         XCTAssertEqual(firstSearch.results[0].matchedText, "Étoile")
         XCTAssertEqual(
             firstSearch.results[0].target,
@@ -710,7 +710,7 @@ final class ReadingComfortCoreTests: XCTestCase {
             .epub(chapterIndex: 0, occurrenceIndexInChapter: 1, query: "etoile")
         )
 
-        XCTAssertEqual(firstSearch.results[2].locationLabel, "Chapitre 2 · Le Crépuscule")
+        XCTAssertEqual(firstSearch.results[2].locationLabel, "Le Crépuscule")
         XCTAssertEqual(firstSearch.results[2].matchedText, "étoile")
         XCTAssertEqual(
             firstSearch.results[2].target,
@@ -896,8 +896,8 @@ final class ReadingComfortCoreTests: XCTestCase {
             history.returnPoint?.origin,
             .epub(chapterIndex: 2, chapterProgressFraction: 0.40)
         )
-        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir au Ch. 3")
-        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir au chapitre 3")
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir à Section 3")
+        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir à Section 3")
 
         // Chained jump to another chapter preserves original chapter 2 @ 0.40 anchor
         history.recordJump(
@@ -923,7 +923,35 @@ final class ReadingComfortCoreTests: XCTestCase {
             history.returnPoint?.origin,
             .epub(chapterIndex: 0, chapterProgressFraction: 1.0)
         )
-        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir au Ch. 1")
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir à Section 1")
+        history.clear()
+
+        // Authentic section title is displayed directly and truncated cleanly if very long
+        history.recordJump(
+            from: .epub(chapterIndex: 3, chapterProgressFraction: 0.20, chapterTitle: "Préface"),
+            to: .epub(chapterIndex: 11, chapterProgressFraction: 0.0, chapterTitle: "Chapitre 1")
+        )
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir à Préface")
+        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir à Préface")
+
+        // Jumping back to same chapter/fraction with different/nil title is treated as no-op and clears pill
+        history.recordJump(
+            from: .epub(chapterIndex: 11, chapterProgressFraction: 0.0),
+            to: .epub(chapterIndex: 3, chapterProgressFraction: 0.21, chapterTitle: nil)
+        )
+        XCTAssertNil(history.returnPoint)
+
+        // Long title truncates cleanly at 24 characters with ellipsis
+        let longTitle = "Appendice I — L’Écologie de Dune et des Vers des Sables"
+        history.recordJump(
+            from: .epub(chapterIndex: 25, chapterProgressFraction: 0.1, chapterTitle: longTitle),
+            to: .epub(chapterIndex: 0, chapterProgressFraction: 0.0)
+        )
+        let truncatedLabel = history.returnPoint?.buttonLabel ?? ""
+        XCTAssertTrue(truncatedLabel.hasPrefix("Revenir à "))
+        XCTAssertTrue(truncatedLabel.hasSuffix("…"))
+        XCTAssertLessThanOrEqual(truncatedLabel.count, "Revenir à ".count + 24)
+        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir à \(longTitle)")
     }
 
     // MARK: - Helpers

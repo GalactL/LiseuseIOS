@@ -549,7 +549,8 @@ final class EPUBReaderState {
         jumpHistory.recordJump(
             from: .epub(
                 chapterIndex: currentChapterIndex,
-                chapterProgressFraction: chapterProgressFraction
+                chapterProgressFraction: chapterProgressFraction,
+                chapterTitle: currentChapter?.title
             ),
             to: .epub(
                 chapterIndex: clampedDest,
@@ -568,8 +569,20 @@ final class EPUBReaderState {
         }
         let clampedDest = Self.clampedChapterIndex(destinationChapterIndex, chapterCount: chapterCount)
         let clampedProgress = Self.clampedFraction(destinationProgressFraction)
+        let enrichedOrigin: ReaderJumpOrigin
+        if case .epub(let originIndex, let originFraction, nil) = origin,
+           let chapters = package?.chapters,
+           chapters.indices.contains(originIndex) {
+            enrichedOrigin = .epub(
+                chapterIndex: originIndex,
+                chapterProgressFraction: originFraction,
+                chapterTitle: chapters[originIndex].title
+            )
+        } else {
+            enrichedOrigin = origin
+        }
         jumpHistory.recordJump(
-            from: origin,
+            from: enrichedOrigin,
             to: .epub(
                 chapterIndex: clampedDest,
                 chapterProgressFraction: clampedProgress
@@ -583,7 +596,7 @@ final class EPUBReaderState {
 
     func returnToPreviousJumpPosition() {
         guard let origin = jumpHistory.consumeReturnPoint(),
-              case .epub(let chapterIndex, let fraction) = origin else {
+              case .epub(let chapterIndex, let fraction, _) = origin else {
             return
         }
         isHUDVisible = false

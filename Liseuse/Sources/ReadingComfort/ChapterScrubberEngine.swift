@@ -19,7 +19,7 @@ struct ChapterScrubberSegment: Identifiable, Equatable, Hashable, Sendable {
             let start = Double(position) / total
             let end = Double(position + 1) / total
             let trimmedTitle = chapter.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let resolvedTitle = trimmedTitle.isEmpty ? "Chapitre \(position + 1)" : trimmedTitle
+            let resolvedTitle = trimmedTitle.isEmpty ? "Section \(position + 1)" : trimmedTitle
 
             return ChapterScrubberSegment(
                 id: "epub-\(chapter.index)",

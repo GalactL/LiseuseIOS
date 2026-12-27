@@ -37,11 +37,11 @@ final class ChapterScrubberEngineTests: XCTestCase {
         XCTAssertEqual(segments[0].targetChapterIndex, 0)
         XCTAssertNil(segments[0].targetPageIndex)
 
-        XCTAssertEqual(segments[1].title, "Chapitre 2")
+        XCTAssertEqual(segments[1].title, "Section 2")
         XCTAssertEqual(segments[1].startFraction, 0.25, accuracy: 0.0001)
         XCTAssertEqual(segments[1].endFraction, 0.50, accuracy: 0.0001)
 
-        XCTAssertEqual(segments[2].title, "Chapitre 3")
+        XCTAssertEqual(segments[2].title, "Section 3")
         XCTAssertEqual(segments[2].startFraction, 0.50, accuracy: 0.0001)
         XCTAssertEqual(segments[2].endFraction, 0.75, accuracy: 0.0001)
 

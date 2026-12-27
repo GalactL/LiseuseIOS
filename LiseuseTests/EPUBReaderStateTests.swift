@@ -54,8 +54,39 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertEqual(startMetrics.globalProgressFraction, 0.0, accuracy: 0.0001)
         XCTAssertEqual(startMetrics.globalPercentage, 0)
         XCTAssertEqual(startMetrics.chapterIndicatorText, "Chapitre 1 / 4")
+        XCTAssertEqual(startMetrics.sectionDisplayTitle, "Introduction")
+        XCTAssertEqual(startMetrics.compactFooterLabel, "Introduction")
         XCTAssertEqual(startMetrics.chapterPageText, "Page 1 / 5")
         XCTAssertEqual(startMetrics.percentageText, "0 %")
+
+        let shiftedChapterMetrics = EPUBReadingMetrics(
+            chapterIndex: 11,
+            chapterCount: 40,
+            chapterTitle: "Chapitre 1",
+            chapterProgressFraction: 0.25,
+            currentPageInChapter: 1,
+            totalPagesInChapter: 4
+        )
+        XCTAssertEqual(shiftedChapterMetrics.sectionDisplayTitle, "Chapitre 1")
+        XCTAssertEqual(shiftedChapterMetrics.compactFooterLabel, "Chapitre 1")
+
+        let untitledMetrics = EPUBReadingMetrics(
+            chapterIndex: 3,
+            chapterCount: 15,
+            chapterTitle: "   ",
+            chapterProgressFraction: 0.0
+        )
+        XCTAssertEqual(untitledMetrics.sectionDisplayTitle, "Section 4 / 15")
+        XCTAssertEqual(untitledMetrics.compactFooterLabel, "Section 4")
+
+        let emptyBookMetrics = EPUBReadingMetrics(
+            chapterIndex: 0,
+            chapterCount: 0,
+            chapterTitle: nil,
+            chapterProgressFraction: 0.0
+        )
+        XCTAssertEqual(emptyBookMetrics.sectionDisplayTitle, "Section 0 / 0")
+        XCTAssertEqual(emptyBookMetrics.compactFooterLabel, "Section 0")
 
         let midMetrics = EPUBReadingMetrics(
             chapterIndex: 1,
@@ -787,21 +818,21 @@ final class EPUBReaderStateTests: XCTestCase {
         state.goToChapter(1, progressFraction: 0.42)
         XCTAssertNil(state.jumpReturnPoint)
 
-        // Outline jump records chapter 1 @ 0.42
+        // Outline jump records chapter 1 @ 0.42 with authentic chapter title
         state.goToOutlineDestination(chapterIndex: 4, fragment: "sec-1")
         XCTAssertEqual(state.currentChapterIndex, 4)
         XCTAssertEqual(
             state.jumpReturnPoint?.origin,
-            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42, chapterTitle: "Chapitre 2")
         )
-        XCTAssertEqual(state.jumpReturnPoint?.buttonLabel, "Revenir au Ch. 2")
+        XCTAssertEqual(state.jumpReturnPoint?.buttonLabel, "Revenir à Chapitre 2")
 
         // Chained search jump preserves original chapter 1 @ 0.42 anchor
         state.jumpToSearchResult(chapterIndex: 3, occurrenceIndexInChapter: 0, query: "test")
         XCTAssertEqual(state.currentChapterIndex, 3)
         XCTAssertEqual(
             state.jumpReturnPoint?.origin,
-            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42, chapterTitle: "Chapitre 2")
         )
 
         // Returning restores exact chapter and progress fraction and clears pill
@@ -815,7 +846,7 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertEqual(state.currentChapterIndex, 4)
         XCTAssertEqual(
             state.jumpReturnPoint?.origin,
-            .epub(chapterIndex: 1, chapterProgressFraction: 0.42)
+            .epub(chapterIndex: 1, chapterProgressFraction: 0.42, chapterTitle: "Chapitre 2")
         )
 
         state.recordSequentialPageTurn()
