@@ -73,14 +73,15 @@ struct StatisticsView: View {
         )
 
         ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
-
             if currentSummary.isEmpty {
                 emptyStateView
             } else {
                 populatedContent(summary: currentSummary)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.statistiques.title)
         .liquidGlassScrollHeader(palette: palette)
         .fullScreenCover(item: $bookToOpen) { book in
@@ -301,7 +302,12 @@ struct StatisticsView: View {
         stats: [BookReadingStatistic],
         maxDuration: TimeInterval
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let booksByID = Dictionary(
+            store.books.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Temps passé par livre")
                 .font(.caption.weight(.semibold))
                 .tracking(0.5)
@@ -311,7 +317,7 @@ struct StatisticsView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
-                    let matchingBook = store.books.first { $0.id == stat.bookID }
+                    let matchingBook = booksByID[stat.bookID]
                     let ratio = min(max(stat.totalDurationSeconds / maxDuration, 0.04), 1.0)
 
                     if let matchingBook {
@@ -373,17 +379,17 @@ struct StatisticsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            GeometryReader { barGeometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(palette.glassSubtleBg)
-                        .frame(height: 4)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(palette.glassSubtleBg)
+                    .frame(height: 4)
 
-                    Capsule()
-                        .fill(palette.accentFill)
-                        .frame(width: max(4, barGeometry.size.width * ratio), height: 4)
-                }
+                Capsule()
+                    .fill(palette.accentFill)
+                    .frame(height: 4)
+                    .scaleEffect(x: CGFloat(ratio), y: 1, anchor: .leading)
             }
+            .clipShape(Capsule())
             .frame(height: 4)
             .accessibilityHidden(true)
         }

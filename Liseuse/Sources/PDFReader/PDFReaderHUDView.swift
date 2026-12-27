@@ -14,7 +14,9 @@ struct PDFReaderHUDView: View {
     let onOpenBookActions: () -> Void
     var remainingTimeText: String? = nil
 
+    @State private var scrubbedProgress: Double? = nil
     @State private var scrubbedPageIndex: Int? = nil
+    @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
@@ -57,14 +59,20 @@ struct PDFReaderHUDView: View {
         return PDFReadingMetrics(currentPageIndex: activePage, pageCount: state.pageCount)
     }
 
-    private var scrubberSegments: [ChapterScrubberSegment] {
-        ChapterScrubberSegment.forPDF(
+    private func refreshScrubberSegments() {
+        let updated = ChapterScrubberSegment.forPDF(
             outlineItems: state.outlineItems,
             pageCount: state.pageCount
         )
+        if updated != cachedScrubberSegments {
+            cachedScrubberSegments = updated
+        }
     }
 
     private var scrubberProgress: Double {
+        if let scrubbedProgress {
+            return scrubbedProgress
+        }
         guard state.pageCount > 1 else {
             return 1.0
         }
@@ -81,15 +89,26 @@ struct PDFReaderHUDView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            bottomBar
+        LiquidGlassContainer(spacing: 12) {
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomBar
+            }
         }
         .opacity(state.isHUDVisible ? 1.0 : 0.0)
         .allowsHitTesting(state.isHUDVisible)
         .accessibilityHidden(!state.isHUDVisible)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isHUDVisible)
+        .onAppear {
+            refreshScrubberSegments()
+        }
+        .onChange(of: state.pageCount) { _, _ in
+            refreshScrubberSegments()
+        }
+        .onChange(of: state.outlineItems.count) { _, _ in
+            refreshScrubberSegments()
+        }
     }
 
     // MARK: - Top Bar
@@ -191,7 +210,7 @@ struct PDFReaderHUDView: View {
     private var bottomBar: some View {
         VStack(spacing: 10) {
             ChapterScrubberView(
-                segments: scrubberSegments,
+                segments: cachedScrubberSegments,
                 progress: scrubberProgress,
                 accentColor: glass.accentFill,
                 trackColor: glass.sliderTrack,
@@ -202,19 +221,22 @@ struct PDFReaderHUDView: View {
                 accessibilityValueText: "\(metrics.pageIndicatorText), \(metrics.percentageText)",
                 onScrubChanged: { newProgress, _ in
                     guard state.pageCount > 1 else {
+                        scrubbedProgress = nil
                         scrubbedPageIndex = nil
                         return
                     }
-                    let targetPage = pageIndex(forProgress: newProgress)
-                    scrubbedPageIndex = targetPage
-                    state.goToPage(targetPage, persist: false)
+                    let clamped = newProgress.isFinite ? min(max(newProgress, 0.0), 1.0) : 0.0
+                    scrubbedProgress = clamped
+                    scrubbedPageIndex = pageIndex(forProgress: clamped)
                 },
                 onScrubEnded: { finalProgress, _ in
                     guard state.pageCount > 1 else {
+                        scrubbedProgress = nil
                         scrubbedPageIndex = nil
                         return
                     }
                     let targetPage = pageIndex(forProgress: finalProgress)
+                    scrubbedProgress = nil
                     scrubbedPageIndex = nil
                     state.commitScrub(toPageIndex: targetPage)
                 }
@@ -236,10 +258,7 @@ struct PDFReaderHUDView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background {
-            Color.clear
-                .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
-        }
+        .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }

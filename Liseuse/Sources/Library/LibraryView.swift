@@ -111,8 +111,6 @@ struct LibraryView: View {
 
     var body: some View {
         ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
-
             if store.isKeyMismatch {
                 keyMismatchRecoveryView
             } else if store.books.isEmpty {
@@ -140,6 +138,9 @@ struct LibraryView: View {
                 )
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -620,7 +621,7 @@ struct LibraryView: View {
             HStack(alignment: .center, spacing: 14) {
                 BookCoverView(
                     book: book,
-                    thumbnailData: store.thumbnailData(for: book.id),
+                    store: store,
                     isCompact: true,
                     showBadges: false
                 )
@@ -917,7 +918,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     BookCoverView(
                         book: book,
-                        thumbnailData: store.thumbnailData(for: book.id),
+                        store: store,
                         isCompact: false,
                         showBadges: true,
                         showFormatBadge: false
@@ -1036,7 +1037,7 @@ struct LibraryView: View {
 
                     BookCoverView(
                         book: book,
-                        thumbnailData: store.thumbnailData(for: book.id),
+                        store: store,
                         isCompact: true,
                         showBadges: false
                     )

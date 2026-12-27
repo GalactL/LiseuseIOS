@@ -16,6 +16,7 @@ struct EPUBReaderHUDView: View {
 
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
+    @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -46,8 +47,15 @@ struct EPUBReaderHUDView: View {
         ReaderGlassPalette.forTheme(state.theme)
     }
 
-    private var scrubberSegments: [ChapterScrubberSegment] {
-        ChapterScrubberSegment.forEPUB(chapters: state.package?.chapters ?? [])
+    private var packageChapterCount: Int {
+        state.package?.chapters.count ?? 0
+    }
+
+    private func refreshScrubberSegments() {
+        let updated = ChapterScrubberSegment.forEPUB(chapters: state.package?.chapters ?? [])
+        if updated != cachedScrubberSegments {
+            cachedScrubberSegments = updated
+        }
     }
 
     private var metrics: EPUBReadingMetrics {
@@ -106,15 +114,26 @@ struct EPUBReaderHUDView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            bottomBar
+        LiquidGlassContainer(spacing: 12) {
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomBar
+            }
         }
         .opacity(state.isHUDVisible ? 1.0 : 0.0)
         .allowsHitTesting(state.isHUDVisible)
         .accessibilityHidden(!state.isHUDVisible)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isHUDVisible)
+        .onAppear {
+            refreshScrubberSegments()
+        }
+        .onChange(of: state.chapterCount) { _, _ in
+            refreshScrubberSegments()
+        }
+        .onChange(of: packageChapterCount) { _, _ in
+            refreshScrubberSegments()
+        }
     }
 
     // MARK: - Top Bar
@@ -216,7 +235,7 @@ struct EPUBReaderHUDView: View {
     private var bottomBar: some View {
         VStack(spacing: 8) {
             ChapterScrubberView(
-                segments: scrubberSegments,
+                segments: cachedScrubberSegments,
                 progress: scrubbedProgress ?? state.metrics.globalProgressFraction,
                 accentColor: glass.accentFill,
                 trackColor: glass.sliderTrack,
@@ -262,10 +281,7 @@ struct EPUBReaderHUDView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background {
-            Color.clear
-                .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
-        }
+        .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }

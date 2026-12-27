@@ -95,15 +95,16 @@ struct PDFDisplaySettingsSheet: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
                 }
+                .scrollContentBackground(.hidden)
                 .scrollIndicators(.visible)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(
-                isReducedGlass
-                    ? AnyShapeStyle(theme.backgroundColor)
-                    : AnyShapeStyle(Material.ultraThinMaterial),
-                for: .navigationBar
+            .modifier(
+                PDFSheetNavBarBackgroundModifier(
+                    opaqueColor: theme.backgroundColor,
+                    isReducedGlass: isReducedGlass
+                )
             )
             .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
@@ -287,5 +288,44 @@ struct PDFDisplaySettingsSheet: View {
             .tracking(0.6)
             .foregroundStyle(glass.textSecondary)
             .textCase(.uppercase)
+    }
+}
+
+private struct PDFSheetNavBarBackgroundModifier: ViewModifier {
+    let opaqueColor: Color
+    let isReducedGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .background {
+                    if isReducedGlass {
+                        Color.clear
+                            .toolbarBackground(opaqueColor, for: .navigationBar)
+                    } else {
+                        Color.clear
+                            .toolbarBackground(.automatic, for: .navigationBar)
+                    }
+                }
+        } else {
+            content
+                .toolbarBackground(
+                    isReducedGlass
+                        ? AnyShapeStyle(opaqueColor)
+                        : AnyShapeStyle(Material.ultraThinMaterial),
+                    for: .navigationBar
+                )
+        }
+        #else
+        content
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(opaqueColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
+        #endif
     }
 }
