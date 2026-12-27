@@ -22,10 +22,10 @@ export const GLASS_RADII = {
 } as const;
 
 export const GLASS_BLUR = {
-  subtle: 'blur(20px) saturate(165%)',
-  regular: 'blur(28px) saturate(180%)',
-  strong: 'blur(36px) saturate(190%)',
-  badge: 'blur(14px) saturate(160%)',
+  subtle: 'blur(18px) saturate(165%)',
+  regular: 'blur(26px) saturate(185%)',
+  strong: 'blur(30px) saturate(190%)',
+  badge: 'blur(14px) saturate(165%)',
 } as const;
 
 export const GLASS_MOTION = {
@@ -57,6 +57,10 @@ export interface LiquidGlassThemeTokens {
   readonly glassBg: string;
   readonly glassElevatedBg: string;
   readonly glassNavBg: string;
+  readonly glassHeaderBg: string;
+  readonly glassBubbleBg: string;
+  readonly glassBubbleShadow: string;
+  readonly glassBubbleLiftShadow: string;
   readonly glassSubtleBg: string;
   readonly glassActivePillBg: string;
   readonly glassActivePillBorder: string;
@@ -105,23 +109,30 @@ export const LIQUID_GLASS_THEMES: Readonly<Record<AppearanceMode, LiquidGlassThe
       'radial-gradient(ellipse 90% 50% at 15% -5%, rgba(0, 122, 255, 0.09) 0%, transparent 60%), radial-gradient(ellipse 85% 48% at 92% 18%, rgba(218, 192, 152, 0.16) 0%, transparent 58%), radial-gradient(ellipse 75% 40% at 50% 102%, rgba(0, 122, 255, 0.05) 0%, transparent 62%)',
     studioBg: '#E8ECF2',
     studioGradient: 'radial-gradient(circle at 50% 0%, #FFFFFF 0%, #E8ECF2 68%)',
-    studioToolbarBg: 'rgba(247, 249, 252, 0.80)',
+    studioToolbarBg: 'rgba(247, 249, 252, 0.72)',
     studioToolbarSolid: '#F7F9FC',
-    glassBg: 'rgba(255, 255, 255, 0.72)',
-    glassElevatedBg: 'rgba(252, 252, 254, 0.88)',
-    glassNavBg: 'rgba(250, 252, 255, 0.86)',
+    glassBg: 'rgba(255, 255, 255, 0.60)',
+    glassElevatedBg: 'rgba(252, 253, 255, 0.72)',
+    glassNavBg: 'rgba(250, 252, 255, 0.66)',
+    glassHeaderBg: 'rgba(244, 247, 252, 0.70)',
+    glassBubbleBg:
+      'linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(238, 246, 255, 0.66) 100%)',
+    glassBubbleShadow:
+      'inset 0 1px 0.5px rgba(255, 255, 255, 0.98), inset 0 -1px 1px rgba(0, 102, 214, 0.08), 0 4px 12px rgba(0, 102, 214, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08)',
+    glassBubbleLiftShadow:
+      'inset 0 1.5px 1px rgba(255, 255, 255, 1), inset 0 -1px 2px rgba(0, 102, 214, 0.14), 0 8px 22px rgba(0, 102, 214, 0.24), 0 2px 6px rgba(15, 23, 42, 0.10)',
     glassSubtleBg: 'rgba(28, 28, 30, 0.055)',
-    glassActivePillBg: 'rgba(255, 255, 255, 0.90)',
-    glassActivePillBorder: 'rgba(0, 102, 214, 0.16)',
+    glassActivePillBg: 'rgba(255, 255, 255, 0.82)',
+    glassActivePillBorder: 'rgba(255, 255, 255, 0.92)',
     glassBorder: 'rgba(255, 255, 255, 0.88)',
     glassOuterRim: 'rgba(29, 29, 31, 0.08)',
     hairline: 'rgba(29, 29, 31, 0.10)',
     insetHighlight:
-      'inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -0.5px 0 rgba(29, 29, 31, 0.05)',
+      'inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 1.5px 3px rgba(255, 255, 255, 0.44), inset 0 -0.5px 0 rgba(29, 29, 31, 0.06)',
     shadowCard:
       '0 8px 24px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.05), 0 0 0 0.5px rgba(29, 29, 31, 0.07)',
     shadowFloating:
-      '0 14px 36px rgba(15, 23, 42, 0.12), 0 3px 10px rgba(15, 23, 42, 0.07), 0 0 0 0.5px rgba(29, 29, 31, 0.08)',
+      '0 16px 38px rgba(15, 23, 42, 0.13), 0 3px 10px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(29, 29, 31, 0.08)',
     shadowCover:
       '0 14px 26px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.10), 0 1px 2px rgba(15, 23, 42, 0.08)',
     shadowCoverCompact:
@@ -161,23 +172,30 @@ export const LIQUID_GLASS_THEMES: Readonly<Record<AppearanceMode, LiquidGlassThe
       'radial-gradient(ellipse 95% 48% at 18% -6%, rgba(10, 132, 255, 0.14) 0%, transparent 62%), radial-gradient(ellipse 80% 42% at 88% 20%, rgba(180, 145, 98, 0.08) 0%, transparent 58%), radial-gradient(ellipse 75% 38% at 50% 104%, rgba(10, 132, 255, 0.07) 0%, transparent 64%)',
     studioBg: '#0B0D12',
     studioGradient: 'radial-gradient(circle at 50% 0%, #192030 0%, #0B0D12 66%)',
-    studioToolbarBg: 'rgba(20, 22, 28, 0.82)',
+    studioToolbarBg: 'rgba(20, 22, 28, 0.72)',
     studioToolbarSolid: '#16181F',
-    glassBg: 'rgba(36, 38, 46, 0.62)',
-    glassElevatedBg: 'rgba(32, 34, 42, 0.88)',
-    glassNavBg: 'rgba(26, 28, 36, 0.86)',
+    glassBg: 'rgba(36, 38, 46, 0.48)',
+    glassElevatedBg: 'rgba(30, 33, 42, 0.68)',
+    glassNavBg: 'rgba(24, 27, 36, 0.62)',
+    glassHeaderBg: 'rgba(12, 14, 20, 0.66)',
+    glassBubbleBg:
+      'linear-gradient(180deg, rgba(110, 195, 255, 0.24) 0%, rgba(10, 132, 255, 0.14) 100%)',
+    glassBubbleShadow:
+      'inset 0 1px 0.5px rgba(255, 255, 255, 0.34), inset 0 -1px 1px rgba(0, 0, 0, 0.36), 0 4px 14px rgba(10, 132, 255, 0.22)',
+    glassBubbleLiftShadow:
+      'inset 0 1.5px 1px rgba(255, 255, 255, 0.46), inset 0 -1px 2px rgba(0, 0, 0, 0.42), 0 8px 24px rgba(10, 132, 255, 0.34)',
     glassSubtleBg: 'rgba(255, 255, 255, 0.08)',
     glassActivePillBg: 'rgba(10, 132, 255, 0.20)',
-    glassActivePillBorder: 'rgba(100, 210, 255, 0.28)',
+    glassActivePillBorder: 'rgba(130, 215, 255, 0.34)',
     glassBorder: 'rgba(255, 255, 255, 0.18)',
     glassOuterRim: 'rgba(255, 255, 255, 0.06)',
     hairline: 'rgba(255, 255, 255, 0.12)',
     insetHighlight:
-      'inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -0.5px 0 rgba(0, 0, 0, 0.35)',
+      'inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 1.5px 4px rgba(255, 255, 255, 0.09), inset 0 -0.5px 0 rgba(0, 0, 0, 0.38)',
     shadowCard:
       '0 10px 28px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.08)',
     shadowFloating:
-      '0 16px 40px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.40), 0 0 0 0.5px rgba(255, 255, 255, 0.12)',
+      '0 18px 42px rgba(0, 0, 0, 0.64), 0 4px 12px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.14)',
     shadowCover:
       '0 16px 32px rgba(0, 0, 0, 0.62), 0 5px 12px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(255, 255, 255, 0.10)',
     shadowCoverCompact:
@@ -238,13 +256,14 @@ export interface ReaderGlassTokens {
 
 export const READER_GLASS_THEMES: Readonly<Record<ReadingThemeId, ReaderGlassTokens>> = {
   papier: {
-    hudBg: 'rgba(255, 255, 255, 0.80)',
-    sheetBg: 'rgba(252, 251, 248, 0.90)',
-    cardBg: 'rgba(255, 255, 255, 0.78)',
+    hudBg: 'rgba(255, 255, 255, 0.70)',
+    sheetBg: 'rgba(252, 251, 248, 0.78)',
+    cardBg: 'rgba(255, 255, 255, 0.64)',
     border: 'rgba(255, 255, 255, 0.92)',
     outerRim: 'rgba(28, 27, 24, 0.10)',
     hairline: 'rgba(28, 27, 24, 0.10)',
-    insetHighlight: 'inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+    insetHighlight:
+      'inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 1.5px 3px rgba(255, 255, 255, 0.40)',
     shadow: '0 10px 28px rgba(28, 27, 24, 0.11), 0 2px 6px rgba(28, 27, 24, 0.06)',
     reducedTransparencyBg: '#FFFFFF',
     textPrimary: '#1C1B18',
@@ -262,13 +281,14 @@ export const READER_GLASS_THEMES: Readonly<Record<ReadingThemeId, ReaderGlassTok
     isDark: false,
   },
   sepia: {
-    hudBg: 'rgba(250, 243, 227, 0.84)',
-    sheetBg: 'rgba(247, 240, 223, 0.92)',
-    cardBg: 'rgba(255, 251, 241, 0.76)',
-    border: 'rgba(255, 250, 238, 0.85)',
+    hudBg: 'rgba(250, 243, 227, 0.72)',
+    sheetBg: 'rgba(247, 240, 223, 0.80)',
+    cardBg: 'rgba(255, 251, 241, 0.66)',
+    border: 'rgba(255, 250, 238, 0.86)',
     outerRim: 'rgba(62, 46, 28, 0.14)',
     hairline: 'rgba(62, 46, 28, 0.14)',
-    insetHighlight: 'inset 0 1px 0 rgba(255, 252, 244, 0.92)',
+    insetHighlight:
+      'inset 0 1px 0 rgba(255, 252, 244, 0.94), inset 0 1.5px 3px rgba(255, 250, 238, 0.36)',
     shadow: '0 10px 28px rgba(60, 42, 20, 0.13), 0 2px 6px rgba(60, 42, 20, 0.07)',
     reducedTransparencyBg: '#FAF3E3',
     textPrimary: '#1C1B18',
@@ -286,13 +306,14 @@ export const READER_GLASS_THEMES: Readonly<Record<ReadingThemeId, ReaderGlassTok
     isDark: false,
   },
   nuit: {
-    hudBg: 'rgba(32, 32, 30, 0.82)',
-    sheetBg: 'rgba(28, 28, 26, 0.92)',
-    cardBg: 'rgba(44, 44, 42, 0.68)',
-    border: 'rgba(255, 255, 255, 0.16)',
+    hudBg: 'rgba(30, 30, 28, 0.70)',
+    sheetBg: 'rgba(26, 26, 24, 0.80)',
+    cardBg: 'rgba(42, 42, 40, 0.58)',
+    border: 'rgba(255, 255, 255, 0.18)',
     outerRim: 'rgba(255, 255, 255, 0.06)',
     hairline: 'rgba(237, 234, 226, 0.14)',
-    insetHighlight: 'inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+    insetHighlight:
+      'inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 1.5px 4px rgba(255, 255, 255, 0.07)',
     shadow: '0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36)',
     reducedTransparencyBg: '#222220',
     textPrimary: '#EDEAE2',
@@ -313,8 +334,33 @@ export const READER_GLASS_THEMES: Readonly<Record<ReadingThemeId, ReaderGlassTok
 
 export function getGlassSurfaceStyle(
   tokens: LiquidGlassThemeTokens,
-  tier: 'card' | 'elevated' | 'nav' = 'card'
+  tier: 'card' | 'elevated' | 'nav' = 'card',
+  reducedGlass = false
 ): React.CSSProperties {
+  if (reducedGlass) {
+    const background =
+      tier === 'elevated'
+        ? tokens.reducedTransparencyBg
+        : tier === 'nav'
+          ? tokens.reducedTransparencyNavBg
+          : tokens.reducedTransparencyCardBg;
+    const shadow =
+      tokens.mode === 'dark'
+        ? tier === 'card'
+          ? '0 2px 8px rgba(0, 0, 0, 0.34)'
+          : '0 6px 18px rgba(0, 0, 0, 0.48)'
+        : tier === 'card'
+          ? '0 1px 4px rgba(15, 23, 42, 0.06)'
+          : '0 6px 18px rgba(15, 23, 42, 0.10)';
+    return {
+      background,
+      backdropFilter: 'none',
+      WebkitBackdropFilter: 'none',
+      border: `1px solid ${tokens.reducedTransparencyBorder}`,
+      boxShadow: shadow,
+    };
+  }
+
   const background =
     tier === 'elevated'
       ? tokens.glassElevatedBg
@@ -333,10 +379,81 @@ export function getGlassSurfaceStyle(
   };
 }
 
+export function getGlassHeaderStyle(
+  tokens: LiquidGlassThemeTokens,
+  reducedGlass = false
+): React.CSSProperties {
+  if (reducedGlass) {
+    return {
+      background: tokens.reducedTransparencyNavBg,
+      backdropFilter: 'none',
+      WebkitBackdropFilter: 'none',
+      borderBottom: `1px solid ${tokens.reducedTransparencyBorder}`,
+      boxShadow: 'none',
+    };
+  }
+
+  return {
+    background: tokens.glassHeaderBg,
+    backdropFilter: GLASS_BLUR.regular,
+    WebkitBackdropFilter: GLASS_BLUR.regular,
+    borderBottom: `1px solid ${tokens.hairline}`,
+    boxShadow:
+      tokens.mode === 'light'
+        ? 'inset 0 -0.5px 0 rgba(255, 255, 255, 0.78), 0 4px 16px rgba(15, 23, 42, 0.04)'
+        : 'inset 0 -0.5px 0 rgba(255, 255, 255, 0.10), 0 6px 20px rgba(0, 0, 0, 0.34)',
+  };
+}
+
+export function getGlassActivePillStyle(
+  tokens: LiquidGlassThemeTokens,
+  reducedGlass = false
+): React.CSSProperties {
+  if (reducedGlass) {
+    return {
+      backgroundColor: tokens.accentButtonBg,
+      color: tokens.accentButtonText,
+      border: '1px solid transparent',
+      boxShadow: 'none',
+    };
+  }
+
+  return {
+    background:
+      tokens.mode === 'light'
+        ? 'linear-gradient(180deg, rgba(16, 120, 240, 0.94) 0%, rgba(0, 96, 208, 0.96) 100%)'
+        : 'linear-gradient(180deg, rgba(24, 134, 255, 0.92) 0%, rgba(0, 102, 224, 0.94) 100%)',
+    color: tokens.accentButtonText,
+    border: `1px solid ${
+      tokens.mode === 'light' ? 'rgba(255, 255, 255, 0.38)' : 'rgba(140, 215, 255, 0.36)'
+    }`,
+    boxShadow:
+      tokens.mode === 'light'
+        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.44), 0 4px 14px rgba(0, 102, 214, 0.28)'
+        : 'inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 16px rgba(10, 132, 255, 0.36)',
+  };
+}
+
 export function getReaderGlassStyle(
   tokens: ReaderGlassTokens,
-  tier: 'hud' | 'sheet' | 'card' = 'hud'
+  tier: 'hud' | 'sheet' | 'card' = 'hud',
+  reducedGlass = false
 ): React.CSSProperties {
+  if (reducedGlass) {
+    return {
+      background: tokens.reducedTransparencyBg,
+      backdropFilter: 'none',
+      WebkitBackdropFilter: 'none',
+      border: `1px solid ${tokens.hairline}`,
+      boxShadow:
+        tier === 'card'
+          ? 'none'
+          : tokens.isDark
+            ? '0 6px 18px rgba(0, 0, 0, 0.46)'
+            : '0 4px 14px rgba(28, 27, 24, 0.10)',
+    };
+  }
+
   const background =
     tier === 'sheet'
       ? tokens.sheetBg

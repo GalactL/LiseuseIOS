@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
 import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import type { Shelf } from '../types/models';
 
@@ -27,6 +31,7 @@ export function ShelvesManagementSheet({
 }: ShelvesManagementSheetProps): React.ReactElement | null {
   const { state, createShelf, renameShelf, deleteShelf } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const [newName, setNewName] = useState('');
   const [shelfToRename, setShelfToRename] = useState<Shelf | null>(null);
   const [shelfToDelete, setShelfToDelete] = useState<Shelf | null>(null);
@@ -73,7 +78,7 @@ export function ShelvesManagementSheet({
                 gap: 8,
                 padding: '8px 10px',
                 borderRadius: GLASS_RADII.sectionCard,
-                ...getGlassSurfaceStyle(theme, 'card'),
+                ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
               }}
             >
               <input
@@ -125,7 +130,7 @@ export function ShelvesManagementSheet({
               className="lg-glass"
               style={{
                 borderRadius: GLASS_RADII.sectionCard,
-                ...getGlassSurfaceStyle(theme, 'card'),
+                ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                 overflow: 'hidden',
               }}
             >

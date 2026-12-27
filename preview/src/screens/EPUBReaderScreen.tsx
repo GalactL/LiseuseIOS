@@ -9,7 +9,7 @@ import React, {
 import { SFSymbol } from '../ios/SFSymbol';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { sanitizeEpubHtml } from '../parsers/htmlSanitizer';
-import { useLiseuseStore } from '../store/useLiseuseStore';
+import { useEffectiveReducedGlass, useLiseuseStore } from '../store/useLiseuseStore';
 import {
   EDITORIAL_PALETTE,
   EPUB_TYPOGRAPHY_LIMITS,
@@ -22,6 +22,13 @@ import {
 } from '../tokens/liquidGlassTokens';
 import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
 import type { BookSearchResult } from '../utils/bookSearch';
+import {
+  createReaderTapResolver,
+  DEFAULT_DOUBLE_TAP_MAX_DISTANCE_PX,
+  DEFAULT_DOUBLE_TAP_WINDOW_MS,
+  type ReaderTapAction,
+  type ReaderTapResolver,
+} from '../utils/readerTapResolver';
 import { BookSearchSheet } from './BookSearchSheet';
 import { EPUBTypographySettingsSheet } from './EPUBTypographySettingsSheet';
 import { ReaderNavigationSheet, type ReaderNavigationTab } from './ReaderNavigationSheet';
@@ -249,6 +256,7 @@ export function EPUBReaderScreen({
   } = useLiseuseStore();
 
   const settings = state.epubSettings;
+  const reducedGlass = useEffectiveReducedGlass();
   const theme = READING_THEMES[settings.theme];
   const readerGlass = READER_GLASS_THEMES[settings.theme];
   const fontSpec = EPUB_TYPOGRAPHY_LIMITS.fontFamilies[settings.fontFamily];
@@ -299,16 +307,28 @@ export function EPUBReaderScreen({
     startBrightness: number;
     inLeftEdge: boolean;
     rectLeft: number;
+    rectTop: number;
     rectWidth: number;
     rectHeight: number;
   } | null>(null);
 
+  const tapActionRef = useRef<(action: ReaderTapAction) => void>(() => {});
+  const tapResolverRef = useRef<ReaderTapResolver | null>(null);
+  if (tapResolverRef.current === null) {
+    tapResolverRef.current = createReaderTapResolver({
+      doubleTapWindowMs: DEFAULT_DOUBLE_TAP_WINDOW_MS,
+      maxDistancePx: DEFAULT_DOUBLE_TAP_MAX_DISTANCE_PX,
+      onAction: (action) => tapActionRef.current(action),
+    });
+  }
+
   const currentChapter = chapters[chapterIndex];
   const bookBookmarks = bookmarksForBook(book.id);
 
-  // Clean up timers on unmount
+  // Clean up timers and pending tap resolver on unmount
   useEffect(() => {
     return () => {
+      tapResolverRef.current?.cancel();
       if (brightnessTimerRef.current) window.clearTimeout(brightnessTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
@@ -468,6 +488,16 @@ export function EPUBReaderScreen({
     }
   }, [pageInChapter, chapterIndex]);
 
+  tapActionRef.current = (action: ReaderTapAction) => {
+    if (action === 'prev') {
+      goPrevPage();
+    } else if (action === 'next') {
+      goNextPage();
+    } else if (action === 'toggleHUD') {
+      setIsHUDVisible((v) => !v);
+    }
+  };
+
   // Keyboard arrow shortcuts for desktop Windows ergonomics
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -574,10 +604,13 @@ export function EPUBReaderScreen({
     toastTimerRef.current = window.setTimeout(() => setBookmarkToast(null), 2600);
   };
 
-  // Pointer gesture handling (tap zones, horizontal swipe, left-edge brightness drag)
+  // Pointer gesture handling (fast 150ms tap resolver, horizontal swipe, left-edge brightness drag)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Let internal links click without gesture hijack
-    if ((e.target as HTMLElement).closest('a, button, input')) return;
+    if ((e.target as HTMLElement).closest('a, button, input')) {
+      tapResolverRef.current?.cancel();
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     gestureRef.current = {
@@ -588,6 +621,7 @@ export function EPUBReaderScreen({
       startBrightness: state.brightness,
       inLeftEdge: localX <= 36,
       rectLeft: rect.left,
+      rectTop: rect.top,
       rectWidth: Math.max(1, rect.width),
       rectHeight: Math.max(1, rect.height),
     };
@@ -603,8 +637,10 @@ export function EPUBReaderScreen({
     if (g.mode === 'pending') {
       if (g.inLeftEdge && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
         g.mode = 'brightness';
+        tapResolverRef.current?.cancel();
       } else if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
         g.mode = 'swipe';
+        tapResolverRef.current?.cancel();
         setIsSwiping(true);
       } else {
         return;
@@ -622,6 +658,16 @@ export function EPUBReaderScreen({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (gestureRef.current) {
+      gestureRef.current = null;
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    setIsSwiping(false);
+    setSwipeDeltaX(0);
+    tapResolverRef.current?.cancel();
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const g = gestureRef.current;
     if (!g) return;
@@ -632,10 +678,12 @@ export function EPUBReaderScreen({
     const elapsed = Math.max(1, Date.now() - g.startTime);
 
     if (g.mode === 'brightness') {
+      tapResolverRef.current?.cancel();
       return;
     }
 
     if (g.mode === 'swipe') {
+      tapResolverRef.current?.cancel();
       setIsSwiping(false);
       setSwipeDeltaX(0);
       const velocity = Math.abs(dx) / elapsed;
@@ -647,15 +695,14 @@ export function EPUBReaderScreen({
       return;
     }
 
-    // Tap zone dispatch: left 25% = prev, right 25% = next, center 50% = toggle HUD
-    const relX = (e.clientX - g.rectLeft) / g.rectWidth;
-    if (relX < 0.25) {
-      goPrevPage();
-    } else if (relX > 0.75) {
-      goNextPage();
-    } else {
-      setIsHUDVisible((v) => !v);
-    }
+    // Fast 150ms tap resolver: left <25% = prev, right >75% = next, center = neutral,
+    // double-tap anywhere (<=150ms & <=44px) = toggleHUD immediately.
+    tapResolverRef.current?.registerTap({
+      x: e.clientX - g.rectLeft,
+      y: e.clientY - g.rectTop,
+      containerWidth: g.rectWidth,
+      isZoomed: false,
+    });
   };
 
   // Handle clickable internal chapter & fragment links inside sanitized EPUB HTML
@@ -666,6 +713,7 @@ export function EPUBReaderScreen({
     if (!href) return;
     e.preventDefault();
     e.stopPropagation();
+    tapResolverRef.current?.cancel();
 
     const { path: resolvedPath, fragment } = resolveRelativeEpubHref(currentChapter?.href, href);
 
@@ -748,7 +796,7 @@ export function EPUBReaderScreen({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onClick={handleProseClick}
         style={{
           flex: 1,
@@ -794,7 +842,7 @@ export function EPUBReaderScreen({
                 transform: `translateX(${-(pageInChapter * viewportSize.width) + swipeDeltaX}px)`,
                 transition: isSwiping
                   ? 'none'
-                  : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  : 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
                 willChange: 'transform',
               } as React.CSSProperties
             }
@@ -820,7 +868,7 @@ export function EPUBReaderScreen({
             gap: 10,
             padding: '8px 14px',
             borderRadius: GLASS_RADII.pill,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             pointerEvents: 'none',
           }}
         >
@@ -873,7 +921,7 @@ export function EPUBReaderScreen({
             gap: 10,
             padding: '8px 14px',
             borderRadius: GLASS_RADII.pill,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             whiteSpace: 'nowrap',
             transition: 'bottom 200ms ease',
           }}
@@ -944,7 +992,7 @@ export function EPUBReaderScreen({
             gap: 4,
             padding: '4px 6px',
             borderRadius: GLASS_RADII.hudCapsule,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
           }}
         >
           <button
@@ -1030,7 +1078,7 @@ export function EPUBReaderScreen({
             pointerEvents: isHUDVisible ? 'auto' : 'none',
             padding: '10px 16px 12px',
             borderRadius: GLASS_RADII.hudCapsule,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             display: 'flex',
             flexDirection: 'column',
             gap: 8,

@@ -6,9 +6,15 @@ import {
 } from '../src/data/demoLibrary';
 import {
   buildSimulatedCatalogBook,
+  clearSessionPersistence,
   createInitialLiseuseState,
   liseuseReducer,
+  loadReducedGlassPreference,
+  loadStateFromSession,
   parseLocalFileToBook,
+  PREFERENCES_STORAGE_KEY,
+  saveReducedGlassPreference,
+  SESSION_STORAGE_KEY,
   UNSUPPORTED_FORMAT_ERROR,
 } from '../src/store/useLiseuseStore';
 import {
@@ -299,5 +305,44 @@ describe('Demo Library & Liseuse Store', () => {
     // RESET_DEMO resets appearanceMode back to light
     state = liseuseReducer(state, { type: 'RESET_DEMO', referenceDate: fixedDate });
     expect(state.appearanceMode).toBe('light');
+  });
+
+  it('defaults reducedGlass to false, toggles and persists via localStorage with retrocompatible fallback', () => {
+    clearSessionPersistence();
+    expect(loadReducedGlassPreference()).toBe(false);
+
+    let state = createInitialLiseuseState(fixedDate);
+    expect(state.reducedGlass).toBe(false);
+
+    state = liseuseReducer(state, { type: 'SET_REDUCED_GLASS', enabled: true });
+    expect(state.reducedGlass).toBe(true);
+
+    // Persists across empty mode toggles
+    state = liseuseReducer(state, { type: 'TOGGLE_EMPTY_MODE' });
+    expect(state.reducedGlass).toBe(true);
+    state = liseuseReducer(state, { type: 'TOGGLE_EMPTY_MODE' });
+    expect(state.reducedGlass).toBe(true);
+
+    // localStorage persistence round-trip
+    saveReducedGlassPreference(true);
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain('"reducedGlass":true');
+    expect(loadReducedGlassPreference()).toBe(true);
+
+    // Retrocompatible fallback when legacy sessionStorage JSON lacks reducedGlass
+    clearSessionPersistence();
+    window.sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        books: state.books.map(({ pdfData: _p, ...rest }) => rest),
+        shelves: state.shelves,
+        appearanceMode: 'dark',
+      })
+    );
+    const restoredLegacy = loadStateFromSession();
+    expect(restoredLegacy).not.toBeNull();
+    expect(restoredLegacy?.reducedGlass).toBe(false);
+    expect(restoredLegacy?.appearanceMode).toBe('dark');
+
+    clearSessionPersistence();
   });
 });

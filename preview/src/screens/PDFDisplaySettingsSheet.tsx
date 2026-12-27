@@ -2,7 +2,7 @@ import React from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
+import { useEffectiveReducedGlass, useLiseuseStore } from '../store/useLiseuseStore';
 import { READING_THEME_ORDER, READING_THEMES } from '../tokens/editorialTokens';
 import {
   GLASS_RADII,
@@ -26,6 +26,7 @@ export function PDFDisplaySettingsSheet({
   onClose,
 }: PDFDisplaySettingsSheetProps): React.ReactElement | null {
   const { state, updatePdfSettings } = useLiseuseStore();
+  const reducedGlass = useEffectiveReducedGlass();
   const settings = state.pdfSettings;
   const theme = READING_THEMES[settings.theme];
   const readerGlass = READER_GLASS_THEMES[theme.id];
@@ -121,7 +122,7 @@ export function PDFDisplaySettingsSheet({
             style={{
               padding: '13px 14px',
               borderRadius: 16,
-              ...getReaderGlassStyle(readerGlass, 'card'),
+              ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
               display: 'flex',
               flexDirection: 'column',
               gap: 8,

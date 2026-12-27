@@ -4,8 +4,16 @@ import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
-import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
+import {
+  getGlassHeaderStyle,
+  getGlassSurfaceStyle,
+  GLASS_RADII,
+} from '../tokens/liquidGlassTokens';
 import type { WebSource } from '../types/models';
 import {
   isLocalOrPrivateHost,
@@ -34,6 +42,7 @@ export function AuthorizedSourcesSettingsScreen({
     addRecommendedSource,
   } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
 
   const [editorMode, setEditorMode] = useState<'add' | WebSource | null>(null);
   const [sourceToDelete, setSourceToDelete] = useState<WebSource | null>(null);
@@ -102,8 +111,6 @@ export function AuthorizedSourcesSettingsScreen({
     setEditorMode(null);
   };
 
-  const { border: _navBorder, ...navGlassSurface } = getGlassSurfaceStyle(theme, 'nav');
-
   const groupHeaderStyle: React.CSSProperties = {
     fontSize: 12,
     fontWeight: 600,
@@ -115,7 +122,7 @@ export function AuthorizedSourcesSettingsScreen({
 
   const groupCardStyle: React.CSSProperties = {
     borderRadius: GLASS_RADII.sectionCard,
-    ...getGlassSurfaceStyle(theme, 'card'),
+    ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
     overflow: 'hidden',
   };
 
@@ -149,102 +156,107 @@ export function AuthorizedSourcesSettingsScreen({
         minHeight: 0,
       }}
     >
-      {/* Translucent Liquid Glass Inline Navigation Bar */}
-      <header
-        className="lg-glass-nav"
-        style={{
-          ...navGlassSurface,
-          borderTop: 'none',
-          borderLeft: 'none',
-          borderRight: 'none',
-          borderBottom: `1px solid ${theme.hairline}`,
-          paddingTop: safeAreaTop + 4,
-          paddingBottom: 8,
-          paddingLeft: 8,
-          paddingRight: 10,
-          display: 'grid',
-          gridTemplateColumns: 'minmax(86px, auto) 1fr minmax(44px, auto)',
-          alignItems: 'center',
-          flexShrink: 0,
-        }}
-      >
-        <button
-          type="button"
-          className="lg-pressable"
-          onClick={onBack}
-          aria-label="Retour aux Réglages"
-          style={{
-            justifySelf: 'start',
-            minHeight: 40,
-            padding: '0 6px',
-            border: 'none',
-            background: 'transparent',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 2,
-            fontSize: 15,
-            fontWeight: 500,
-            color: theme.accentText,
-            cursor: 'pointer',
-          }}
-        >
-          <SFSymbol
-            name="chevron.backward"
-            size={18}
-            color={theme.accentText}
-            strokeWidth={2.2}
-          />
-          <span>Réglages</span>
-        </button>
-
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 16.5,
-            fontWeight: 600,
-            textAlign: 'center',
-            color: theme.textPrimary,
-          }}
-        >
-          Sites autorisés
-        </h1>
-
-        <button
-          type="button"
-          className="lg-glass lg-pressable"
-          aria-label="Ajouter un site autorisé"
-          onClick={openAddEditor}
-          style={{
-            justifySelf: 'end',
-            width: 36,
-            height: 36,
-            borderRadius: GLASS_RADII.circleBtn,
-            ...getGlassSurfaceStyle(theme, 'card'),
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            padding: 0,
-          }}
-        >
-          <SFSymbol name="plus" size={19} color={theme.accentText} strokeWidth={2.2} />
-        </button>
-      </header>
-
       <div
         className="ios-scroll"
         style={{
           flex: 1,
           minHeight: 0,
-          paddingTop: 16,
-          paddingLeft: 16,
-          paddingRight: 16,
           paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 22,
         }}
       >
+        {/* Frosted Liquid Glass Sticky Navigation Bar */}
+        <header
+          className="lg-glass-header"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 15,
+            ...getGlassHeaderStyle(theme, reducedGlass),
+            paddingTop: safeAreaTop + 4,
+            paddingBottom: 8,
+            paddingLeft: 8,
+            paddingRight: 10,
+            display: 'grid',
+            gridTemplateColumns: 'minmax(86px, auto) 1fr minmax(44px, auto)',
+            alignItems: 'center',
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            className="lg-pressable"
+            onClick={onBack}
+            aria-label="Retour aux Réglages"
+            style={{
+              justifySelf: 'start',
+              minHeight: 40,
+              padding: '0 6px',
+              border: 'none',
+              background: 'transparent',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+              fontSize: 15,
+              fontWeight: 500,
+              color: theme.accentText,
+              cursor: 'pointer',
+            }}
+          >
+            <SFSymbol
+              name="chevron.backward"
+              size={18}
+              color={theme.accentText}
+              strokeWidth={2.2}
+            />
+            <span>Réglages</span>
+          </button>
+
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 16.5,
+              fontWeight: 600,
+              textAlign: 'center',
+              color: theme.textPrimary,
+            }}
+          >
+            Sites autorisés
+          </h1>
+
+          <button
+            type="button"
+            className="lg-glass lg-pressable"
+            aria-label="Ajouter un site autorisé"
+            onClick={openAddEditor}
+            style={{
+              justifySelf: 'end',
+              width: 36,
+              height: 36,
+              borderRadius: GLASS_RADII.circleBtn,
+              ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <SFSymbol name="plus" size={19} color={theme.accentText} strokeWidth={2.2} />
+          </button>
+        </header>
+
+        <div
+          style={{
+            paddingTop: 16,
+            paddingLeft: 16,
+            paddingRight: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 22,
+          }}
+        >
         {/* Section 1: Vos sites autorisés */}
         <section>
           <div style={groupHeaderStyle}>Vos sites autorisés</div>
@@ -468,6 +480,7 @@ export function AuthorizedSourcesSettingsScreen({
             strictement limité aux domaines indiqués.
           </p>
         </section>
+        </div>
       </div>
 
       {/* Add / Edit Web Source Modal Sheet */}

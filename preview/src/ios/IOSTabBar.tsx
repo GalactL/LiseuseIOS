@@ -1,13 +1,19 @@
-import React from 'react';
-import { useAppearanceTheme } from '../store/useLiseuseStore';
+import React, { useEffect, useRef, useState } from 'react';
+import { useAppearanceTheme, useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import {
   GLASS_RADII,
   getGlassSurfaceStyle,
   getTabBarBottomOffset,
 } from '../tokens/liquidGlassTokens';
+import {
+  APP_TAB_ORDER,
+  nearestTabIndex,
+  scrubProgressFromPointer,
+  type AppTabId,
+} from '../utils/tabSwipePhysics';
 import { SFSymbol, type SFSymbolName } from './SFSymbol';
 
-export type AppTabId = 'bibliotheque' | 'sources' | 'statistiques' | 'reglages';
+export type { AppTabId };
 
 interface TabItemSpec {
   id: AppTabId;
@@ -28,10 +34,15 @@ export interface IOSTabBarProps {
   safeAreaBottom: number;
   safeAreaLeft?: number;
   safeAreaRight?: number;
+  dragProgress?: number | null;
+  isDragging?: boolean;
+  onScrubProgress?: (progress: number | null) => void;
 }
 
 /**
- * Detached floating iOS Liquid Glass bottom tab bar capsule hovering above the Home Indicator.
+ * Detached floating iOS Liquid Glass bottom 4-button capsule hovering above the Home Indicator,
+ * featuring a continuous specular glass bubble that glides live during screen swipes or
+ * finger scrubbing across the bar, and blooms elastically on direct click/tap.
  */
 export function IOSTabBar({
   activeTab,
@@ -39,8 +50,127 @@ export function IOSTabBar({
   safeAreaBottom,
   safeAreaLeft = 0,
   safeAreaRight = 0,
+  dragProgress = null,
+  isDragging = false,
+  onScrubProgress,
 }: IOSTabBarProps): React.ReactElement {
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
+
+  const [scrubProgress, setScrubProgress] = useState<number | null>(null);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [bubbleAnim, setBubbleAnim] = useState<'idle' | 'bloom'>('idle');
+  const [bloomKey, setBloomKey] = useState(0);
+
+  const bloomTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const scrubRef = useRef<{
+    pointerId: number;
+    startX: number;
+    rectLeft: number;
+    rectWidth: number;
+    active: boolean;
+    lastTab: AppTabId;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (bloomTimerRef.current !== null) {
+        window.clearTimeout(bloomTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerBloom = () => {
+    if (bloomTimerRef.current !== null) {
+      window.clearTimeout(bloomTimerRef.current);
+    }
+    setBubbleAnim('bloom');
+    setBloomKey((k) => k + 1);
+    bloomTimerRef.current = window.setTimeout(() => {
+      bloomTimerRef.current = null;
+      setBubbleAnim('idle');
+    }, 300);
+  };
+
+  const handleNavPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    scrubRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      rectLeft: rect.left,
+      rectWidth: Math.max(1, rect.width),
+      active: false,
+      lastTab: activeTab,
+    };
+  };
+
+  const handleNavPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const g = scrubRef.current;
+    if (!g) return;
+    const dx = e.clientX - g.startX;
+
+    if (!g.active) {
+      if (Math.abs(dx) <= 6) return;
+      g.active = true;
+      setIsScrubbing(true);
+      setBubbleAnim('idle');
+      if (bloomTimerRef.current !== null) {
+        window.clearTimeout(bloomTimerRef.current);
+        bloomTimerRef.current = null;
+      }
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    }
+
+    const localX = e.clientX - g.rectLeft;
+    const progress = scrubProgressFromPointer(localX, g.rectWidth, APP_TAB_ORDER.length);
+    setScrubProgress(progress);
+    onScrubProgress?.(progress);
+
+    const targetIdx = nearestTabIndex(progress, APP_TAB_ORDER.length);
+    const targetTab = APP_TAB_ORDER[targetIdx];
+    if (targetTab !== g.lastTab) {
+      g.lastTab = targetTab;
+      onSelectTab(targetTab);
+    }
+  };
+
+  const finishScrub = (e: React.PointerEvent<HTMLElement>, commit: boolean) => {
+    const g = scrubRef.current;
+    if (!g) return;
+    scrubRef.current = null;
+
+    if (g.active) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      if (commit) {
+        suppressNextClickRef.current = true;
+        const localX = e.clientX - g.rectLeft;
+        const progress = scrubProgressFromPointer(localX, g.rectWidth, APP_TAB_ORDER.length);
+        const targetIdx = nearestTabIndex(progress, APP_TAB_ORDER.length);
+        onSelectTab(APP_TAB_ORDER[targetIdx]);
+      }
+      setIsScrubbing(false);
+      setScrubProgress(null);
+      onScrubProgress?.(null);
+    }
+  };
+
+  const activeIndex = Math.max(0, APP_TAB_ORDER.indexOf(activeTab));
+  const isMoving = Boolean(isDragging) || isScrubbing;
+  const currentProgress =
+    isScrubbing && scrubProgress !== null
+      ? scrubProgress
+      : dragProgress !== null && dragProgress !== undefined
+        ? dragProgress
+        : activeIndex;
+
+  const effectiveBubbleAnim: 'bloom' | 'slide' | 'idle' = isMoving
+    ? 'slide'
+    : bubbleAnim === 'bloom'
+      ? 'bloom'
+      : 'idle';
+
+  const visualActiveIndex = nearestTabIndex(currentProgress, APP_TAB_ORDER.length);
 
   return (
     <div
@@ -63,7 +193,12 @@ export function IOSTabBar({
         role="tablist"
         aria-label="Navigation principale"
         className="lg-glass-nav"
+        onPointerDown={handleNavPointerDown}
+        onPointerMove={handleNavPointerMove}
+        onPointerUp={(e) => finishScrub(e, true)}
+        onPointerCancel={(e) => finishScrub(e, false)}
         style={{
+          position: 'relative',
           pointerEvents: 'auto',
           width: '100%',
           maxWidth: 460,
@@ -73,28 +208,96 @@ export function IOSTabBar({
           display: 'grid',
           gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
           gap: 2,
-          ...getGlassSurfaceStyle(theme, 'nav'),
+          touchAction: 'none',
+          userSelect: 'none',
+          ...getGlassSurfaceStyle(theme, 'nav', reducedGlass),
         }}
       >
-        {APP_TABS.map((tab) => {
-          const isActive = tab.id === activeTab;
-          const iconColor = isActive
+        {/* Continuous animated Liquid Glass bubble behind the 4 buttons */}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: 4,
+            bottom: 4,
+            left: 4,
+            right: 4,
+            pointerEvents: 'none',
+            zIndex: 0,
+          }}
+        >
+          <div
+            data-testid="ios-tabbar-bubble"
+            data-bubble-anim={effectiveBubbleAnim}
+            data-progress={currentProgress.toFixed(3)}
+            style={{
+              width: '25%',
+              height: '100%',
+              padding: '0 1px',
+              transform: `translate3d(${currentProgress * 100}%, 0, 0)`,
+              transition: isMoving
+                ? 'none'
+                : 'transform 300ms cubic-bezier(0.22, 1.12, 0.36, 1)',
+              willChange: 'transform',
+            }}
+          >
+            <div
+              key={effectiveBubbleAnim === 'bloom' ? `bloom-${bloomKey}` : 'steady'}
+              className={`lg-tab-bubble-lens${
+                effectiveBubbleAnim === 'slide'
+                  ? ' lg-tab-bubble-slide'
+                  : effectiveBubbleAnim === 'bloom'
+                    ? ' lg-tab-bubble-bloom'
+                    : ''
+              }`}
+              style={{
+                background: reducedGlass
+                  ? theme.mode === 'light'
+                    ? 'rgba(0, 102, 214, 0.12)'
+                    : 'rgba(10, 132, 255, 0.24)'
+                  : theme.glassBubbleBg,
+                border: reducedGlass
+                  ? `1px solid ${theme.reducedTransparencyBorder}`
+                  : `1px solid ${theme.glassActivePillBorder}`,
+                boxShadow: reducedGlass
+                  ? 'none'
+                  : effectiveBubbleAnim === 'slide'
+                    ? theme.glassBubbleLiftShadow
+                    : theme.glassBubbleShadow,
+              }}
+            />
+          </div>
+        </div>
+
+        {APP_TABS.map((tab, index) => {
+          const isSelected = tab.id === activeTab;
+          const isHighlighted = index === visualActiveIndex;
+          const iconColor = isHighlighted
             ? theme.mode === 'light'
               ? theme.accentFill
               : theme.accentText
             : theme.textSecondary;
-          const labelColor = isActive ? theme.accentText : theme.textSecondary;
+          const labelColor = isHighlighted ? theme.accentText : theme.textSecondary;
 
           return (
             <button
               key={tab.id}
               type="button"
               role="tab"
-              aria-selected={isActive}
+              aria-selected={isSelected}
               aria-label={tab.label}
               className="lg-pressable"
-              onClick={() => onSelectTab(tab.id)}
+              onClick={() => {
+                if (suppressNextClickRef.current) {
+                  suppressNextClickRef.current = false;
+                  return;
+                }
+                triggerBloom();
+                onSelectTab(tab.id);
+              }}
               style={{
+                position: 'relative',
+                zIndex: 1,
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -102,15 +305,8 @@ export function IOSTabBar({
                 gap: 2,
                 minHeight: 54,
                 borderRadius: 28,
-                backgroundColor: isActive ? theme.glassActivePillBg : 'transparent',
-                border: isActive
-                  ? `1px solid ${theme.glassActivePillBorder}`
-                  : '1px solid transparent',
-                boxShadow: isActive
-                  ? theme.mode === 'light'
-                    ? `${theme.insetHighlight}, 0 2px 8px rgba(0, 102, 214, 0.14)`
-                    : `${theme.insetHighlight}, 0 2px 10px rgba(10, 132, 255, 0.20)`
-                  : 'none',
+                backgroundColor: 'transparent',
+                border: '1px solid transparent',
                 padding: '4px 2px',
                 cursor: 'pointer',
                 color: labelColor,
@@ -121,12 +317,12 @@ export function IOSTabBar({
                 name={tab.icon}
                 size={21}
                 color={iconColor}
-                strokeWidth={isActive ? 2.1 : 1.65}
+                strokeWidth={isHighlighted ? 2.1 : 1.65}
               />
               <span
                 style={{
                   fontSize: 11,
-                  fontWeight: isActive ? 600 : 500,
+                  fontWeight: isHighlighted ? 600 : 500,
                   lineHeight: 1.15,
                   letterSpacing: '-0.02em',
                   color: labelColor,

@@ -3,9 +3,14 @@ import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
 import {
   GLASS_RADII,
+  getGlassHeaderStyle,
   getGlassSurfaceStyle,
   type LiquidGlassThemeTokens,
 } from '../tokens/liquidGlassTokens';
@@ -43,6 +48,7 @@ export function WebSourcesScreen({
 }: WebSourcesScreenProps): React.ReactElement {
   const { state, openBook, importSimulatedBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
 
   const [directUrl, setDirectUrl] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -120,7 +126,7 @@ export function WebSourcesScreen({
     return state.books.find((b) => b.title === statusBanner.bookTitle) ?? state.books[0] ?? null;
   }, [statusBanner, state.books]);
 
-  const cardStyle = buildCardStyle(theme);
+  const cardStyle = buildCardStyle(theme, reducedGlass);
   const cardTitleStyle = buildCardTitleStyle(theme);
   const cardDescStyle = buildCardDescStyle(theme);
   const inputStyle = buildInputStyle(theme);
@@ -138,45 +144,56 @@ export function WebSourcesScreen({
         minHeight: 0,
       }}
     >
-      {/* Large iOS Title */}
-      <header
-        style={{
-          paddingTop: safeAreas.top + 14,
-          paddingLeft: 18,
-          paddingRight: 18,
-          paddingBottom: 10,
-          backgroundColor: 'transparent',
-          flexShrink: 0,
-        }}
-      >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 32,
-            fontWeight: 700,
-            letterSpacing: '-0.025em',
-            lineHeight: 1.12,
-            color: theme.textPrimary,
-          }}
-        >
-          Sources
-        </h1>
-      </header>
-
       <div
         className="ios-scroll"
+        data-testid="sources-scroll-container"
         style={{
           flex: 1,
           minHeight: 0,
-          paddingTop: 6,
-          paddingLeft: 16,
-          paddingRight: 16,
           paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 18,
         }}
       >
+        {/* Frosted Liquid Glass Sticky Header */}
+        <header
+          className="lg-glass-header"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 15,
+            paddingTop: safeAreas.top + 14,
+            paddingLeft: 18,
+            paddingRight: 18,
+            paddingBottom: 10,
+            ...getGlassHeaderStyle(theme, reducedGlass),
+            flexShrink: 0,
+          }}
+        >
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 32,
+              fontWeight: 700,
+              letterSpacing: '-0.025em',
+              lineHeight: 1.12,
+              color: theme.textPrimary,
+            }}
+          >
+            Sources
+          </h1>
+        </header>
+
+        <div
+          style={{
+            paddingTop: 12,
+            paddingLeft: 16,
+            paddingRight: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 18,
+          }}
+        >
         {/* Success Banner */}
         {statusBanner && (
           <div
@@ -557,6 +574,7 @@ export function WebSourcesScreen({
             </div>
           )}
         </section>
+        </div>
       </div>
 
       {/* Sandboxed Ephemeral Web Browser Full-Screen Cover */}
@@ -577,11 +595,14 @@ export function WebSourcesScreen({
   );
 }
 
-function buildCardStyle(theme: LiquidGlassThemeTokens): React.CSSProperties {
+function buildCardStyle(
+  theme: LiquidGlassThemeTokens,
+  reducedGlass: boolean
+): React.CSSProperties {
   return {
     padding: 16,
     borderRadius: GLASS_RADII.card,
-    ...getGlassSurfaceStyle(theme, 'card'),
+    ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
     display: 'flex',
     flexDirection: 'column',
     gap: 12,

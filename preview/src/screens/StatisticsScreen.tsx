@@ -1,7 +1,12 @@
 import React, { useMemo } from 'react';
 import { SFSymbol, type SFSymbolName } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
 import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
+import {
+  getGlassHeaderStyle,
   getGlassSurfaceStyle,
   GLASS_RADII,
   type LiquidGlassThemeTokens,
@@ -24,6 +29,7 @@ export interface StatisticsScreenProps {
 export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.ReactElement {
   const { state, openBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
 
   const summary = useMemo(
     () => computeReadingStatistics(state.readingSessions, state.books),
@@ -58,51 +64,62 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
         minHeight: 0,
       }}
     >
-      <header
-        style={{
-          paddingTop: safeAreaTop + 14,
-          paddingLeft: 18,
-          paddingRight: 18,
-          paddingBottom: 10,
-          backgroundColor: 'transparent',
-          flexShrink: 0,
-        }}
-      >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 32,
-            fontWeight: 700,
-            letterSpacing: '-0.028em',
-            lineHeight: 1.12,
-            color: theme.textPrimary,
-          }}
-        >
-          Statistiques
-        </h1>
-      </header>
-
       <div
         className="ios-scroll"
+        data-testid="statistics-scroll-container"
         style={{
           flex: 1,
           minHeight: 0,
-          paddingTop: 8,
-          paddingLeft: 16,
-          paddingRight: 16,
           paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 22,
         }}
       >
+        <header
+          className="lg-glass-header"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 15,
+            paddingTop: safeAreaTop + 14,
+            paddingLeft: 18,
+            paddingRight: 18,
+            paddingBottom: 10,
+            ...getGlassHeaderStyle(theme, reducedGlass),
+            flexShrink: 0,
+          }}
+        >
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 32,
+              fontWeight: 700,
+              letterSpacing: '-0.028em',
+              lineHeight: 1.12,
+              color: theme.textPrimary,
+            }}
+          >
+            Statistiques
+          </h1>
+        </header>
+
+        <div
+          style={{
+            paddingTop: 14,
+            paddingLeft: 16,
+            paddingRight: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 22,
+          }}
+        >
         {isEmpty ? (
           <section
             className="lg-glass-elevated"
             style={{
               padding: 22,
               borderRadius: GLASS_RADII.card,
-              ...getGlassSurfaceStyle(theme, 'elevated'),
+              ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
@@ -146,6 +163,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
               >
                 <MetricCard
                   theme={theme}
+                  reducedGlass={reducedGlass}
                   icon="sun.max"
                   title="Aujourd'hui"
                   value={formatReadingDuration(summary.todayDurationSeconds)}
@@ -153,6 +171,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                 />
                 <MetricCard
                   theme={theme}
+                  reducedGlass={reducedGlass}
                   icon="calendar"
                   title="Cette semaine"
                   value={formatReadingDuration(summary.thisWeekDurationSeconds)}
@@ -160,6 +179,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                 />
                 <MetricCard
                   theme={theme}
+                  reducedGlass={reducedGlass}
                   icon="flame"
                   title="Série en cours"
                   value={formatStreakDays(summary.currentStreakDays)}
@@ -176,7 +196,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
                   className="lg-glass"
                   style={{
                     borderRadius: GLASS_RADII.card,
-                    ...getGlassSurfaceStyle(theme, 'card'),
+                    ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                     overflow: 'hidden',
                   }}
                 >
@@ -347,6 +367,7 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
             appareil.
           </span>
         </footer>
+        </div>
       </div>
     </div>
   );
@@ -354,12 +375,14 @@ export function StatisticsScreen({ safeAreaTop }: StatisticsScreenProps): React.
 
 function MetricCard({
   theme,
+  reducedGlass,
   icon,
   title,
   value,
   caption,
 }: {
   theme: LiquidGlassThemeTokens;
+  reducedGlass: boolean;
   icon: SFSymbolName;
   title: string;
   value: string;
@@ -371,7 +394,7 @@ function MetricCard({
       style={{
         padding: 14,
         borderRadius: GLASS_RADII.card,
-        ...getGlassSurfaceStyle(theme, 'card'),
+        ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
         display: 'flex',
         flexDirection: 'column',
         gap: 7,

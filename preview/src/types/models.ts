@@ -156,6 +156,21 @@ export interface PDFDisplaySettings {
   transitionStyle: PDFTransitionStyle;
 }
 
+export interface LiseusePersistedState {
+  books: Array<Omit<Book, 'pdfData'>>;
+  shelves: Shelf[];
+  bookmarks: Bookmark[];
+  readingSessions: ReadingSession[];
+  webSources: WebSource[];
+  isInternetArchiveEnabled: boolean;
+  epubSettings: EPUBTypographySettings;
+  pdfSettings: PDFDisplaySettings;
+  brightness: number;
+  appearanceMode: 'light' | 'dark';
+  reducedGlass: boolean;
+  isEmptyMode: boolean;
+}
+
 export interface PendingDuplicateImport {
   existingBook: Book;
   incomingBook: Book;

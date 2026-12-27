@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
+import { useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import type { ReadingThemeTokens } from '../tokens/editorialTokens';
 import {
   GLASS_RADII,
@@ -34,6 +35,7 @@ export function BookSearchSheet({
   onSelectResult,
 }: BookSearchSheetProps): React.ReactElement | null {
   const [query, setQuery] = useState('');
+  const reducedGlass = useEffectiveReducedGlass();
   const readerGlass = READER_GLASS_THEMES[theme.id];
 
   const normalized = normalizeSearchQuery(query);
@@ -82,7 +84,7 @@ export function BookSearchSheet({
               minHeight: 44,
               padding: '0 14px',
               borderRadius: GLASS_RADII.pill,
-              ...getReaderGlassStyle(readerGlass, 'card'),
+              ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
             }}
           >
             <SFSymbol name="magnifyingglass" size={16} color={readerGlass.textSecondary} />
@@ -221,7 +223,7 @@ export function BookSearchSheet({
                       alignSelf: 'flex-start',
                       padding: '3px 9px',
                       borderRadius: GLASS_RADII.pill,
-                      ...getReaderGlassStyle(readerGlass, 'card'),
+                      ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
                       fontSize: 11.5,
                       fontWeight: 600,
                       color: readerGlass.textPrimary,
