@@ -32,6 +32,7 @@ struct StatisticsView: View {
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
+    @State private var hasFrozenLibraryForReader: Bool = false
     @State private var cachedSummary: ReadingStatisticsSummary? = nil
     @State private var existingBookIDs: Set<UUID> = []
 
@@ -51,6 +52,22 @@ struct StatisticsView: View {
 
     private var palette: LiquidGlassPalette {
         appearanceStore.palette
+    }
+
+    private func setExternalReaderPresentationFrozen(_ isFrozen: Bool) {
+        if isFrozen {
+            guard !hasFrozenLibraryForReader else {
+                return
+            }
+            hasFrozenLibraryForReader = true
+            store.beginExternalReaderPresentation()
+        } else {
+            guard hasFrozenLibraryForReader else {
+                return
+            }
+            hasFrozenLibraryForReader = false
+            store.endExternalReaderPresentation()
+        }
     }
 
     private func refreshSummary() {
@@ -95,11 +112,30 @@ struct StatisticsView: View {
         .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.statistiques.title)
         .liquidGlassScrollHeader(palette: palette)
-        .fullScreenCover(item: $bookToOpen) { book in
+        .fullScreenCover(
+            item: $bookToOpen,
+            onDismiss: {
+                setExternalReaderPresentationFrozen(false)
+            }
+        ) { book in
             readerDestination(for: book)
+                .onAppear {
+                    setExternalReaderPresentationFrozen(true)
+                }
+                .onDisappear {
+                    setExternalReaderPresentationFrozen(false)
+                }
+        }
+        .onChange(of: bookToOpen != nil) { _, isPresented in
+            setExternalReaderPresentationFrozen(isPresented)
         }
         .onAppear {
             refreshSummary()
+        }
+        .onDisappear {
+            if bookToOpen == nil {
+                setExternalReaderPresentationFrozen(false)
+            }
         }
         .onChange(of: store.readingSessions) { _, _ in
             refreshSummary()

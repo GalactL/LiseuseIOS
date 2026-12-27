@@ -296,7 +296,7 @@ struct BookDetailsSheet: View {
         HStack(alignment: .top, spacing: 16) {
             BookCoverView(
                 book: liveBook,
-                thumbnailData: store.thumbnailData(for: liveBook.id),
+                store: store,
                 isCompact: true,
                 showBadges: false
             )

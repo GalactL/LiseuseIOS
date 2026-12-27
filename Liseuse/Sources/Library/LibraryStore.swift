@@ -144,7 +144,9 @@ final class LibraryStore {
     var presentedReaderBook: Book? = nil {
         didSet {
             if presentedReaderBook == nil {
-                frozenDisplaySnapshotForReader = nil
+                if !isReaderPresented {
+                    frozenDisplaySnapshotForReader = nil
+                }
                 if selectedBookToOpen != nil {
                     selectedBookToOpen = nil
                 }
@@ -153,6 +155,7 @@ final class LibraryStore {
             }
         }
     }
+    private var externalReaderPresentationCount: Int = 0
     var pendingDuplicate: PendingDuplicateImport? = nil
     var errorMessage: String? = nil
     private(set) var isKeyMismatch: Bool = false
@@ -172,7 +175,7 @@ final class LibraryStore {
 
     @ObservationIgnored private let persistenceQueue = DispatchQueue(
         label: "com.galactl.liseuse.library.persistence",
-        qos: .utility
+        qos: .userInitiated
     )
     @ObservationIgnored internal var readingStateSaveDebounceInterval: TimeInterval = LibraryStore.defaultReadingStateSaveDebounceInterval
     @ObservationIgnored private var pendingReadingStateBooks: [UUID: Book] = [:]
@@ -186,6 +189,14 @@ final class LibraryStore {
     @ObservationIgnored private var frozenDisplaySnapshotForReader: LibraryDisplaySnapshot? = nil
     @ObservationIgnored internal private(set) var filteredBooksComputationCount: Int = 0
     @ObservationIgnored internal private(set) var continueReadingComputationCount: Int = 0
+
+    internal var sharedVault: EncryptedVault? {
+        vault
+    }
+
+    var isReaderPresented: Bool {
+        presentedReaderBook != nil || externalReaderPresentationCount > 0
+    }
 
     internal var hasPendingReadingStateSaves: Bool {
         !pendingReadingStateBooks.isEmpty || pendingSaveWorkItem != nil
@@ -306,11 +317,11 @@ final class LibraryStore {
     }
 
     /// Returns the live library display snapshot while browsing, or the frozen pre-presentation
-    /// snapshot while a full-screen reader is active (`presentedReaderBook != nil`) without
+    /// snapshot while a full-screen reader is active (`isReaderPresented == true`) without
     /// reading the observed `books` property — preventing hidden `LibraryView` rebuilds and
     /// O(N log N) library sorts on every debounced page turn.
     var visibleDisplaySnapshot: LibraryDisplaySnapshot {
-        if presentedReaderBook != nil, let frozen = frozenDisplaySnapshotForReader {
+        if isReaderPresented, let frozen = frozenDisplaySnapshotForReader {
             return frozen
         }
         return makeLiveDisplaySnapshot()
@@ -536,6 +547,23 @@ final class LibraryStore {
         }
     }
 
+    func beginExternalReaderPresentation() {
+        if frozenDisplaySnapshotForReader == nil {
+            frozenDisplaySnapshotForReader = makeLiveDisplaySnapshot()
+        }
+        externalReaderPresentationCount += 1
+    }
+
+    func endExternalReaderPresentation() {
+        guard externalReaderPresentationCount > 0 else {
+            return
+        }
+        externalReaderPresentationCount -= 1
+        if !isReaderPresented {
+            frozenDisplaySnapshotForReader = nil
+        }
+    }
+
     func markBookOpened(id: UUID) {
         mutateBookDebounced(id: id) { book in
             book.lastOpenedAt = Date()
@@ -730,17 +758,12 @@ final class LibraryStore {
             guard let currentVault, !pendingBatch.isEmpty else {
                 return nil
             }
-            var capturedError: Error?
-            for book in pendingBatch {
-                do {
-                    try currentVault.updateBook(book)
-                } catch VaultError.fileNotFound {
-                    continue
-                } catch {
-                    capturedError = error
-                }
+            do {
+                try currentVault.updateBooks(pendingBatch)
+                return nil
+            } catch {
+                return error
             }
-            return capturedError
         }
 
         if let writeError {
@@ -1400,8 +1423,10 @@ final class LibraryStore {
         selectedFilter = .all
         selectedShelfID = nil
         searchQuery = ""
+        externalReaderPresentationCount = 0
         presentedReaderBook = nil
         selectedBookToOpen = nil
+        frozenDisplaySnapshotForReader = nil
         pendingDuplicate = nil
         vault = nil
 
@@ -1609,14 +1634,10 @@ final class LibraryStore {
                 inFlightCounter.decrement()
             }
             var capturedError: Error?
-            for book in batch {
-                do {
-                    try currentVault.updateBook(book)
-                } catch VaultError.fileNotFound {
-                    continue
-                } catch {
-                    capturedError = error
-                }
+            do {
+                try currentVault.updateBooks(batch)
+            } catch {
+                capturedError = error
             }
 
             if let capturedError {

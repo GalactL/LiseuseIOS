@@ -300,7 +300,6 @@ struct BookCoverView: View {
     @State private var loadedPixelSize: Int = 0
     @State private var loadedFingerprint: BookCoverImageCache.DataFingerprint? = nil
     @State private var reloadGeneration: Int = 0
-    @State private var memoryWarningRecoveryTask: Task<Void, Never>? = nil
 
     init(
         book: Book,
@@ -411,29 +410,40 @@ struct BookCoverView: View {
                 shape
                     .strokeBorder(palette.glassOuterRim, lineWidth: 0.75)
             }
-            .shadow(
-                color: palette.shadowColor.opacity(palette.isDark ? 0.55 : 0.65),
-                radius: isCompact ? 4 : 7,
-                x: 0,
-                y: isCompact ? 2 : 4
-            )
+            .background {
+                shape
+                    .fill(palette.coverFallbackBottom)
+                    .shadow(
+                        color: palette.shadowColor.opacity(palette.isDark ? 0.55 : 0.65),
+                        radius: isCompact ? 4 : 7,
+                        x: 0,
+                        y: isCompact ? 2 : 4
+                    )
+            }
             .task(id: coverLoadTaskID) {
                 await loadCoverIfNeeded()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .background:
-                    memoryWarningRecoveryTask?.cancel()
-                    memoryWarningRecoveryTask = nil
                     loadedImage = nil
                     loadedFingerprint = nil
                     loadedBookID = nil
                 case .active:
-                    if resolvedImage == nil {
+                    if store?.isReaderPresented != true && resolvedImage == nil {
                         reloadGeneration &+= 1
                     }
                 default:
                     break
+                }
+            }
+            .onChange(of: store?.isReaderPresented ?? false) { wasPresented, isPresented in
+                if wasPresented
+                    && !isPresented
+                    && scenePhase == .active
+                    && book.hasThumbnail
+                    && resolvedImage == nil {
+                    reloadGeneration &+= 1
                 }
             }
             .onReceive(
@@ -441,29 +451,11 @@ struct BookCoverView: View {
                     for: UIApplication.didReceiveMemoryWarningNotification
                 )
             ) { _ in
-                guard scenePhase == .active,
-                      book.hasThumbnail,
-                      resolvedImage == nil else {
-                    return
+                if store?.isReaderPresented == true || scenePhase != .active {
+                    loadedImage = nil
+                    loadedFingerprint = nil
+                    loadedBookID = nil
                 }
-                memoryWarningRecoveryTask?.cancel()
-                memoryWarningRecoveryTask = Task { @MainActor in
-                    await Task.yield()
-                    guard !Task.isCancelled else {
-                        return
-                    }
-                    memoryWarningRecoveryTask = nil
-                    guard scenePhase == .active,
-                          book.hasThumbnail,
-                          resolvedImage == nil else {
-                        return
-                    }
-                    reloadGeneration &+= 1
-                }
-            }
-            .onDisappear {
-                memoryWarningRecoveryTask?.cancel()
-                memoryWarningRecoveryTask = nil
             }
             .accessibilityHidden(true)
     }
