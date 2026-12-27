@@ -29,6 +29,11 @@ struct BookCoverView: View {
         appearanceStore?.palette ?? .light
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
+    }
+
     private var cornerRadius: CGFloat {
         isCompact ? LiquidGlassRadii.coverCompact : LiquidGlassRadii.cover
     }
@@ -163,7 +168,7 @@ struct BookCoverView: View {
             )
             .frame(width: isCompact ? 20 : 26, height: isCompact ? 20 : 26)
             .background {
-                if reduceTransparency {
+                if isReducedGlass {
                     Circle().fill(palette.reducedTransparencyNavBg)
                 } else {
                     ZStack {
@@ -186,7 +191,7 @@ struct BookCoverView: View {
             .padding(.horizontal, isCompact ? 5 : 7)
             .padding(.vertical, isCompact ? 2 : 3)
             .background {
-                if reduceTransparency {
+                if isReducedGlass {
                     Capsule().fill(palette.reducedTransparencyNavBg)
                 } else {
                     ZStack {

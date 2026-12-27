@@ -16,6 +16,8 @@ struct PDFReaderHUDView: View {
 
     @State private var scrubbedPageIndex: Int? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
 
     init(
         state: PDFReaderState,
@@ -43,6 +45,11 @@ struct PDFReaderHUDView: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(state.theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var metrics: PDFReadingMetrics {
@@ -93,7 +100,7 @@ struct PDFReaderHUDView: View {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(glass.textPrimary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -105,24 +112,15 @@ struct PDFReaderHUDView: View {
                 .foregroundStyle(glass.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 0) {
-                Button(action: onOpenBookActions) {
-                    Image(systemName: "info.circle")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Actions et détails du livre")
-
                 Button(action: onToggleBookmark) {
                     Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(isCurrentPageBookmarked ? glass.bookmarkAccent : glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -140,39 +138,52 @@ struct PDFReaderHUDView: View {
                     Image(systemName: "list.bullet")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Sommaire et marque-pages")
 
-                Button(action: onOpenSearch) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rechercher dans le livre")
-
                 Button(action: onOpenDisplaySettings) {
                     Image(systemName: "textformat.size")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Réglages d'affichage")
                 .accessibilityHint("Choisir le thème de lecture, le recadrage des marges et les transitions")
+
+                Menu {
+                    Button {
+                        onOpenSearch()
+                    } label: {
+                        Label("Rechercher dans le livre", systemImage: "magnifyingglass")
+                    }
+
+                    Button {
+                        onOpenBookActions()
+                    } label: {
+                        Label("Actions et détails du livre", systemImage: "info.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(glass.textPrimary)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Plus d'options")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 
     // MARK: - Bottom Bar
@@ -281,28 +292,7 @@ struct PDFReaderHUDView: View {
         return Button {
             state.toggleAutoCropMargins()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "crop")
-                    .font(.caption.weight(.semibold))
-                Text("Recadrage")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isActive ? glass.accentButtonText : glass.textPrimary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(minHeight: 34)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? glass.accentButtonBg : glass.cardTint)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isActive ? glass.border.opacity(0.35) : glass.hairline,
-                        lineWidth: 1
-                    )
-            )
+            autoCropPillLabel(isActive: isActive)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -310,5 +300,64 @@ struct PDFReaderHUDView: View {
         .accessibilityValue(isActive ? "Activé" : "Désactivé")
         .accessibilityHint("Réduit automatiquement les marges blanches des pages")
         .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func autoCropPillLabel(isActive: Bool) -> some View {
+        let content = HStack(spacing: 5) {
+            Image(systemName: "crop")
+                .font(.caption.weight(.semibold))
+            Text("Recadrage")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(isActive ? glass.accentButtonText : glass.textPrimary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(minHeight: 34)
+
+        if isActive {
+            content
+                .background {
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(glass.accentButtonBg)
+                        if !isReducedGlass {
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(glass.isDark ? 0.16 : 0.24),
+                                            .clear
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .center
+                                    )
+                                )
+                        }
+                    }
+                }
+                .clipShape(Capsule(style: .continuous))
+                .overlay {
+                    if !isReducedGlass {
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                        Color.white.opacity(0.08)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.9
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+        } else {
+            content
+                .readerGlassCapsule(.hud, palette: glass)
+        }
     }
 }

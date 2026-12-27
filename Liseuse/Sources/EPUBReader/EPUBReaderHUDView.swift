@@ -16,6 +16,7 @@ struct EPUBReaderHUDView: View {
 
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         state: EPUBReaderState,
@@ -113,7 +114,7 @@ struct EPUBReaderHUDView: View {
         .opacity(state.isHUDVisible ? 1.0 : 0.0)
         .allowsHitTesting(state.isHUDVisible)
         .accessibilityHidden(!state.isHUDVisible)
-        .animation(.easeInOut(duration: 0.2), value: state.isHUDVisible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isHUDVisible)
     }
 
     // MARK: - Top Bar
@@ -124,7 +125,7 @@ struct EPUBReaderHUDView: View {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(glass.textPrimary)
-                    .frame(width: 42, height: 44)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -136,24 +137,15 @@ struct EPUBReaderHUDView: View {
                 .foregroundStyle(glass.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 0) {
-                Button(action: onOpenBookActions) {
-                    Image(systemName: "info.circle")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Actions et détails du livre")
-
                 Button(action: onToggleBookmark) {
                     Image(systemName: isCurrentPositionBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(isCurrentPositionBookmarked ? glass.bookmarkAccent : glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -171,39 +163,52 @@ struct EPUBReaderHUDView: View {
                     Image(systemName: "list.bullet")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Sommaire et marque-pages")
 
-                Button(action: onOpenSearch) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rechercher dans le livre")
-
                 Button(action: onOpenTypographySettings) {
                     Image(systemName: "textformat.size")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 40, height: 44)
+                        .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Réglages d'affichage")
                 .accessibilityHint("Choisir le thème, la police, la taille du texte et l'interligne")
+
+                Menu {
+                    Button {
+                        onOpenSearch()
+                    } label: {
+                        Label("Rechercher dans le livre", systemImage: "magnifyingglass")
+                    }
+
+                    Button {
+                        onOpenBookActions()
+                    } label: {
+                        Label("Actions et détails du livre", systemImage: "info.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(glass.textPrimary)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Plus d'options")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 
     // MARK: - Bottom Bar

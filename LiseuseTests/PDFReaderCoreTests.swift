@@ -532,8 +532,15 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertFalse(state.isHUDVisible)
 
         // Double-tap toggles HUD when unzoomed
+        let hintSuiteName = "com.galactl.liseuse.tests.pdf-double-tap-hint.\(UUID().uuidString)"
+        let hintDefaults = try XCTUnwrap(UserDefaults(suiteName: hintSuiteName))
+        defer { hintDefaults.removePersistentDomain(forName: hintSuiteName) }
+        let displayPrefs = ReadingDisplayPreferencesStore(userDefaults: hintDefaults)
+        XCTAssertTrue(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
+
         state.handleDoubleTap()
         XCTAssertTrue(state.isHUDVisible)
+        XCTAssertFalse(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
         state.handleDoubleTap()
         XCTAssertFalse(state.isHUDVisible)
 
@@ -703,5 +710,173 @@ final class PDFReaderCoreTests: XCTestCase {
 
         state.closeSession()
         XCTAssertFalse(didPersist)
+    }
+
+    // MARK: - 8. Fast Tap Integration & Snappy Transitions
+
+    @MainActor
+    private final class DeterministicTapScheduler {
+        struct ScheduledEntry {
+            let fireAt: TimeInterval
+            var isCancelled: Bool
+            var hasFired: Bool
+            let action: @MainActor () -> Void
+        }
+
+        var now: TimeInterval = 50.0
+        private var entries: [ScheduledEntry] = []
+
+        func schedule(
+            delay: TimeInterval,
+            action: @escaping @MainActor () -> Void
+        ) -> FastReaderTapResolver.CancelToken {
+            let index = entries.count
+            entries.append(
+                ScheduledEntry(
+                    fireAt: now + delay,
+                    isCancelled: false,
+                    hasFired: false,
+                    action: action
+                )
+            )
+            return { [weak self] in
+                guard let self, self.entries.indices.contains(index) else {
+                    return
+                }
+                self.entries[index].isCancelled = true
+            }
+        }
+
+        func advance(by seconds: TimeInterval) {
+            now += seconds
+            var index = 0
+            while index < entries.count {
+                if !entries[index].isCancelled
+                    && !entries[index].hasFired
+                    && entries[index].fireAt <= now + 1e-9 {
+                    entries[index].hasFired = true
+                    entries[index].action()
+                }
+                index += 1
+            }
+        }
+    }
+
+    @MainActor
+    func testFastTapConstantsAndSnappyPDFTransitionDurations() {
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
+        XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.18, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(PDFPageCanvasView.curlTransitionDuration, 0.18)
+        XCTAssertGreaterThan(PDFPageCanvasView.slideTransitionDuration, 0.0)
+        XCTAssertLessThanOrEqual(PDFPageCanvasView.slideTransitionDuration, 0.18)
+    }
+
+    @MainActor
+    func testFastTapResolverWithPDFReaderStateUnzoomedAndZoomed() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 5, title: "Tap Rapide PDF"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        let scheduler = DeterministicTapScheduler()
+        let resolver = FastReaderTapResolver(
+            nowProvider: { scheduler.now },
+            scheduleProvider: { delay, action in
+                scheduler.schedule(delay: delay, action: action)
+            }
+        )
+
+        let dispatchTap: @MainActor (CGPoint) -> Void = { point in
+            resolver.registerTap(
+                at: point,
+                containerWidth: 400,
+                isZoomed: state.isZoomed
+            ) { action in
+                switch action {
+                case .toggleHUD:
+                    state.handleDoubleTap()
+                case .previousPage:
+                    guard !state.isZoomed else { return }
+                    if state.isHUDVisible { state.isHUDVisible = false }
+                    state.previousPage()
+                case .nextPage:
+                    guard !state.isZoomed else { return }
+                    if state.isHUDVisible { state.isHUDVisible = false }
+                    state.nextPage()
+                case .none:
+                    break
+                }
+            }
+        }
+
+        // Double-tap on left edge (x = 1) toggles HUD cleanly without turning a page
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.10)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        scheduler.advance(by: 0.25)
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        // Single-tap on left edge turns previous page after 150 ms and hides HUD
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.14)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        scheduler.advance(by: 0.01)
+        XCTAssertEqual(state.currentPageIndex, 1)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Single-tap on right edge turns next page after 150 ms
+        dispatchTap(CGPoint(x: 360, y: 200))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        // Single-tap center is a strict no-op
+        dispatchTap(CGPoint(x: 200, y: 200))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Zoomed PDF: single-tap on left/right edges is suppressed, double-tap still toggles HUD
+        state.isZoomed = true
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        dispatchTap(CGPoint(x: 380, y: 200))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.09)
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        // Cancelling pending tap prevents stale page turn
+        state.isZoomed = false
+        dispatchTap(CGPoint(x: 1, y: 0))
+        resolver.cancel()
+        scheduler.advance(by: 0.25)
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        state.closeSession()
     }
 }

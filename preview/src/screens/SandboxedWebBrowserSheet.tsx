@@ -4,7 +4,11 @@ import { OFFLINE_IA_CATALOG } from '../data/demoLibrary';
 import { useIPhoneOverlayPortal, type SafeAreaInsets } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
 import { GLASS_RADII, getGlassSurfaceStyle } from '../tokens/liquidGlassTokens';
 import type { OfflineCatalogEntry, WebSource } from '../types/models';
 import { isHostAllowed } from '../utils/urlSecurity';
@@ -37,6 +41,7 @@ export function SandboxedWebBrowserSheet({
 }: SandboxedWebBrowserSheetProps): React.ReactElement | React.ReactPortal {
   const { importSimulatedBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const portalTarget = useIPhoneOverlayPortal();
 
   const initialHost = useMemo(() => {
@@ -60,10 +65,15 @@ export function SandboxedWebBrowserSheet({
   const currentPage = history[historyIndex];
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
-  const { border: _navBorder, ...navGlassSurface } = getGlassSurfaceStyle(theme, 'nav');
+  const { border: _navBorder, ...navGlassSurface } = getGlassSurfaceStyle(
+    theme,
+    'nav',
+    reducedGlass
+  );
   const { border: _elevatedBorder, ...elevatedGlassSurface } = getGlassSurfaceStyle(
     theme,
-    'elevated'
+    'elevated',
+    reducedGlass
   );
   void _navBorder;
   void _elevatedBorder;
@@ -304,7 +314,7 @@ export function SandboxedWebBrowserSheet({
               style={{
                 padding: 16,
                 borderRadius: GLASS_RADII.sectionCard,
-                ...getGlassSurfaceStyle(theme, 'card'),
+                ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
               }}
             >
               <span
@@ -398,7 +408,7 @@ export function SandboxedWebBrowserSheet({
                   textAlign: 'left',
                   padding: 14,
                   borderRadius: GLASS_RADII.sectionCard,
-                  ...getGlassSurfaceStyle(theme, 'card'),
+                  ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
@@ -432,7 +442,7 @@ export function SandboxedWebBrowserSheet({
                 marginTop: 4,
                 padding: 14,
                 borderRadius: GLASS_RADII.sectionCard,
-                ...getGlassSurfaceStyle(theme, 'card'),
+                ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                 border: `1px dashed ${theme.hairline}`,
               }}
             >

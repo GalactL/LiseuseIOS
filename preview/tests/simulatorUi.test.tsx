@@ -183,7 +183,7 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     expect(reader).not.toBeNull();
     expect(reader?.getAttribute('data-theme')).toBe('papier');
 
-    // Verify HUD initially visible, tap center 50% toggles it hidden and back visible
+    // Verify HUD initially visible; single center tap is neutral; double-tap toggles HUD
     const surface = container.querySelector('[data-testid="epub-reading-surface"]') as HTMLElement;
     const hud = container.querySelector('[data-testid="epub-hud"]');
     expect(hud?.getAttribute('data-visible')).toBe('true');
@@ -202,24 +202,27 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
         toJSON: () => ({}),
       }) as DOMRect;
 
-    act(() => {
-      surface.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
-      );
-      surface.dispatchEvent(
-        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
-      );
-    });
+    const doubleTapCenter = () => {
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 184, clientY: 302 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 184, clientY: 302 })
+        );
+      });
+    };
+
+    doubleTapCenter();
     expect(hud?.getAttribute('data-visible')).toBe('false');
 
-    act(() => {
-      surface.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
-      );
-      surface.dispatchEvent(
-        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
-      );
-    });
+    doubleTapCenter();
     expect(hud?.getAttribute('data-visible')).toBe('true');
 
     // Open typography settings & switch Papier -> Sépia -> Nuit
@@ -489,7 +492,7 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     }
   });
 
-  it('defers PDF single-tap edge turns so double-tapping in the outer 25 % zone zooms without turning the page', () => {
+  it('defers PDF single-tap edge turns by ~150 ms so double-tapping in the outer 25 % zone toggles HUD without turning the page', () => {
     vi.useFakeTimers();
     try {
       const pdfCardBtn = container.querySelector(
@@ -498,6 +501,7 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
       click(pdfCardBtn);
 
       const surface = container.querySelector('[data-testid="pdf-reading-surface"]') as HTMLElement;
+      const pdfHud = container.querySelector('[data-testid="pdf-hud"]') as HTMLElement;
       surface.getBoundingClientRect = () =>
         ({
           left: 0,
@@ -511,10 +515,11 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
           toJSON: () => ({}),
         }) as DOMRect;
 
-      // Starts on Page 3 / 8
+      // Starts on Page 3 / 8 with HUD visible
       expect(container.textContent).toContain('Page 3 / 8');
+      expect(pdfHud.getAttribute('data-visible')).toBe('true');
 
-      // Double-tap in right 25 % zone (clientX = 330 -> relX = 0.916)
+      // Double-tap in right 25 % zone (clientX = 330 -> relX = 0.916) within 150ms
       act(() => {
         surface.dispatchEvent(
           new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
@@ -535,18 +540,14 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
         );
       });
       act(() => {
-        vi.advanceTimersByTime(300);
+        vi.advanceTimersByTime(200);
       });
 
-      // Zoomed to 220 %, still on Page 3 / 8
-      expect(container.textContent).toContain('220 % · Réinitialiser');
+      // HUD toggled hidden, still on Page 3 / 8 (page turn cancelled!)
+      expect(pdfHud.getAttribute('data-visible')).toBe('false');
       expect(container.textContent).toContain('Page 3 / 8');
 
-      // Reset zoom and verify a single right-edge tap turns to Page 4 / 8 after ~220ms
-      click(findButtonByText(container, '220 % · Réinitialiser'));
-      act(() => {
-        vi.advanceTimersByTime(350);
-      });
+      // Single right-edge tap turns to Page 4 / 8 after 150 ms
       act(() => {
         surface.dispatchEvent(
           new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
@@ -557,11 +558,11 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
       });
       expect(container.textContent).toContain('Page 3 / 8');
       act(() => {
-        vi.advanceTimersByTime(240);
+        vi.advanceTimersByTime(160);
       });
       expect(container.textContent).toContain('Page 4 / 8');
 
-      // A second tap arriving at 240ms (between 220ms and 280ms) must NOT trigger double-tap zoom
+      // A second tap arriving after 160ms must NOT toggle HUD — it turns to Page 5 / 8 after 150 ms
       act(() => {
         surface.dispatchEvent(
           new MouseEvent('pointerdown', { bubbles: true, clientX: 330, clientY: 300 })
@@ -570,11 +571,40 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
           new MouseEvent('pointerup', { bubbles: true, clientX: 330, clientY: 300 })
         );
       });
-      expect(container.textContent).not.toContain('220 % · Réinitialiser');
+      expect(pdfHud.getAttribute('data-visible')).toBe('false');
       act(() => {
-        vi.advanceTimersByTime(240);
+        vi.advanceTimersByTime(160);
       });
       expect(container.textContent).toContain('Page 5 / 8');
+
+      // Ctrl+wheel zooms PDF and reset pill still works; double-tap while zoomed toggles HUD
+      act(() => {
+        surface.dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -200 })
+        );
+      });
+      expect(container.textContent).toContain('200 % · Réinitialiser');
+
+      // Double-tap while zoomed toggles HUD back to visible
+      act(() => {
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+        vi.advanceTimersByTime(60);
+        surface.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+        surface.dispatchEvent(
+          new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+        );
+      });
+      expect(pdfHud.getAttribute('data-visible')).toBe('true');
+
+      click(findButtonByText(container, '200 % · Réinitialiser'));
+      expect(container.textContent).not.toContain('200 % · Réinitialiser');
     } finally {
       vi.useRealTimers();
     }
@@ -710,7 +740,14 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
         toJSON: () => ({}),
       }) as DOMRect;
 
+    // Double-tap toggles EPUB HUD hidden
     act(() => {
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+      );
       epubSurface.dispatchEvent(
         new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
       );
@@ -722,8 +759,14 @@ describe('Liseuse iOS 18 iPhone Simulator UI Integration', () => {
     expect(epubHud.hasAttribute('inert')).toBe(true);
     expect(epubHud.style.visibility).toBe('hidden');
 
-    // Close EPUB and verify PDF HUD inert + visibility:hidden when hidden via ArrowRight
+    // Double-tap restores EPUB HUD visible, then close EPUB and verify PDF HUD inert + visibility:hidden
     act(() => {
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
+      );
+      epubSurface.dispatchEvent(
+        new MouseEvent('pointerup', { bubbles: true, clientX: 180, clientY: 300 })
+      );
       epubSurface.dispatchEvent(
         new MouseEvent('pointerdown', { bubbles: true, clientX: 180, clientY: 300 })
       );

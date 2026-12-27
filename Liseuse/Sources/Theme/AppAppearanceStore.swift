@@ -46,12 +46,19 @@ enum AppThemeSyncPolicy {
 @Observable
 final class AppAppearanceStore {
     static let appearanceModeKey = "liseuse.appearanceMode"
+    static let isReducedGlassEnabledKey = "liseuse.appearance.isReducedGlassEnabled"
 
     @ObservationIgnored private let userDefaults: UserDefaults
 
     var mode: AppAppearanceMode {
         didSet {
             userDefaults.set(mode.rawValue, forKey: Self.appearanceModeKey)
+        }
+    }
+
+    var isReducedGlassEnabled: Bool {
+        didSet {
+            userDefaults.set(isReducedGlassEnabled, forKey: Self.isReducedGlassEnabledKey)
         }
     }
 
@@ -65,7 +72,8 @@ final class AppAppearanceStore {
 
     init(
         userDefaults: UserDefaults = .standard,
-        defaultMode: AppAppearanceMode = .light
+        defaultMode: AppAppearanceMode = .light,
+        defaultReducedGlass: Bool = false
     ) {
         self.userDefaults = userDefaults
         if let rawValue = userDefaults.string(forKey: Self.appearanceModeKey),
@@ -74,6 +82,16 @@ final class AppAppearanceStore {
         } else {
             self.mode = defaultMode
         }
+
+        if userDefaults.object(forKey: Self.isReducedGlassEnabledKey) != nil {
+            self.isReducedGlassEnabled = userDefaults.bool(forKey: Self.isReducedGlassEnabledKey)
+        } else {
+            self.isReducedGlassEnabled = defaultReducedGlass
+        }
+    }
+
+    func effectiveReducedGlass(systemReduceTransparency: Bool) -> Bool {
+        isReducedGlassEnabled || systemReduceTransparency
     }
 
     func setMode(_ newMode: AppAppearanceMode, syncing libraryStore: LibraryStore? = nil) {

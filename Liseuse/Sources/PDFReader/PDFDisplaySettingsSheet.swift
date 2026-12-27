@@ -6,11 +6,13 @@ import UIKit
 struct PDFDisplaySettingsSheet: View {
     let state: PDFReaderState
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -32,6 +34,11 @@ struct PDFDisplaySettingsSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var showsTwoUpToggle: Bool {
@@ -74,7 +81,7 @@ struct PDFDisplaySettingsSheet: View {
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 14) {
                         themeSection
                         autoCropSection
                         transitionSection
@@ -85,31 +92,38 @@ struct PDFDisplaySettingsSheet: View {
                             twoUpSection
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
                 }
+                .scrollIndicators(.visible)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(theme == .nuit ? .dark : .light, for: .navigationBar)
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(theme.backgroundColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
+            .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .foregroundStyle(glass.accentText)
                 }
             }
         }
         .tint(glass.accentFill)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .preferredColorScheme(glass.colorScheme)
     }
 
     // MARK: - Sections
 
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Thème de lecture")
 
             HStack(spacing: 10) {
@@ -118,7 +132,7 @@ struct PDFDisplaySettingsSheet: View {
                 }
             }
         }
-        .padding(16)
+        .padding(14)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
@@ -128,7 +142,7 @@ struct PDFDisplaySettingsSheet: View {
         return Button {
             state.setTheme(candidateTheme)
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 HStack {
                     Spacer(minLength: 0)
                     if isSelected {
@@ -140,8 +154,8 @@ struct PDFDisplaySettingsSheet: View {
                             .frame(width: 14, height: 14)
                     }
                 }
-                .padding(.top, 6)
-                .padding(.trailing, 6)
+                .padding(.top, 5)
+                .padding(.trailing, 5)
 
                 Text("Aa")
                     .font(.system(.title3, design: .serif).weight(.medium))
@@ -150,9 +164,9 @@ struct PDFDisplaySettingsSheet: View {
                 Text(candidateTheme.displayName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(candidateTheme.foregroundColor)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
             }
-            .frame(maxWidth: .infinity, minHeight: 78)
+            .frame(maxWidth: .infinity, minHeight: 68)
             .background(
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(candidateTheme.backgroundColor)
@@ -187,12 +201,12 @@ struct PDFDisplaySettingsSheet: View {
             }
             .tint(glass.accentFill)
         }
-        .padding(16)
+        .padding(14)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
     private var transitionSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Transition de page")
 
             Picker("Transition de page", selection: transitionStyleBinding) {
@@ -203,7 +217,7 @@ struct PDFDisplaySettingsSheet: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding(16)
+        .padding(14)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 

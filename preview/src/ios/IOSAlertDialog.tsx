@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useAppearanceTheme } from '../store/useLiseuseStore';
+import { useAppearanceTheme, useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import { GLASS_RADII, getGlassSurfaceStyle } from '../tokens/liquidGlassTokens';
 import { useIPhoneOverlayPortal } from './IPhoneFrame';
 import { useModalAccessibility } from './useModalAccessibility';
@@ -40,6 +40,7 @@ export function IOSAlertDialog({
   inputConfig,
 }: IOSAlertDialogProps): React.ReactElement | React.ReactPortal | null {
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const portalTarget = useIPhoneOverlayPortal();
   const [inputValue, setInputValue] = useState(inputConfig?.initialValue ?? '');
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -54,7 +55,7 @@ export function IOSAlertDialog({
 
   if (!isOpen) return null;
 
-  const elevatedGlass = getGlassSurfaceStyle(theme, 'elevated');
+  const elevatedGlass = getGlassSurfaceStyle(theme, 'elevated', reducedGlass);
 
   if (variant === 'actionSheet') {
     const cancelAction = actions.find((a) => a.role === 'cancel');

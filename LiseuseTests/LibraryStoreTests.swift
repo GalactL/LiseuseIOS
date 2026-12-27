@@ -920,4 +920,95 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertFalse(fileManager.fileExists(atPath: vaultDirectory.appendingPathComponent("epubs/\(book2.id.uuidString).enc").path))
         XCTAssertTrue(fileManager.fileExists(atPath: vaultDirectory.appendingPathComponent("pdfs/\(book3.id.uuidString).enc").path))
     }
+
+    // MARK: - 12. Discrete Library Search & Filter Reset
+
+    @MainActor
+    func testSearchQueryMatchesTitleAuthorAccentsAndCombinesWithFilters() throws {
+        let store = makeStore()
+
+        let etranger = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(
+                    title: "L'Étranger",
+                    author: "Albert Camus",
+                    chapterCount: 2
+                ),
+                fileExtension: "epub"
+            )
+        )
+        let fables = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(
+                    pageCount: 3,
+                    title: "Fables choisies",
+                    author: "Jean de La Fontaine"
+                ),
+                fileExtension: "pdf"
+            )
+        )
+        let misere = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(
+                    title: "Les Misérables",
+                    author: "Victor Hugo",
+                    chapterCount: 2
+                ),
+                fileExtension: "epub"
+            )
+        )
+
+        store.setStatus(.reading, for: etranger.id)
+        store.setStatus(.reading, for: misere.id)
+        store.setStatus(.finished, for: fables.id)
+
+        let classicsShelf = try XCTUnwrap(store.createShelf(name: "Classiques"))
+        store.toggleShelf(classicsShelf.id, forBook: etranger.id)
+        store.toggleShelf(classicsShelf.id, forBook: fables.id)
+
+        // Initial state has no active filter/search
+        XCTAssertFalse(store.hasActiveSearchOrFilter)
+        XCTAssertEqual(store.filteredBooks.count, 3)
+
+        // Whitespace-only query does not filter or activate search state
+        store.searchQuery = "   \n  "
+        XCTAssertFalse(store.hasActiveSearchOrFilter)
+        XCTAssertEqual(store.filteredBooks.count, 3)
+
+        // French diacritic- & case-insensitive title match ("etranger" -> "L'Étranger")
+        store.searchQuery = "etranger"
+        XCTAssertTrue(store.hasActiveSearchOrFilter)
+        XCTAssertEqual(store.filteredBooks.map(\.id), [etranger.id])
+
+        // Uppercase + diacritic-insensitive title match ("MISERABLES" -> "Les Misérables")
+        store.searchQuery = "MISERABLES"
+        XCTAssertEqual(store.filteredBooks.map(\.id), [misere.id])
+
+        // Author match (case-insensitive)
+        store.searchQuery = "fontaine"
+        XCTAssertEqual(store.filteredBooks.map(\.id), [fables.id])
+
+        store.searchQuery = "camus"
+        XCTAssertEqual(store.filteredBooks.map(\.id), [etranger.id])
+
+        // Combined search + status filter + shelf filter
+        store.searchQuery = "e"
+        store.selectedFilter = .reading
+        XCTAssertEqual(Set(store.filteredBooks.map(\.id)), Set([etranger.id, misere.id]))
+
+        store.selectedShelfID = classicsShelf.id
+        XCTAssertEqual(store.filteredBooks.map(\.id), [etranger.id])
+
+        // Non-matching combination yields empty list
+        store.searchQuery = "hugo"
+        XCTAssertTrue(store.filteredBooks.isEmpty)
+
+        // resetFilters() clears status filter, shelf filter, and search query
+        store.resetFilters()
+        XCTAssertEqual(store.selectedFilter, .all)
+        XCTAssertNil(store.selectedShelfID)
+        XCTAssertEqual(store.searchQuery, "")
+        XCTAssertFalse(store.hasActiveSearchOrFilter)
+        XCTAssertEqual(store.filteredBooks.count, 3)
+    }
 }

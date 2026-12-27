@@ -5,7 +5,9 @@ struct AuthorizedSourcesSettingsView: View {
     private let presentsSettingsErrorAlert: Bool
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
+    @Environment(\.isFloatingTabBarVisible) private var isFloatingTabBarVisible
 
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
@@ -23,8 +25,12 @@ struct AuthorizedSourcesSettingsView: View {
         appearanceStore.palette
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+    }
+
     private var rowBackground: Color {
-        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -103,11 +109,12 @@ struct AuthorizedSourcesSettingsView: View {
         }
         .contentMargins(
             .bottom,
-            LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22),
+            isFloatingTabBarVisible ? tabBarScrollClearance : 24,
             for: .scrollContent
         )
         .navigationTitle("Sites autorisés")
         .navigationBarTitleDisplayMode(.inline)
+        .liquidGlassScrollHeader(palette: palette)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -252,11 +259,17 @@ struct AuthorizedSourcesSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isAdded {
-                Label("Ajoutée", systemImage: "checkmark.circle.fill")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.top, 2)
-                    .accessibilityLabel("\(preset.name) déjà ajoutée")
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .accessibilityHidden(true)
+                    Text("Ajoutée")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.accentText)
+                .fixedSize()
+                .padding(.top, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(preset.name) déjà ajoutée")
             } else {
                 Button {
                     store.addRecommendedPreset(preset)
@@ -270,6 +283,7 @@ struct AuthorizedSourcesSettingsView: View {
                             Capsule()
                                 .fill(palette.accentButtonBg)
                         )
+                        .liquidGlassAccentCapsuleRim(palette: palette)
                 }
                 .buttonStyle(.plain)
                 .disabled(store.isKeyMismatch)
@@ -292,7 +306,7 @@ private struct WebSourceEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(EyeProtectionController.self) private var eyeProtection
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var name: String
     @State private var baseURLString: String
@@ -322,8 +336,12 @@ private struct WebSourceEditorSheet: View {
         appearanceStore.palette
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+    }
+
     private var rowBackground: Color {
-        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
     }
 
     private var navigationTitle: String {
@@ -466,6 +484,7 @@ private struct WebSourceEditorSheet: View {
             }
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {

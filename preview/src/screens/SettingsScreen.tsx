@@ -2,8 +2,17 @@ import React from 'react';
 import { IOSNavigationStack } from '../ios/IOSNavigationStack';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol, type SFSymbolName } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
-import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
+import {
+  getGlassActivePillStyle,
+  getGlassHeaderStyle,
+  getGlassSurfaceStyle,
+  GLASS_RADII,
+} from '../tokens/liquidGlassTokens';
 import { AuthorizedSourcesSettingsScreen } from './AuthorizedSourcesSettingsScreen';
 
 export interface SettingsScreenProps {
@@ -61,8 +70,9 @@ export function SettingsScreen({
   onPushAuthorizedSources,
   onPopAuthorizedSources,
 }: SettingsScreenProps): React.ReactElement {
-  const { state, toggleInternetArchive, setAppearanceMode } = useLiseuseStore();
+  const { state, toggleInternetArchive, setAppearanceMode, setReducedGlass } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
 
   const sectionHeaderStyle: React.CSSProperties = {
     fontSize: 12,
@@ -75,7 +85,7 @@ export function SettingsScreen({
 
   const sectionCardStyle: React.CSSProperties = {
     borderRadius: GLASS_RADII.sectionCard,
-    ...getGlassSurfaceStyle(theme, 'card'),
+    ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
     overflow: 'hidden',
   };
 
@@ -89,6 +99,8 @@ export function SettingsScreen({
   const isLight = state.appearanceMode === 'light';
   const isDark = state.appearanceMode === 'dark';
 
+  const activeSegmentStyle = getGlassActivePillStyle(theme, reducedGlass);
+
   const rootView = (
     <div
       style={{
@@ -100,44 +112,55 @@ export function SettingsScreen({
         minHeight: 0,
       }}
     >
-      <header
-        style={{
-          paddingTop: safeAreaTop + 14,
-          paddingLeft: 18,
-          paddingRight: 18,
-          paddingBottom: 10,
-          backgroundColor: 'transparent',
-          flexShrink: 0,
-        }}
-      >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 32,
-            fontWeight: 700,
-            letterSpacing: '-0.028em',
-            lineHeight: 1.12,
-            color: theme.textPrimary,
-          }}
-        >
-          Réglages
-        </h1>
-      </header>
-
       <div
         className="ios-scroll"
+        data-testid="settings-scroll-container"
         style={{
           flex: 1,
           minHeight: 0,
-          paddingTop: 8,
-          paddingLeft: 16,
-          paddingRight: 16,
           paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 22,
         }}
       >
+        <header
+          className="lg-glass-header"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 15,
+            paddingTop: safeAreaTop + 14,
+            paddingLeft: 18,
+            paddingRight: 18,
+            paddingBottom: 10,
+            ...getGlassHeaderStyle(theme, reducedGlass),
+            flexShrink: 0,
+          }}
+        >
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 32,
+              fontWeight: 700,
+              letterSpacing: '-0.028em',
+              lineHeight: 1.12,
+              color: theme.textPrimary,
+            }}
+          >
+            Réglages
+          </h1>
+        </header>
+
+        <div
+          style={{
+            paddingTop: 14,
+            paddingLeft: 16,
+            paddingRight: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 22,
+          }}
+        >
         {/* Top Section: Apparence */}
         <section>
           <div style={sectionHeaderStyle}>Apparence</div>
@@ -182,13 +205,17 @@ export function SettingsScreen({
                     gap: 5,
                     padding: '6px 11px',
                     borderRadius: GLASS_RADII.segmentedTrack - 3,
-                    border: 'none',
-                    backgroundColor: isLight ? theme.accentButtonBg : 'transparent',
-                    color: isLight ? theme.accentButtonText : theme.textPrimary,
+                    ...(isLight
+                      ? activeSegmentStyle
+                      : {
+                          border: '1px solid transparent',
+                          backgroundColor: 'transparent',
+                          color: theme.textPrimary,
+                          boxShadow: 'none',
+                        }),
                     fontSize: 13,
                     fontWeight: isLight ? 600 : 500,
                     cursor: 'pointer',
-                    boxShadow: isLight ? '0 2px 8px rgba(0, 102, 214, 0.28)' : 'none',
                   }}
                 >
                   <SFSymbol
@@ -210,13 +237,17 @@ export function SettingsScreen({
                     gap: 5,
                     padding: '6px 11px',
                     borderRadius: GLASS_RADII.segmentedTrack - 3,
-                    border: 'none',
-                    backgroundColor: isDark ? theme.accentButtonBg : 'transparent',
-                    color: isDark ? theme.accentButtonText : theme.textPrimary,
+                    ...(isDark
+                      ? activeSegmentStyle
+                      : {
+                          border: '1px solid transparent',
+                          backgroundColor: 'transparent',
+                          color: theme.textPrimary,
+                          boxShadow: 'none',
+                        }),
                     fontSize: 13,
                     fontWeight: isDark ? 600 : 500,
                     cursor: 'pointer',
-                    boxShadow: isDark ? '0 2px 8px rgba(0, 108, 230, 0.34)' : 'none',
                   }}
                 >
                   <SFSymbol
@@ -227,6 +258,48 @@ export function SettingsScreen({
                   <span>Sombre</span>
                 </button>
               </div>
+            </div>
+
+            {/* Effet verre réduit ("peu glass") toggle */}
+            <div
+              style={{
+                borderTop: `1px solid ${theme.hairline}`,
+                padding: '10px 14px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  minHeight: 34,
+                }}
+              >
+                <span style={{ fontSize: 15.5, color: theme.textPrimary }}>
+                  Effet verre réduit
+                </span>
+                <IOSToggle
+                  checked={state.reducedGlass}
+                  onChange={setReducedGlass}
+                  ariaLabel="Effet verre réduit"
+                  activeColor={theme.accentFill}
+                />
+              </div>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 12,
+                  lineHeight: 1.4,
+                  color: theme.textSecondary,
+                }}
+              >
+                Réduit les flous et reflets pour gagner en fluidité sur les appareils moins
+                puissants ou pour un rendu plus sobre.
+              </p>
             </div>
           </div>
           <p style={sectionFooterStyle}>
@@ -355,6 +428,7 @@ export function SettingsScreen({
             ))}
           </div>
         </section>
+        </div>
       </div>
     </div>
   );

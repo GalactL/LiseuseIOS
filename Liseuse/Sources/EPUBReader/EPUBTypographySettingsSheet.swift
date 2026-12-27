@@ -7,6 +7,8 @@ struct EPUBTypographySettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
@@ -31,6 +33,11 @@ struct EPUBTypographySettingsSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var showsTwoColumnsToggle: Bool {
@@ -96,7 +103,7 @@ struct EPUBTypographySettingsSheet: View {
                     .ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
                         themeSection
                         fontFamilySection
                         fontSizeSection
@@ -112,12 +119,18 @@ struct EPUBTypographySettingsSheet: View {
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 12)
                 }
+                .scrollIndicators(.visible)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(theme.backgroundColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
             .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -136,7 +149,7 @@ struct EPUBTypographySettingsSheet: View {
     // MARK: - Sections
 
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Thème de lecture")
 
             HStack(spacing: 10) {
@@ -145,7 +158,7 @@ struct EPUBTypographySettingsSheet: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
@@ -155,7 +168,7 @@ struct EPUBTypographySettingsSheet: View {
         return Button {
             state.setTheme(candidateTheme)
         } label: {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 HStack {
                     Spacer(minLength: 0)
                     if isSelected {
@@ -167,8 +180,8 @@ struct EPUBTypographySettingsSheet: View {
                             .frame(width: 14, height: 14)
                     }
                 }
-                .padding(.top, 6)
-                .padding(.trailing, 6)
+                .padding(.top, 5)
+                .padding(.trailing, 5)
 
                 Text("Aa")
                     .font(.system(.title3, design: .serif).weight(.medium))
@@ -177,9 +190,9 @@ struct EPUBTypographySettingsSheet: View {
                 Text(candidateTheme.displayName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(candidateTheme.foregroundColor)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
             }
-            .frame(maxWidth: .infinity, minHeight: 78)
+            .frame(maxWidth: .infinity, minHeight: 68)
             .background(
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(candidateTheme.backgroundColor)
@@ -198,7 +211,7 @@ struct EPUBTypographySettingsSheet: View {
     }
 
     private var fontFamilySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Police de lecture")
 
             HStack(spacing: 10) {
@@ -207,7 +220,7 @@ struct EPUBTypographySettingsSheet: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 
@@ -229,16 +242,33 @@ struct EPUBTypographySettingsSheet: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: 50)
             .padding(.horizontal, 6)
             .background(
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(isSelected ? glass.accentButtonBg : glass.segmentedTrackBg)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
-                    .strokeBorder(isSelected ? glass.accentButtonBg : glass.hairline, lineWidth: 1)
-            )
+            .overlay {
+                if isSelected && !isReducedGlass {
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                    Color.white.opacity(0.08)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                        .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                        .strokeBorder(isSelected ? glass.accentButtonBg : glass.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Police \(family.displayName)")
@@ -257,7 +287,7 @@ struct EPUBTypographySettingsSheet: View {
     }
 
     private var fontSizeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 sectionTitle("Taille du texte")
                 Spacer(minLength: 8)
@@ -321,7 +351,7 @@ struct EPUBTypographySettingsSheet: View {
                 .accessibilityLabel("Augmenter la taille du texte")
             }
         }
-        .padding(14)
+        .padding(12)
         .readerGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: glass)
     }
 

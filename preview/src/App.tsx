@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { SimulatorToolbar } from './components/SimulatorToolbar';
 import { IOSAlertDialog } from './ios/IOSAlertDialog';
 import {
@@ -17,6 +17,7 @@ import { WebSourcesScreen } from './screens/WebSourcesScreen';
 import {
   LiseuseStoreProvider,
   useAppearanceTheme,
+  useEffectiveReducedGlass,
   useLiseuseStore,
 } from './store/useLiseuseStore';
 import {
@@ -29,6 +30,45 @@ import {
   getGlassSurfaceStyle,
   getTabBarScrollClearance,
 } from './tokens/liquidGlassTokens';
+import {
+  APP_TAB_ORDER,
+  applyRubberBand,
+  resolveSwipeTargetIndex,
+} from './utils/tabSwipePhysics';
+
+function isSwipeBlockedByTarget(
+  target: EventTarget | null,
+  viewportBoundary: HTMLElement
+): boolean {
+  if (!(target instanceof Element)) return false;
+
+  if (
+    target.closest(
+      'input, textarea, select, [role="slider"], [role="switch"], [data-horizontal-scroll="true"], [data-no-tab-swipe="true"], [data-multiselect="true"]'
+    )
+  ) {
+    return true;
+  }
+
+  let cursor: Element | null = target;
+  while (cursor && !(cursor instanceof HTMLElement)) {
+    cursor = cursor.parentElement;
+  }
+  let node: HTMLElement | null = cursor;
+  while (node && node !== viewportBoundary) {
+    if (node.dataset.tabTrack === 'true') break;
+    if (node.classList.contains('ios-scroll-x')) return true;
+    if (node.scrollWidth > node.clientWidth + 1) {
+      const ox = window.getComputedStyle(node).overflowX;
+      if (!ox || ox === 'auto' || ox === 'scroll') {
+        return true;
+      }
+    }
+    node = node.parentElement;
+  }
+
+  return false;
+}
 
 export function LiseuseSimulatorShell(): React.ReactElement {
   const {
@@ -43,20 +83,63 @@ export function LiseuseSimulatorShell(): React.ReactElement {
     cancelPendingDuplicate,
     closeBook,
     setAppearanceMode,
+    setReducedGlass,
   } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const effectiveReducedGlass = useEffectiveReducedGlass();
 
   const [deviceId, setDeviceId] = useState<IPhoneDeviceId>('standard');
   const [orientation, setOrientation] = useState<DeviceOrientation>('portrait');
   const [activeTab, setActiveTab] = useState<AppTabId>('bibliotheque');
   const [isAuthorizedSourcesPushed, setIsAuthorizedSourcesPushed] = useState(false);
   const [isDragOverWindow, setIsDragOverWindow] = useState(false);
+  const [dragProgress, setDragProgress] = useState<number | null>(null);
+  const [isSwipingTab, setIsSwipingTab] = useState(false);
+  const [scrubProgress, setScrubProgress] = useState<number | null>(null);
 
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const panelRefs = useRef<Record<AppTabId, HTMLDivElement | null>>({
+    bibliotheque: null,
+    sources: null,
+    statistiques: null,
+    reglages: null,
+  });
+
+  const swipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+    startIndex: number;
+    width: number;
+    locked: boolean;
+  } | null>(null);
 
   const device = IPHONE_DEVICES[deviceId];
   const safeAreas = computeSafeAreas(device, orientation);
+  const activeTabIndex = Math.max(0, APP_TAB_ORDER.indexOf(activeTab));
+
+  // Sync inert attribute on off-screen mounted tab panels to keep keyboard navigation clean
+  // while keeping all 4 panels mounted so each tab preserves its vertical scroll position.
+  useEffect(() => {
+    for (const tabId of APP_TAB_ORDER) {
+      const panelEl = panelRefs.current[tabId];
+      if (!panelEl) continue;
+      if (tabId !== activeTab) {
+        panelEl.setAttribute('inert', '');
+        if (
+          document.activeElement instanceof HTMLElement &&
+          panelEl.contains(document.activeElement)
+        ) {
+          document.activeElement.blur();
+        }
+      } else {
+        panelEl.removeAttribute('inert');
+      }
+    }
+  }, [activeTab]);
 
   const triggerLocalImport = useCallback(() => {
     if (fileInputRef.current) {
@@ -130,9 +213,113 @@ export function LiseuseSimulatorShell(): React.ReactElement {
     }
   }, []);
 
+  // Continuous horizontal swipe across the 4 main tabs
+  const handleTabViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      isAuthorizedSourcesPushed ||
+      activeBook !== null ||
+      state.pendingDuplicate !== null ||
+      state.lastError !== null
+    ) {
+      return;
+    }
+
+    // Do not hijack gestures when any modal/sheet/dialog is open inside the simulator
+    if (shellRef.current?.querySelector('[role="dialog"], [role="alertdialog"]')) {
+      return;
+    }
+
+    if (isSwipeBlockedByTarget(e.target, e.currentTarget)) {
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    swipeRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      startIndex: activeTabIndex,
+      width: Math.max(1, rect.width || device.width),
+      locked: false,
+    };
+  };
+
+  const handleTabViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = swipeRef.current;
+    if (!g) return;
+
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+
+    if (!g.locked) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+        swipeRef.current = null;
+        return;
+      }
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        g.locked = true;
+        setIsSwipingTab(true);
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } else {
+        return;
+      }
+    }
+
+    const rawProgress = g.startIndex - dx / g.width;
+    const clampedProgress = applyRubberBand(rawProgress, 0, APP_TAB_ORDER.length - 1);
+    setDragProgress(clampedProgress);
+  };
+
+  const handleTabViewportPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = swipeRef.current;
+    if (!g) return;
+    swipeRef.current = null;
+
+    if (!g.locked) return;
+
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    const dx = e.clientX - g.startX;
+    const elapsed = Math.max(1, Date.now() - g.startTime);
+    const velocity = dx / elapsed;
+
+    const targetIndex = resolveSwipeTargetIndex(
+      g.startIndex,
+      dx,
+      g.width,
+      velocity,
+      APP_TAB_ORDER.length
+    );
+
+    setDragProgress(null);
+    setIsSwipingTab(false);
+    handleSelectTab(APP_TAB_ORDER[targetIndex]);
+  };
+
+  const handleTabViewportPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = swipeRef.current;
+    if (!g) return;
+    swipeRef.current = null;
+    if (g.locked) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    setDragProgress(null);
+    setIsSwipingTab(false);
+  };
+
+  const effectiveTabProgress =
+    scrubProgress !== null
+      ? scrubProgress
+      : dragProgress !== null
+        ? dragProgress
+        : activeTabIndex;
+  const isTrackGestureActive = isSwipingTab || scrubProgress !== null;
+
   return (
     <div
+      ref={shellRef}
       data-appearance={state.appearanceMode}
+      data-reduced-glass={effectiveReducedGlass ? 'true' : 'false'}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -169,6 +356,8 @@ export function LiseuseSimulatorShell(): React.ReactElement {
         onSelectOrientation={setOrientation}
         appearanceMode={state.appearanceMode}
         onSelectAppearanceMode={setAppearanceMode}
+        reducedGlass={state.reducedGlass}
+        onSetReducedGlass={setReducedGlass}
         isEmptyMode={state.isEmptyMode}
         onToggleEmptyMode={toggleEmptyMode}
         onTriggerImport={triggerLocalImport}
@@ -220,6 +409,7 @@ export function LiseuseSimulatorShell(): React.ReactElement {
                   display: 'flex',
                   flexDirection: 'column',
                   minHeight: 0,
+                  overflow: 'hidden',
                   backgroundColor: 'transparent',
                   paddingLeft: safeAreas.left,
                   paddingRight: safeAreas.right,
@@ -227,32 +417,93 @@ export function LiseuseSimulatorShell(): React.ReactElement {
                 } as React.CSSProperties
               }
             >
-              {activeTab === 'bibliotheque' && (
-                <LibraryScreen
-                  safeAreaTop={safeAreas.top}
-                  onTriggerLocalImport={triggerLocalImport}
-                />
-              )}
+              {/* Continuous 4-column horizontal sliding viewport */}
+              <div
+                data-testid="tab-swipe-viewport"
+                onPointerDown={handleTabViewportPointerDown}
+                onPointerMove={handleTabViewportPointerMove}
+                onPointerUp={handleTabViewportPointerUp}
+                onPointerCancel={handleTabViewportPointerCancel}
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  width: '100%',
+                  overflow: 'hidden',
+                  position: 'relative',
+                  touchAction: 'pan-y',
+                }}
+              >
+                <div
+                  data-testid="tab-swipe-track"
+                  data-tab-track="true"
+                  data-active-tab={activeTab}
+                  className="lg-tab-track"
+                  style={{
+                    display: 'flex',
+                    width: '400%',
+                    height: '100%',
+                    transform: `translate3d(${-(effectiveTabProgress * 25)}%, 0, 0)`,
+                    transition: isTrackGestureActive
+                      ? 'none'
+                      : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                >
+                  <div
+                    ref={(el) => {
+                      panelRefs.current.bibliotheque = el;
+                    }}
+                    data-testid="tab-panel-bibliotheque"
+                    aria-hidden={activeTab !== 'bibliotheque'}
+                    style={tabPanelStyle}
+                  >
+                    <LibraryScreen
+                      safeAreaTop={safeAreas.top}
+                      onTriggerLocalImport={triggerLocalImport}
+                    />
+                  </div>
 
-              {activeTab === 'sources' && (
-                <WebSourcesScreen
-                  safeAreas={safeAreas}
-                  onOpenAuthorizedSourcesSettings={handleOpenAuthorizedSourcesFromSourcesTab}
-                />
-              )}
+                  <div
+                    ref={(el) => {
+                      panelRefs.current.sources = el;
+                    }}
+                    data-testid="tab-panel-sources"
+                    aria-hidden={activeTab !== 'sources'}
+                    style={tabPanelStyle}
+                  >
+                    <WebSourcesScreen
+                      safeAreas={safeAreas}
+                      onOpenAuthorizedSourcesSettings={handleOpenAuthorizedSourcesFromSourcesTab}
+                    />
+                  </div>
 
-              {activeTab === 'statistiques' && (
-                <StatisticsScreen safeAreaTop={safeAreas.top} />
-              )}
+                  <div
+                    ref={(el) => {
+                      panelRefs.current.statistiques = el;
+                    }}
+                    data-testid="tab-panel-statistiques"
+                    aria-hidden={activeTab !== 'statistiques'}
+                    style={tabPanelStyle}
+                  >
+                    <StatisticsScreen safeAreaTop={safeAreas.top} />
+                  </div>
 
-              {activeTab === 'reglages' && (
-                <SettingsScreen
-                  safeAreaTop={safeAreas.top}
-                  isAuthorizedSourcesPushed={isAuthorizedSourcesPushed}
-                  onPushAuthorizedSources={() => setIsAuthorizedSourcesPushed(true)}
-                  onPopAuthorizedSources={() => setIsAuthorizedSourcesPushed(false)}
-                />
-              )}
+                  <div
+                    ref={(el) => {
+                      panelRefs.current.reglages = el;
+                    }}
+                    data-testid="tab-panel-reglages"
+                    aria-hidden={activeTab !== 'reglages'}
+                    style={tabPanelStyle}
+                  >
+                    <SettingsScreen
+                      safeAreaTop={safeAreas.top}
+                      isAuthorizedSourcesPushed={isAuthorizedSourcesPushed}
+                      onPushAuthorizedSources={() => setIsAuthorizedSourcesPushed(true)}
+                      onPopAuthorizedSources={() => setIsAuthorizedSourcesPushed(false)}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <IOSTabBar
@@ -261,6 +512,9 @@ export function LiseuseSimulatorShell(): React.ReactElement {
               safeAreaBottom={safeAreas.bottom}
               safeAreaLeft={safeAreas.left}
               safeAreaRight={safeAreas.right}
+              dragProgress={dragProgress}
+              isDragging={isSwipingTab}
+              onScrubProgress={setScrubProgress}
             />
           </div>
 
@@ -339,8 +593,8 @@ export function LiseuseSimulatorShell(): React.ReactElement {
             inset: 0,
             zIndex: 200,
             backgroundColor: theme.scrimBg,
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
+            backdropFilter: effectiveReducedGlass ? 'none' : 'blur(8px)',
+            WebkitBackdropFilter: effectiveReducedGlass ? 'none' : 'blur(8px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -355,7 +609,7 @@ export function LiseuseSimulatorShell(): React.ReactElement {
               width: '100%',
               padding: '32px 28px',
               borderRadius: GLASS_RADII.heroCard,
-              ...getGlassSurfaceStyle(theme, 'elevated'),
+              ...getGlassSurfaceStyle(theme, 'elevated', effectiveReducedGlass),
               border: `2px dashed ${theme.accentFill}`,
               display: 'flex',
               flexDirection: 'column',
@@ -385,6 +639,17 @@ export function LiseuseSimulatorShell(): React.ReactElement {
     </div>
   );
 }
+
+const tabPanelStyle: React.CSSProperties = {
+  width: '25%',
+  flexShrink: 0,
+  height: '100%',
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  position: 'relative',
+  overflow: 'hidden',
+};
 
 export function App(): React.ReactElement {
   return (

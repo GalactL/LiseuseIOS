@@ -224,7 +224,7 @@ struct SandboxedWebBrowserView: View {
     let store: WebSourcesStore
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -241,7 +241,12 @@ struct SandboxedWebBrowserView: View {
     }
 
     private var palette: LiquidGlassPalette {
-        appearanceStore.palette
+        appearanceStore?.palette ?? .light
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
     }
 
     var body: some View {
@@ -319,8 +324,8 @@ struct SandboxedWebBrowserView: View {
             }
         }
         .tint(palette.accentFill)
-        .preferredColorScheme(appearanceStore.colorScheme)
-        .eyeProtectionOverlay(eyeProtection, isDarkSurface: appearanceStore.mode == .dark)
+        .preferredColorScheme(appearanceStore?.colorScheme ?? .light)
+        .eyeProtectionOverlay(eyeProtection, isDarkSurface: appearanceStore?.mode == .dark)
     }
 
     private func blockedDomainBanner(message: String, host: String?) -> some View {
@@ -363,7 +368,7 @@ struct SandboxedWebBrowserView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background {
-            if reduceTransparency {
+            if isReducedGlass {
                 palette.reducedTransparencyCardBg
             } else {
                 ZStack {
@@ -561,7 +566,7 @@ struct SandboxedWebBrowserView: View {
 
     @ViewBuilder
     private func barSurfaceBackground(tint: Color, reduced: Color) -> some View {
-        if reduceTransparency {
+        if isReducedGlass {
             reduced
         } else {
             ZStack {

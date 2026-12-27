@@ -4,8 +4,14 @@ import { IOSAlertDialog } from '../ios/IOSAlertDialog';
 import { useIPhoneOverlayPortal } from '../ios/IPhoneFrame';
 import { SFSymbol } from '../ios/SFSymbol';
 import { useModalAccessibility } from '../ios/useModalAccessibility';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
 import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
+import {
+  getGlassActivePillStyle,
+  getGlassHeaderStyle,
   getGlassSurfaceStyle,
   GLASS_RADII,
   type LiquidGlassThemeTokens,
@@ -41,6 +47,7 @@ export function LibraryScreen({
 }: LibraryScreenProps): React.ReactElement {
   const { state, openBook, toggleFavorite, setBookStatus, deleteBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const portalTarget = useIPhoneOverlayPortal();
 
   const [displayMode, setDisplayMode] = useState<LibraryDisplayMode>('grid');
@@ -102,7 +109,7 @@ export function LibraryScreen({
     width: 40,
     height: 40,
     borderRadius: GLASS_RADII.circleBtn,
-    ...getGlassSurfaceStyle(theme, 'nav'),
+    ...getGlassSurfaceStyle(theme, 'nav', reducedGlass),
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -110,6 +117,8 @@ export function LibraryScreen({
     padding: 0,
     flexShrink: 0,
   };
+
+  const activePillStyle = getGlassActivePillStyle(theme, reducedGlass);
 
   const bookMenuOverlay = liveMenuBook ? (
     <div
@@ -152,7 +161,7 @@ export function LibraryScreen({
           className="lg-glass-elevated"
           style={{
             borderRadius: GLASS_RADII.actionSheet,
-            ...getGlassSurfaceStyle(theme, 'elevated'),
+            ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
             overflow: 'hidden',
           }}
         >
@@ -317,7 +326,7 @@ export function LibraryScreen({
             width: '100%',
             minHeight: 50,
             borderRadius: GLASS_RADII.actionSheet,
-            ...getGlassSurfaceStyle(theme, 'elevated'),
+            ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
             fontSize: 16.5,
             fontWeight: 600,
             color: theme.accentText,
@@ -342,98 +351,101 @@ export function LibraryScreen({
         minHeight: 0,
       }}
     >
-      {/* Transparent Liquid Glass Navigation Header */}
-      <header
-        style={{
-          paddingTop: safeAreaTop + 6,
-          paddingLeft: 18,
-          paddingRight: 16,
-          paddingBottom: 8,
-          backgroundColor: 'transparent',
-          flexShrink: 0,
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 8,
-            minHeight: 44,
-          }}
-        >
-          <button
-            type="button"
-            className="lg-glass-nav lg-pressable"
-            aria-label="Gérer les étagères"
-            title="Gérer les étagères"
-            onClick={() => setIsShelvesOpen(true)}
-            style={{
-              ...navButtonStyle,
-              color: theme.textPrimary,
-            }}
-          >
-            <SFSymbol name="folder" size={19} color={theme.textPrimary} />
-          </button>
-
-          <button
-            type="button"
-            className="lg-glass-nav lg-pressable"
-            aria-label="Changer l'affichage"
-            title={
-              displayMode === 'grid' ? 'Passer en affichage liste' : 'Passer en affichage grille'
-            }
-            onClick={() => setDisplayMode((prev) => (prev === 'grid' ? 'list' : 'grid'))}
-            style={{
-              ...navButtonStyle,
-              color: theme.textPrimary,
-            }}
-          >
-            <SFSymbol
-              name={displayMode === 'grid' ? 'list.bullet' : 'square.grid.2x2'}
-              size={19}
-              color={theme.textPrimary}
-            />
-          </button>
-
-          <button
-            type="button"
-            className="lg-glass-nav lg-pressable"
-            aria-label="Importer un livre"
-            title="Importer un livre"
-            onClick={onTriggerLocalImport}
-            style={{
-              ...navButtonStyle,
-              color: theme.accentText,
-            }}
-          >
-            <SFSymbol name="plus" size={21} color={theme.accentText} strokeWidth={2.2} />
-          </button>
-        </div>
-
-        <h1
-          style={{
-            margin: '4px 0 2px',
-            fontSize: 32,
-            fontWeight: 700,
-            letterSpacing: '-0.028em',
-            lineHeight: 1.12,
-            color: theme.textPrimary,
-          }}
-        >
-          Bibliothèque
-        </h1>
-      </header>
-
-      {/* Main Scrollable Content */}
+      {/* Main Scrollable Content with Frosted Liquid Glass Sticky Header */}
       <div
         className="ios-scroll"
+        data-testid="library-scroll-container"
         style={{
           flex: 1,
           minHeight: 0,
           paddingBottom: 'var(--lg-tabbar-clearance, 104px)',
         }}
       >
+        {/* Frosted Liquid Glass Navigation Header */}
+        <header
+          className="lg-glass-header"
+          style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 15,
+            paddingTop: safeAreaTop + 6,
+            paddingLeft: 18,
+            paddingRight: 16,
+            paddingBottom: 10,
+            ...getGlassHeaderStyle(theme, reducedGlass),
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              gap: 8,
+              minHeight: 44,
+            }}
+          >
+            <button
+              type="button"
+              className="lg-glass-nav lg-pressable"
+              aria-label="Gérer les étagères"
+              title="Gérer les étagères"
+              onClick={() => setIsShelvesOpen(true)}
+              style={{
+                ...navButtonStyle,
+                color: theme.textPrimary,
+              }}
+            >
+              <SFSymbol name="folder" size={19} color={theme.textPrimary} />
+            </button>
+
+            <button
+              type="button"
+              className="lg-glass-nav lg-pressable"
+              aria-label="Changer l'affichage"
+              title={
+                displayMode === 'grid' ? 'Passer en affichage liste' : 'Passer en affichage grille'
+              }
+              onClick={() => setDisplayMode((prev) => (prev === 'grid' ? 'list' : 'grid'))}
+              style={{
+                ...navButtonStyle,
+                color: theme.textPrimary,
+              }}
+            >
+              <SFSymbol
+                name={displayMode === 'grid' ? 'list.bullet' : 'square.grid.2x2'}
+                size={19}
+                color={theme.textPrimary}
+              />
+            </button>
+
+            <button
+              type="button"
+              className="lg-glass-nav lg-pressable"
+              aria-label="Importer un livre"
+              title="Importer un livre"
+              onClick={onTriggerLocalImport}
+              style={{
+                ...navButtonStyle,
+                color: theme.accentText,
+              }}
+            >
+              <SFSymbol name="plus" size={21} color={theme.accentText} strokeWidth={2.2} />
+            </button>
+          </div>
+
+          <h1
+            style={{
+              margin: '4px 0 2px',
+              fontSize: 32,
+              fontWeight: 700,
+              letterSpacing: '-0.028em',
+              lineHeight: 1.12,
+              color: theme.textPrimary,
+            }}
+          >
+            Bibliothèque
+          </h1>
+        </header>
         {state.books.length === 0 ? (
           /* Empty Library State */
           <div
@@ -449,7 +461,7 @@ export function LibraryScreen({
               className="lg-glass-elevated"
               style={{
                 width: '100%',
-                ...getGlassSurfaceStyle(theme, 'elevated'),
+                ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
                 borderRadius: GLASS_RADII.heroCard,
                 padding: '28px 22px',
                 display: 'flex',
@@ -529,7 +541,7 @@ export function LibraryScreen({
                   textAlign: 'left',
                   padding: 14,
                   borderRadius: GLASS_RADII.heroCard,
-                  ...getGlassSurfaceStyle(theme, 'elevated'),
+                  ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
                   display: 'flex',
                   alignItems: 'center',
                   gap: 14,
@@ -655,6 +667,8 @@ export function LibraryScreen({
             {/* Horizontal Liquid Glass Filter Pills Strip */}
             <div
               className="ios-scroll-x"
+              data-horizontal-scroll="true"
+              data-testid="library-filter-strip"
               role="group"
               aria-label="Filtres de bibliothèque"
               style={{
@@ -684,20 +698,17 @@ export function LibraryScreen({
                             flexShrink: 0,
                             padding: '7px 14px',
                             borderRadius: GLASS_RADII.pill,
-                            border: '1px solid transparent',
-                            backgroundColor: theme.accentButtonBg,
-                            color: theme.accentButtonText,
+                            ...activePillStyle,
                             fontSize: 13,
                             fontWeight: 600,
                             cursor: 'pointer',
                             whiteSpace: 'nowrap',
-                            boxShadow: '0 4px 12px rgba(0, 102, 214, 0.28)',
                           }
                         : {
                             flexShrink: 0,
                             padding: '7px 14px',
                             borderRadius: GLASS_RADII.pill,
-                            ...getGlassSurfaceStyle(theme, 'card'),
+                            ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                             color: theme.textPrimary,
                             fontSize: 13,
                             fontWeight: 500,
@@ -740,20 +751,17 @@ export function LibraryScreen({
                                 flexShrink: 0,
                                 padding: '7px 14px',
                                 borderRadius: GLASS_RADII.pill,
-                                border: '1px solid transparent',
-                                backgroundColor: theme.accentButtonBg,
-                                color: theme.accentButtonText,
+                                ...activePillStyle,
                                 fontSize: 13,
                                 fontWeight: 600,
                                 cursor: 'pointer',
                                 whiteSpace: 'nowrap',
-                                boxShadow: '0 4px 12px rgba(0, 102, 214, 0.28)',
                               }
                             : {
                                 flexShrink: 0,
                                 padding: '7px 14px',
                                 borderRadius: GLASS_RADII.pill,
-                                ...getGlassSurfaceStyle(theme, 'card'),
+                                ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                                 color: theme.textPrimary,
                                 fontSize: 13,
                                 fontWeight: 500,
@@ -778,7 +786,7 @@ export function LibraryScreen({
                   marginTop: 8,
                   padding: '28px 20px',
                   borderRadius: GLASS_RADII.heroCard,
-                  ...getGlassSurfaceStyle(theme, 'elevated'),
+                  ...getGlassSurfaceStyle(theme, 'elevated', reducedGlass),
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
@@ -955,7 +963,7 @@ export function LibraryScreen({
                         gap: 12,
                         padding: 12,
                         borderRadius: GLASS_RADII.sectionCard,
-                        ...getGlassSurfaceStyle(theme, 'card'),
+                        ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
                       }}
                     >
                       <button

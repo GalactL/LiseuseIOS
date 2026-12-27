@@ -25,6 +25,7 @@ import {
   type Book,
   type Bookmark,
   type EPUBTypographySettings,
+  type LiseusePersistedState,
   type PDFDisplaySettings,
   type PendingDuplicateImport,
   type ReadingSession,
@@ -36,6 +37,7 @@ import {
 export const UNSUPPORTED_FORMAT_ERROR =
   'Format non pris en charge. Importez un fichier EPUB ou PDF.';
 export const SESSION_STORAGE_KEY = 'liseuse-windows-preview-session-v1';
+export const PREFERENCES_STORAGE_KEY = 'liseuse-windows-preview-prefs-v1';
 
 export interface LiseuseState {
   books: Book[];
@@ -48,6 +50,7 @@ export interface LiseuseState {
   pdfSettings: PDFDisplaySettings;
   brightness: number;
   appearanceMode: AppearanceMode;
+  reducedGlass: boolean;
   isEmptyMode: boolean;
   activeBookId: string | null;
   pendingDuplicate: PendingDuplicateImport | null;
@@ -113,6 +116,7 @@ export type LiseuseAction =
   | { type: 'UPDATE_PDF_SETTINGS'; patch: Partial<PDFDisplaySettings> }
   | { type: 'SET_BRIGHTNESS'; value: number }
   | { type: 'SET_APPEARANCE_MODE'; mode: AppearanceMode }
+  | { type: 'SET_REDUCED_GLASS'; enabled: boolean }
   | { type: 'TOGGLE_INTERNET_ARCHIVE' }
   | { type: 'ADD_WEB_SOURCE'; source: WebSource }
   | { type: 'UPDATE_WEB_SOURCE'; sourceId: string; patch: Partial<Omit<WebSource, 'id'>> }
@@ -147,6 +151,7 @@ export function createEmptyLiseuseState(): LiseuseState {
     pdfSettings: demoDefaults.pdfSettings,
     brightness: 1.0,
     appearanceMode: 'light',
+    reducedGlass: false,
     isEmptyMode: true,
     activeBookId: null,
     pendingDuplicate: null,
@@ -160,26 +165,13 @@ export function createInitialLiseuseState(referenceDate: Date = new Date()): Lis
   return {
     ...demo,
     appearanceMode: 'light',
+    reducedGlass: false,
     isEmptyMode: false,
     activeBookId: null,
     pendingDuplicate: null,
     lastError: null,
     isImporting: false,
   };
-}
-
-interface PersistedSessionPayload {
-  books: Array<Omit<Book, 'pdfData'>>;
-  shelves: Shelf[];
-  bookmarks: Bookmark[];
-  readingSessions: ReadingSession[];
-  webSources: WebSource[];
-  isInternetArchiveEnabled: boolean;
-  epubSettings: EPUBTypographySettings;
-  pdfSettings: PDFDisplaySettings;
-  brightness: number;
-  appearanceMode: AppearanceMode;
-  isEmptyMode: boolean;
 }
 
 function getSessionStorageSafe(): Storage | null {
@@ -193,7 +185,42 @@ function getSessionStorageSafe(): Storage | null {
   return null;
 }
 
+function getLocalStorageSafe(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function loadReducedGlassPreference(): boolean {
+  const storage = getLocalStorageSafe();
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(PREFERENCES_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<Pick<LiseusePersistedState, 'reducedGlass'>>;
+    return typeof parsed?.reducedGlass === 'boolean' ? parsed.reducedGlass : false;
+  } catch {
+    return false;
+  }
+}
+
+export function saveReducedGlassPreference(enabled: boolean): void {
+  const storage = getLocalStorageSafe();
+  if (!storage) return;
+  try {
+    storage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({ reducedGlass: Boolean(enabled) }));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
 function saveStateToSession(state: LiseuseState): void {
+  saveReducedGlassPreference(state.reducedGlass);
   const storage = getSessionStorageSafe();
   if (!storage) return;
   try {
@@ -206,7 +233,7 @@ function saveStateToSession(state: LiseuseState): void {
       return rest;
     });
 
-    const payload: PersistedSessionPayload = {
+    const payload: LiseusePersistedState = {
       books: serializableBooks,
       shelves: state.shelves,
       bookmarks: state.bookmarks,
@@ -217,6 +244,7 @@ function saveStateToSession(state: LiseuseState): void {
       pdfSettings: state.pdfSettings,
       brightness: state.brightness,
       appearanceMode: state.appearanceMode,
+      reducedGlass: state.reducedGlass,
       isEmptyMode: state.isEmptyMode,
     };
     storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
@@ -226,12 +254,13 @@ function saveStateToSession(state: LiseuseState): void {
 }
 
 export function loadStateFromSession(): LiseuseState | null {
+  const persistedReducedGlass = loadReducedGlassPreference();
   const storage = getSessionStorageSafe();
   if (!storage) return null;
   try {
     const raw = storage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedSessionPayload>;
+    const parsed = JSON.parse(raw) as Partial<LiseusePersistedState>;
     if (!parsed || !Array.isArray(parsed.books) || !Array.isArray(parsed.shelves)) {
       return null;
     }
@@ -262,6 +291,8 @@ export function loadStateFromSession(): LiseuseState | null {
       brightness:
         typeof parsed.brightness === 'number' ? clampBrightness(parsed.brightness) : 1.0,
       appearanceMode: parseAppearanceMode(parsed.appearanceMode),
+      reducedGlass:
+        typeof parsed.reducedGlass === 'boolean' ? parsed.reducedGlass : persistedReducedGlass,
       isEmptyMode: Boolean(parsed.isEmptyMode),
       activeBookId: null,
       pendingDuplicate: null,
@@ -274,12 +305,21 @@ export function loadStateFromSession(): LiseuseState | null {
 }
 
 export function clearSessionPersistence(): void {
-  const storage = getSessionStorageSafe();
-  if (!storage) return;
-  try {
-    storage.removeItem(SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore
+  const sessionStore = getSessionStorageSafe();
+  if (sessionStore) {
+    try {
+      sessionStore.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+  const localStore = getLocalStorageSafe();
+  if (localStore) {
+    try {
+      localStore.removeItem(PREFERENCES_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -291,13 +331,21 @@ export function liseuseReducer(state: LiseuseState, action: LiseuseAction): Lise
 
     case 'TOGGLE_EMPTY_MODE': {
       const next = state.isEmptyMode ? createInitialLiseuseState() : createEmptyLiseuseState();
-      return { ...next, appearanceMode: state.appearanceMode };
+      return {
+        ...next,
+        appearanceMode: state.appearanceMode,
+        reducedGlass: state.reducedGlass,
+      };
     }
 
     case 'SET_EMPTY_MODE': {
       if (action.empty === state.isEmptyMode) return state;
       const next = action.empty ? createEmptyLiseuseState() : createInitialLiseuseState();
-      return { ...next, appearanceMode: state.appearanceMode };
+      return {
+        ...next,
+        appearanceMode: state.appearanceMode,
+        reducedGlass: state.reducedGlass,
+      };
     }
 
     case 'SET_IMPORTING': {
@@ -667,6 +715,13 @@ export function liseuseReducer(state: LiseuseState, action: LiseuseAction): Lise
       };
     }
 
+    case 'SET_REDUCED_GLASS': {
+      return {
+        ...state,
+        reducedGlass: Boolean(action.enabled),
+      };
+    }
+
     case 'TOGGLE_INTERNET_ARCHIVE': {
       return {
         ...state,
@@ -830,6 +885,7 @@ export interface LiseuseStoreContextValue {
   setBrightness: (value: number) => void;
   setAppearanceMode: (mode: AppearanceMode) => void;
   toggleAppearanceMode: () => void;
+  setReducedGlass: (enabled: boolean) => void;
   toggleInternetArchive: () => void;
   addWebSource: (input: WebSourceInput) => void;
   updateWebSource: (sourceId: string, patch: Partial<Omit<WebSource, 'id'>>) => void;
@@ -859,6 +915,11 @@ export function LiseuseStoreProvider({
       if (!disablePersistence) {
         const restored = loadStateFromSession();
         if (restored) return restored;
+        const persistedReducedGlass = loadReducedGlassPreference();
+        return {
+          ...createInitialLiseuseState(),
+          reducedGlass: persistedReducedGlass,
+        };
       }
       return createInitialLiseuseState();
     }
@@ -1009,6 +1070,10 @@ export function LiseuseStoreProvider({
     });
   }, [state.appearanceMode]);
 
+  const setReducedGlass = useCallback((enabled: boolean) => {
+    dispatch({ type: 'SET_REDUCED_GLASS', enabled });
+  }, []);
+
   const toggleInternetArchive = useCallback(() => {
     dispatch({ type: 'TOGGLE_INTERNET_ARCHIVE' });
   }, []);
@@ -1106,6 +1171,7 @@ export function LiseuseStoreProvider({
       setBrightness,
       setAppearanceMode,
       toggleAppearanceMode,
+      setReducedGlass,
       toggleInternetArchive,
       addWebSource,
       updateWebSource,
@@ -1143,6 +1209,7 @@ export function LiseuseStoreProvider({
       setBrightness,
       setAppearanceMode,
       toggleAppearanceMode,
+      setReducedGlass,
       toggleInternetArchive,
       addWebSource,
       updateWebSource,
@@ -1166,4 +1233,32 @@ export function useLiseuseStore(): LiseuseStoreContextValue {
 export function useAppearanceTheme(): LiquidGlassThemeTokens {
   const { state } = useLiseuseStore();
   return LIQUID_GLASS_THEMES[state.appearanceMode];
+}
+
+export function useEffectiveReducedGlass(): boolean {
+  const { state } = useLiseuseStore();
+  const [osReducedTransparency, setOsReducedTransparency] = React.useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-reduced-transparency: reduce)');
+    const onChange = (event: MediaQueryListEvent) => {
+      setOsReducedTransparency(event.matches);
+    };
+    setOsReducedTransparency(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
+
+  return state.reducedGlass || osReducedTransparency;
 }

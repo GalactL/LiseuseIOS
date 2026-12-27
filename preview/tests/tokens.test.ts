@@ -9,13 +9,70 @@ import {
 import {
   GLASS_BLUR,
   GLASS_RADII,
+  getGlassActivePillStyle,
+  getGlassHeaderStyle,
   getGlassSurfaceStyle,
+  getReaderActivePillStyle,
   getReaderGlassStyle,
   getTabBarBottomOffset,
   getTabBarScrollClearance,
   LIQUID_GLASS_THEMES,
   READER_GLASS_THEMES,
 } from '../src/tokens/liquidGlassTokens';
+
+type RGB = [number, number, number];
+
+function parseColor(color: string): { rgb: RGB; alpha: number } {
+  const hex = color.trim();
+  if (hex.startsWith('#')) {
+    const clean = hex.slice(1);
+    return {
+      rgb: [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+      ],
+      alpha: 1,
+    };
+  }
+  const match = hex.match(
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*(?:\.\d+)?))?\s*\)$/i
+  );
+  if (!match) {
+    throw new Error(`Unsupported color format in contrast check: ${color}`);
+  }
+  return {
+    rgb: [Number(match[1]), Number(match[2]), Number(match[3])],
+    alpha: match[4] !== undefined ? Number(match[4]) : 1,
+  };
+}
+
+function compositeOver(fgColor: string, bgColor: string): RGB {
+  const fg = parseColor(fgColor);
+  const bg = parseColor(bgColor);
+  const a = fg.alpha;
+  return [
+    fg.rgb[0] * a + bg.rgb[0] * (1 - a),
+    fg.rgb[1] * a + bg.rgb[1] * (1 - a),
+    fg.rgb[2] * a + bg.rgb[2] * (1 - a),
+  ];
+}
+
+function relativeLuminance([r, g, b]: RGB): number {
+  const channel = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(fgRgb: RGB, bgRgb: RGB): number {
+  const l1 = relativeLuminance(fgRgb);
+  const l2 = relativeLuminance(bgRgb);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 describe('Editorial Design Tokens', () => {
   it('mirrors EditorialTheme.swift hex palette 1:1', () => {
@@ -204,5 +261,114 @@ describe('iOS Liquid Glass Design Tokens', () => {
     expect(sheetStyle.backdropFilter).toBe(GLASS_BLUR.strong);
     expect(sheetStyle.border).toBe(`1px solid ${READER_GLASS_THEMES.nuit.border}`);
     expect(sheetStyle.boxShadow).toContain(READER_GLASS_THEMES.nuit.insetHighlight);
+
+    // Crisp iOS 26 Liquid Glass blur ladder & reducedGlass mode
+    expect(GLASS_BLUR.subtle).toBe('blur(18px) saturate(165%)');
+    expect(GLASS_BLUR.regular).toBe('blur(26px) saturate(185%)');
+    expect(GLASS_BLUR.strong).toBe('blur(30px) saturate(190%)');
+    expect(GLASS_BLUR.badge).toBe('blur(14px) saturate(165%)');
+
+    const reducedCard = getGlassSurfaceStyle(LIQUID_GLASS_THEMES.light, 'card', true);
+    expect(reducedCard.backdropFilter).toBe('none');
+    expect(reducedCard.background).toBe(LIQUID_GLASS_THEMES.light.reducedTransparencyCardBg);
+
+    const headerGlass = getGlassHeaderStyle(LIQUID_GLASS_THEMES.dark, false);
+    expect(headerGlass.backdropFilter).toBe(GLASS_BLUR.regular);
+    const headerReduced = getGlassHeaderStyle(LIQUID_GLASS_THEMES.dark, true);
+    expect(headerReduced.backdropFilter).toBe('none');
+    expect(headerReduced.background).toBe(LIQUID_GLASS_THEMES.dark.reducedTransparencyNavBg);
+
+    const reducedReader = getReaderGlassStyle(READER_GLASS_THEMES.sepia, 'hud', true);
+    expect(reducedReader.backdropFilter).toBe('none');
+    expect(reducedReader.background).toBe(READER_GLASS_THEMES.sepia.reducedTransparencyBg);
+  });
+
+  it('maintains WCAG AA (>= 4.5:1) contrast across full Liquid Glass and reduced-glass surfaces in Light, Dark, and Reader themes', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const t = LIQUID_GLASS_THEMES[mode];
+      const surfaces: RGB[] = [
+        compositeOver(t.glassBg, t.canvasBg),
+        compositeOver(t.glassElevatedBg, t.canvasBg),
+        compositeOver(t.glassNavBg, t.canvasBg),
+        compositeOver(t.glassHeaderBg, t.canvasBg),
+        parseColor(t.reducedTransparencyCardBg).rgb,
+        parseColor(t.reducedTransparencyNavBg).rgb,
+      ];
+
+      for (const surfaceRgb of surfaces) {
+        expect(contrastRatio(parseColor(t.textPrimary).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(t.textSecondary).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(t.accentText).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(t.destructive).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(t.bookmarkGold).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      expect(
+        contrastRatio(parseColor(t.accentButtonText).rgb, parseColor(t.accentButtonBg).rgb)
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    for (const readerThemeId of ['papier', 'sepia', 'nuit'] as const) {
+      const rt = READER_GLASS_THEMES[readerThemeId];
+      const baseBg = READING_THEMES[readerThemeId].background;
+      const surfaces: RGB[] = [
+        compositeOver(rt.hudBg, baseBg),
+        compositeOver(rt.sheetBg, baseBg),
+        compositeOver(rt.cardBg, baseBg),
+        parseColor(rt.reducedTransparencyBg).rgb,
+      ];
+
+      for (const surfaceRgb of surfaces) {
+        expect(contrastRatio(parseColor(rt.textPrimary).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(rt.textSecondary).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(rt.accentText).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(rt.destructive).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseColor(rt.bookmarkAccent).rgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      expect(
+        contrastRatio(parseColor(rt.accentButtonText).rgb, parseColor(rt.accentButtonBg).rgb)
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('maintains WCAG AA (>= 4.5:1) contrast on every gradient stop of active glass pills in Light, Dark, and Reader themes', () => {
+    const extractRgbaStops = (gradient: unknown): string[] => {
+      expect(typeof gradient).toBe('string');
+      const matches = String(gradient).match(/rgba?\([^)]+\)/gi);
+      expect(matches && matches.length).toBeGreaterThanOrEqual(2);
+      return matches ?? [];
+    };
+
+    for (const mode of ['light', 'dark'] as const) {
+      const t = LIQUID_GLASS_THEMES[mode];
+      const pill = getGlassActivePillStyle(t, false);
+      const stops = extractRgbaStops(pill.background);
+      const backdrops = mode === 'light' ? [t.canvasBg, '#FFFFFF'] : [t.canvasBg, '#20232C'];
+      for (const stop of stops) {
+        for (const backdrop of backdrops) {
+          const composited = compositeOver(stop, backdrop);
+          expect(contrastRatio(parseColor(t.accentButtonText).rgb, composited)).toBeGreaterThanOrEqual(
+            4.5
+          );
+        }
+      }
+    }
+
+    for (const readerThemeId of ['papier', 'sepia', 'nuit'] as const) {
+      const rt = READER_GLASS_THEMES[readerThemeId];
+      const pill = getReaderActivePillStyle(rt, false);
+      const stops = extractRgbaStops(pill.background);
+      const baseBg = READING_THEMES[readerThemeId].background;
+      const backdrops = rt.isDark ? [baseBg, '#222220'] : [baseBg, '#FFFFFF'];
+      for (const stop of stops) {
+        for (const backdrop of backdrops) {
+          const composited = compositeOver(stop, backdrop);
+          expect(
+            contrastRatio(parseColor(rt.accentButtonText).rgb, composited)
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
   });
 });

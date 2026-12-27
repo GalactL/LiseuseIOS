@@ -21,8 +21,13 @@ struct ShelvesManagementSheet: View {
         appearanceStore?.palette ?? .light
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
+    }
+
     private var rowBackgroundColor: Color {
-        reduceTransparency ? palette.reducedTransparencyCardBg : palette.glassTint
+        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassTint
     }
 
     private var canCreateShelf: Bool {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useLiseuseStore } from '../store/useLiseuseStore';
+import { useEffectiveReducedGlass, useLiseuseStore } from '../store/useLiseuseStore';
 import {
   EPUB_TYPOGRAPHY_LIMITS,
   READING_THEME_ORDER,
@@ -30,6 +30,7 @@ export function EPUBTypographySettingsSheet({
   onClose,
 }: EPUBTypographySettingsSheetProps): React.ReactElement | null {
   const { state, updateEpubSettings, increaseFontSize, decreaseFontSize } = useLiseuseStore();
+  const reducedGlass = useEffectiveReducedGlass();
   const settings = state.epubSettings;
   const theme = READING_THEMES[settings.theme];
   const readerGlass = READER_GLASS_THEMES[theme.id];
@@ -74,6 +75,7 @@ export function EPUBTypographySettingsSheet({
             gap: 20,
             '--lg-focus-ring': readerGlass.accentText,
             '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+            '--lg-reader-fallback-border': readerGlass.hairline,
           } as React.CSSProperties
         }
       >
@@ -178,7 +180,7 @@ export function EPUBTypographySettingsSheet({
                           minHeight: 42,
                           padding: '8px 6px',
                           borderRadius: 14,
-                          ...getReaderGlassStyle(readerGlass, 'card'),
+                          ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
                           color: readerGlass.textPrimary,
                           fontFamily: spec.cssFontFamily,
                           fontSize: 13.5,
@@ -226,7 +228,7 @@ export function EPUBTypographySettingsSheet({
               gap: 10,
               padding: '10px 12px',
               borderRadius: 16,
-              ...getReaderGlassStyle(readerGlass, 'card'),
+              ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
             }}
           >
             <button

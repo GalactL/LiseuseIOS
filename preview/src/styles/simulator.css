@@ -84,13 +84,83 @@ select:focus-visible,
   transform: scale(0.97);
 }
 
-/* Liquid Glass surface hooks for reduced-transparency fallback */
+/* Liquid Glass surface hooks & crystalline specular sheen */
 .lg-glass,
 .lg-glass-elevated,
 .lg-glass-nav,
+.lg-glass-header,
 .lg-glass-reader {
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
+}
+
+.lg-glass-nav,
+.lg-glass-elevated {
+  position: relative;
+}
+
+/* Specular liquid bubble lens inside floating 4-button bottom tab bar */
+.lg-tab-bubble-lens {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 28px;
+  overflow: hidden;
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease;
+  will-change: transform;
+}
+
+.lg-tab-bubble-lens::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0.14) 38%,
+    rgba(255, 255, 255, 0) 64%
+  );
+  pointer-events: none;
+}
+
+[data-appearance="dark"] .lg-tab-bubble-lens::before {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(130, 215, 255, 0.12) 38%,
+    rgba(255, 255, 255, 0) 64%
+  );
+}
+
+.lg-tab-bubble-slide {
+  transform: scale(1.06);
+}
+
+@keyframes lg-bubble-bloom {
+  0% {
+    transform: scale(0.94);
+    filter: brightness(1.04);
+  }
+  52% {
+    transform: scale(1.1);
+    filter: brightness(1.1);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.lg-tab-bubble-bloom {
+  animation: lg-bubble-bloom 280ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+
+/* Continuous 4-tab sliding viewport track */
+.lg-tab-track {
+  will-change: transform;
 }
 
 /* Authentic iOS UISlider styling with Apple Blue progress fill */
@@ -279,19 +349,19 @@ input[type="range"].ios-slider::-moz-range-thumb {
 }
 
 .pdf-anim-slide-next {
-  animation: pdfPageSlideNext 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pdfPageSlideNext 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pdf-anim-slide-prev {
-  animation: pdfPageSlidePrev 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pdfPageSlidePrev 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pdf-anim-curl-next {
-  animation: pdfPageCurlNext 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pdfPageCurlNext 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pdf-anim-curl-prev {
-  animation: pdfPageCurlPrev 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: pdfPageCurlPrev 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes iosFadeIn {
@@ -323,14 +393,54 @@ input[type="range"].ios-slider::-moz-range-thumb {
   }
 }
 
+/* Reduced Glass ("peu glass") explicit toggle + OS prefers-reduced-transparency */
+[data-reduced-glass="true"] .lg-glass,
+[data-reduced-glass="true"] .lg-glass-elevated,
+[data-reduced-glass="true"] .lg-glass-nav,
+[data-reduced-glass="true"] .lg-glass-header,
+[data-reduced-glass="true"] .lg-glass-reader,
+[data-reduced-glass="true"] .lg-tab-bubble-lens {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-color: var(--lg-fallback-border) !important;
+}
+
+[data-reduced-glass="true"] .lg-tab-bubble-lens::before {
+  display: none !important;
+}
+
+[data-reduced-glass="true"] .lg-glass {
+  background: var(--lg-fallback-card) !important;
+}
+
+[data-reduced-glass="true"] .lg-glass-elevated {
+  background: var(--lg-fallback-elevated) !important;
+}
+
+[data-reduced-glass="true"] .lg-glass-nav,
+[data-reduced-glass="true"] .lg-glass-header {
+  background: var(--lg-fallback-nav) !important;
+}
+
+[data-reduced-glass="true"] .lg-glass-reader {
+  background: var(--lg-reader-fallback, var(--lg-fallback-card)) !important;
+  border-color: var(--lg-reader-fallback-border, var(--lg-fallback-border)) !important;
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .lg-glass,
   .lg-glass-elevated,
   .lg-glass-nav,
-  .lg-glass-reader {
+  .lg-glass-header,
+  .lg-glass-reader,
+  .lg-tab-bubble-lens {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     border-color: var(--lg-fallback-border) !important;
+  }
+
+  .lg-tab-bubble-lens::before {
+    display: none !important;
   }
 
   .lg-glass {
@@ -341,12 +451,14 @@ input[type="range"].ios-slider::-moz-range-thumb {
     background: var(--lg-fallback-elevated) !important;
   }
 
-  .lg-glass-nav {
+  .lg-glass-nav,
+  .lg-glass-header {
     background: var(--lg-fallback-nav) !important;
   }
 
   .lg-glass-reader {
     background: var(--lg-reader-fallback, var(--lg-fallback-card)) !important;
+    border-color: var(--lg-reader-fallback-border, var(--lg-fallback-border)) !important;
   }
 }
 
@@ -357,8 +469,20 @@ input[type="range"].ios-slider::-moz-range-thumb {
   .pdf-anim-curl-prev,
   .lg-sheet-rise,
   .lg-alert-pop,
-  .lg-fade-in {
+  .lg-fade-in,
+  .lg-tab-bubble-bloom {
     animation: none !important;
+  }
+
+  .lg-tab-bubble-slider,
+  .lg-tab-bubble-slide,
+  .lg-tab-bubble-lens,
+  .lg-tab-track {
+    transition: none !important;
+  }
+
+  .lg-tab-bubble-slide {
+    transform: none !important;
   }
 
   .lg-pressable,

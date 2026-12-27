@@ -47,6 +47,7 @@ final class LibraryStore {
     private(set) var readerPreferences: ReaderPreferences = .default
     var selectedFilter: LibraryStatusFilter = .all
     var selectedShelfID: UUID? = nil
+    var searchQuery: String = ""
     var displayMode: LibraryDisplayMode = .grid
     var selectedBookToOpen: Book? = nil
     var pendingDuplicate: PendingDuplicateImport? = nil
@@ -125,14 +126,32 @@ final class LibraryStore {
             .first
     }
 
+    var hasActiveSearchOrFilter: Bool {
+        selectedFilter != .all
+            || selectedShelfID != nil
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func resetFilters() {
+        selectedFilter = .all
+        selectedShelfID = nil
+        searchQuery = ""
+    }
+
     var filteredBooks: [Book] {
-        books
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return books
             .filter { book in
                 guard selectedFilter.matches(book) else {
                     return false
                 }
-                if let selectedShelfID {
-                    return book.shelfIDs.contains(selectedShelfID)
+                if let selectedShelfID, !book.shelfIDs.contains(selectedShelfID) {
+                    return false
+                }
+                if !trimmedQuery.isEmpty,
+                   !Self.matchesSearchQuery(trimmedQuery, in: book) {
+                    return false
                 }
                 return true
             }
@@ -923,7 +942,9 @@ final class LibraryStore {
         bookmarks = []
         readingSessions = []
         readerPreferences = .default
+        selectedFilter = .all
         selectedShelfID = nil
+        searchQuery = ""
         selectedBookToOpen = nil
         pendingDuplicate = nil
         vault = nil
@@ -1031,6 +1052,37 @@ final class LibraryStore {
         }
 
         return firstComponent.hasSuffix("-Inbox") && firstComponent.count > "-Inbox".count
+    }
+
+    private static func matchesSearchQuery(_ trimmedQuery: String, in book: Book) -> Bool {
+        if book.title.localizedStandardContains(trimmedQuery) {
+            return true
+        }
+        if let author = book.author, author.localizedStandardContains(trimmedQuery) {
+            return true
+        }
+
+        let foldedQuery = trimmedQuery.folding(
+            options: [.diacriticInsensitive, .caseInsensitive],
+            locale: .current
+        )
+        guard !foldedQuery.isEmpty else {
+            return true
+        }
+        if book.title.folding(
+            options: [.diacriticInsensitive, .caseInsensitive],
+            locale: .current
+        ).contains(foldedQuery) {
+            return true
+        }
+        if let author = book.author,
+           author.folding(
+               options: [.diacriticInsensitive, .caseInsensitive],
+               locale: .current
+           ).contains(foldedQuery) {
+            return true
+        }
+        return false
     }
 
     private static func normalizedBookmarkExcerpt(_ raw: String?) -> String? {

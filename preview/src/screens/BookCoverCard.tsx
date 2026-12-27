@@ -1,6 +1,6 @@
 import React from 'react';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useAppearanceTheme } from '../store/useLiseuseStore';
+import { useAppearanceTheme, useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import { GLASS_BLUR, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import type { Book } from '../types/models';
 
@@ -24,6 +24,7 @@ export function BookCoverCard({
   height,
 }: BookCoverCardProps): React.ReactElement {
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const cornerRadius = isCompact ? GLASS_RADII.coverCompact : GLASS_RADII.cover;
   const formatLabel = book.format.toUpperCase();
 
@@ -138,11 +139,13 @@ export function BookCoverCard({
             width: isCompact ? 20 : 26,
             height: isCompact ? 20 : 26,
             borderRadius: '50%',
-            backgroundColor: theme.glassNavBg,
-            backdropFilter: GLASS_BLUR.badge,
-            WebkitBackdropFilter: GLASS_BLUR.badge,
-            border: `1px solid ${theme.glassBorder}`,
-            boxShadow: theme.insetHighlight,
+            backgroundColor: reducedGlass ? theme.reducedTransparencyNavBg : theme.glassNavBg,
+            backdropFilter: reducedGlass ? 'none' : GLASS_BLUR.badge,
+            WebkitBackdropFilter: reducedGlass ? 'none' : GLASS_BLUR.badge,
+            border: `1px solid ${
+              reducedGlass ? theme.reducedTransparencyBorder : theme.glassBorder
+            }`,
+            boxShadow: reducedGlass ? 'none' : theme.insetHighlight,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -167,10 +170,12 @@ export function BookCoverCard({
             right: isCompact ? 4 : 8,
             padding: '3px 7px',
             borderRadius: GLASS_RADII.pill,
-            backgroundColor: theme.coverBadgeBg,
-            backdropFilter: GLASS_BLUR.badge,
-            WebkitBackdropFilter: GLASS_BLUR.badge,
-            border: `1px solid ${theme.coverBadgeBorder}`,
+            backgroundColor: reducedGlass ? theme.reducedTransparencyNavBg : theme.coverBadgeBg,
+            backdropFilter: reducedGlass ? 'none' : GLASS_BLUR.badge,
+            WebkitBackdropFilter: reducedGlass ? 'none' : GLASS_BLUR.badge,
+            border: `1px solid ${
+              reducedGlass ? theme.reducedTransparencyBorder : theme.coverBadgeBorder
+            }`,
             color: theme.coverBadgeText,
             fontFamily: 'var(--font-ios-mono)',
             fontSize: 11,

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useAppearanceTheme } from '../store/useLiseuseStore';
+import { useAppearanceTheme, useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import type { ReadingThemeTokens } from '../tokens/editorialTokens';
 import {
   GLASS_MOTION,
@@ -38,6 +38,7 @@ export function IOSBottomSheet({
   children,
 }: IOSBottomSheetProps): React.ReactElement | React.ReactPortal | null {
   const appTheme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
   const portalTarget = useIPhoneOverlayPortal();
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -56,8 +57,8 @@ export function IOSBottomSheet({
 
   const readerGlass = theme ? READER_GLASS_THEMES[theme.id] : null;
   const surfaceStyle = readerGlass
-    ? getReaderGlassStyle(readerGlass, 'sheet')
-    : getGlassSurfaceStyle(appTheme, 'elevated');
+    ? getReaderGlassStyle(readerGlass, 'sheet', reducedGlass)
+    : getGlassSurfaceStyle(appTheme, 'elevated', reducedGlass);
   const { border: surfaceBorder, ...sheetSurfaceRest } = surfaceStyle;
   const surfaceClassName = readerGlass ? 'lg-glass-reader' : 'lg-glass-elevated';
   const fg = readerGlass ? readerGlass.textPrimary : appTheme.textPrimary;
@@ -152,7 +153,10 @@ export function IOSBottomSheet({
                 ? `iosSheetRise ${GLASS_MOTION.sheetSpring}`
                 : undefined,
             ...(readerGlass
-              ? { '--lg-reader-fallback': readerGlass.reducedTransparencyBg }
+              ? {
+                  '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+                  '--lg-reader-fallback-border': readerGlass.hairline,
+                }
               : {}),
           } as React.CSSProperties
         }

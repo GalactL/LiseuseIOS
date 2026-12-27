@@ -21,6 +21,8 @@ export interface SimulatorToolbarProps {
   onSelectOrientation: (orientation: DeviceOrientation) => void;
   appearanceMode: AppearanceMode;
   onSelectAppearanceMode: (mode: AppearanceMode) => void;
+  reducedGlass: boolean;
+  onSetReducedGlass: (enabled: boolean) => void;
   isEmptyMode: boolean;
   onToggleEmptyMode: () => void;
   onTriggerImport: () => void;
@@ -38,6 +40,8 @@ export function SimulatorToolbar({
   onSelectOrientation,
   appearanceMode,
   onSelectAppearanceMode,
+  reducedGlass,
+  onSetReducedGlass,
   isEmptyMode,
   onToggleEmptyMode,
   onTriggerImport,
@@ -49,14 +53,17 @@ export function SimulatorToolbar({
 
   return (
     <header
+      className="lg-glass"
       aria-label="Barre de contrôle du simulateur iPhone"
       style={{
         width: '100%',
         padding: '10px 16px',
-        backgroundColor: theme.studioToolbarBg,
-        backdropFilter: GLASS_BLUR.subtle,
-        WebkitBackdropFilter: GLASS_BLUR.subtle,
-        borderBottom: `1px solid ${theme.hairline}`,
+        backgroundColor: reducedGlass ? theme.studioToolbarSolid : theme.studioToolbarBg,
+        backdropFilter: reducedGlass ? 'none' : GLASS_BLUR.subtle,
+        WebkitBackdropFilter: reducedGlass ? 'none' : GLASS_BLUR.subtle,
+        borderBottom: `1px solid ${
+          reducedGlass ? theme.reducedTransparencyBorder : theme.hairline
+        }`,
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
@@ -145,6 +152,39 @@ export function SimulatorToolbar({
         })}
       </div>
 
+      {/* Quick Reduced Glass ("peu glass") Toggle Pill */}
+      <button
+        type="button"
+        data-testid="toolbar-reduced-glass-toggle"
+        className={reducedGlass ? 'lg-pressable' : 'lg-glass lg-pressable'}
+        aria-pressed={reducedGlass}
+        aria-label="Effet verre réduit"
+        onClick={() => onSetReducedGlass(!reducedGlass)}
+        style={{
+          padding: '6px 12px',
+          borderRadius: GLASS_RADII.pill,
+          border: `1px solid ${
+            reducedGlass ? theme.reducedTransparencyBorder : theme.glassBorder
+          }`,
+          backgroundColor: reducedGlass ? theme.reducedTransparencyCardBg : theme.glassBg,
+          boxShadow: reducedGlass
+            ? 'none'
+            : theme.mode === 'light'
+              ? `${theme.insetHighlight}, 0 1px 4px rgba(15, 23, 42, 0.06)`
+              : `${theme.insetHighlight}, 0 2px 8px rgba(0, 0, 0, 0.30)`,
+          color: reducedGlass ? theme.accentText : theme.textPrimary,
+          fontSize: 12,
+          fontWeight: 600,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span>{reducedGlass ? 'Verre : Réduit' : 'Verre : Complet'}</span>
+      </button>
+
       {/* Library State Toggle */}
       <div role="group" aria-label="État de la bibliothèque" style={groupStyle}>
         <button
@@ -208,15 +248,19 @@ export function SimulatorToolbar({
 
         <button
           type="button"
-          className="lg-pressable"
+          data-testid="toolbar-reset-demo"
+          className="lg-glass lg-pressable"
           onClick={onResetDemo}
           style={{
             padding: '6px 12px',
             borderRadius: GLASS_RADII.pill,
-            border: `1px solid ${theme.glassBorder}`,
-            backgroundColor: theme.glassBg,
-            boxShadow:
-              theme.mode === 'light'
+            border: `1px solid ${
+              reducedGlass ? theme.reducedTransparencyBorder : theme.glassBorder
+            }`,
+            backgroundColor: reducedGlass ? theme.reducedTransparencyCardBg : theme.glassBg,
+            boxShadow: reducedGlass
+              ? 'none'
+              : theme.mode === 'light'
                 ? `${theme.insetHighlight}, 0 1px 3px rgba(15, 23, 42, 0.06)`
                 : `${theme.insetHighlight}, 0 2px 6px rgba(0, 0, 0, 0.28)`,
             color: theme.textPrimary,

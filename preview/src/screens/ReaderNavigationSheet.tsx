@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { SFSymbol } from '../ios/SFSymbol';
+import { useEffectiveReducedGlass } from '../store/useLiseuseStore';
 import type { ReadingThemeTokens } from '../tokens/editorialTokens';
 import {
   GLASS_RADII,
@@ -48,6 +49,7 @@ export function ReaderNavigationSheet({
   onDeleteBookmark,
 }: ReaderNavigationSheetProps): React.ReactElement | null {
   const [selectedTab, setSelectedTab] = useState<ReaderNavigationTab>(initialTab);
+  const reducedGlass = useEffectiveReducedGlass();
   const readerGlass = READER_GLASS_THEMES[theme.id];
 
   useEffect(() => {
@@ -99,6 +101,7 @@ export function ReaderNavigationSheet({
             minHeight: 0,
             '--lg-focus-ring': readerGlass.accentText,
             '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+            '--lg-reader-fallback-border': readerGlass.hairline,
           } as React.CSSProperties
         }
       >
@@ -164,6 +167,7 @@ export function ReaderNavigationSheet({
           outlineItems.length === 0 ? (
             <EmptyCard
               readerGlass={readerGlass}
+              reducedGlass={reducedGlass}
               icon="list.bullet.indent"
               title="Aucun sommaire disponible"
               description="Ce livre ne contient pas de table des matières intégrée."
@@ -255,6 +259,7 @@ export function ReaderNavigationSheet({
         ) : bookmarks.length === 0 ? (
           <EmptyCard
             readerGlass={readerGlass}
+            reducedGlass={reducedGlass}
             icon="bookmark"
             title="Aucun marque-page"
             description="Touchez l'icône marque-page dans la barre supérieure pour enregistrer un passage."
@@ -276,7 +281,7 @@ export function ReaderNavigationSheet({
                   className="lg-glass-reader"
                   style={{
                     borderRadius: 16,
-                    ...getReaderGlassStyle(readerGlass, 'card'),
+                    ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
                     padding: '12px 12px 12px 14px',
                     display: 'flex',
                     alignItems: 'flex-start',
@@ -383,11 +388,13 @@ export function ReaderNavigationSheet({
 
 function EmptyCard({
   readerGlass,
+  reducedGlass,
   icon,
   title,
   description,
 }: {
   readerGlass: ReaderGlassTokens;
+  reducedGlass: boolean;
   icon: 'list.bullet.indent' | 'bookmark';
   title: string;
   description: string;
@@ -399,7 +406,7 @@ function EmptyCard({
         style={{
           width: '100%',
           borderRadius: GLASS_RADII.sectionCard,
-          ...getReaderGlassStyle(readerGlass, 'card'),
+          ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
           padding: '24px 18px',
           display: 'flex',
           flexDirection: 'column',

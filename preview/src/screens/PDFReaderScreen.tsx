@@ -2,15 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SFSymbol } from '../ios/SFSymbol';
 import type { SafeAreaInsets } from '../ios/IPhoneFrame';
 import { renderPdfPageToCanvas } from '../parsers/pdfParser';
-import { useLiseuseStore } from '../store/useLiseuseStore';
+import { useEffectiveReducedGlass, useLiseuseStore } from '../store/useLiseuseStore';
 import { EDITORIAL_PALETTE, READING_THEMES } from '../tokens/editorialTokens';
 import {
   GLASS_RADII,
   READER_GLASS_THEMES,
+  getReaderActivePillStyle,
   getReaderGlassStyle,
 } from '../tokens/liquidGlassTokens';
 import type { Book, Bookmark, ReaderOutlineItem } from '../types/models';
 import type { BookSearchResult } from '../utils/bookSearch';
+import {
+  createReaderTapResolver,
+  DEFAULT_DOUBLE_TAP_MAX_DISTANCE_PX,
+  DEFAULT_DOUBLE_TAP_WINDOW_MS,
+  type ReaderTapAction,
+  type ReaderTapResolver,
+} from '../utils/readerTapResolver';
 import { BookSearchSheet } from './BookSearchSheet';
 import { PDFDisplaySettingsSheet } from './PDFDisplaySettingsSheet';
 import { ReaderNavigationSheet, type ReaderNavigationTab } from './ReaderNavigationSheet';
@@ -49,6 +57,7 @@ export function PDFReaderScreen({
   } = useLiseuseStore();
 
   const settings = state.pdfSettings;
+  const reducedGlass = useEffectiveReducedGlass();
   const theme = READING_THEMES[settings.theme];
   const readerGlass = READER_GLASS_THEMES[settings.theme];
   const pageCount = Math.max(1, book.pageCount);
@@ -75,8 +84,6 @@ export function PDFReaderScreen({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const openedAtRef = useRef<number>(Date.now());
-  const lastTapTimeRef = useRef<number>(0);
-  const singleTapTimerRef = useRef<number | null>(null);
   const brightnessTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -91,15 +98,26 @@ export function PDFReaderScreen({
     startPanY: number;
     inLeftEdge: boolean;
     rectLeft: number;
+    rectTop: number;
     rectWidth: number;
     rectHeight: number;
   } | null>(null);
+
+  const tapActionRef = useRef<(action: ReaderTapAction) => void>(() => {});
+  const tapResolverRef = useRef<ReaderTapResolver | null>(null);
+  if (tapResolverRef.current === null) {
+    tapResolverRef.current = createReaderTapResolver({
+      doubleTapWindowMs: DEFAULT_DOUBLE_TAP_WINDOW_MS,
+      maxDistancePx: DEFAULT_DOUBLE_TAP_MAX_DISTANCE_PX,
+      onAction: (action) => tapActionRef.current(action),
+    });
+  }
 
   const bookBookmarks = bookmarksForBook(book.id);
 
   useEffect(() => {
     return () => {
-      if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+      tapResolverRef.current?.cancel();
       if (brightnessTimerRef.current) window.clearTimeout(brightnessTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
@@ -188,6 +206,16 @@ export function PDFReaderScreen({
     }
   }, [currentPageIndex, goToPage]);
 
+  tapActionRef.current = (action: ReaderTapAction) => {
+    if (action === 'prev') {
+      goPrevPage();
+    } else if (action === 'next') {
+      goNextPage();
+    } else if (action === 'toggleHUD') {
+      setIsHUDVisible((v) => !v);
+    }
+  };
+
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -230,19 +258,13 @@ export function PDFReaderScreen({
     toastTimerRef.current = window.setTimeout(() => setBookmarkToast(null), 2600);
   };
 
-  const toggleDoubleTapZoom = () => {
-    setZoom((z) => {
-      if (z > 1.05) {
-        setPan({ x: 0, y: 0 });
-        return 1;
-      }
-      return 2.2;
-    });
-  };
-
-  // Pointer gestures: double-tap zoom, pan while zoomed, swipe page turn, left-edge brightness
+  // Pointer gestures: fast 150ms tap resolver (double-tap toggles HUD everywhere, even zoomed),
+  // pan while zoomed, swipe page turn, left-edge brightness
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, input')) return;
+    if ((e.target as HTMLElement).closest('button, input')) {
+      tapResolverRef.current?.cancel();
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     gestureRef.current = {
@@ -255,6 +277,7 @@ export function PDFReaderScreen({
       startPanY: pan.y,
       inLeftEdge: localX <= 36,
       rectLeft: rect.left,
+      rectTop: rect.top,
       rectWidth: Math.max(1, rect.width),
       rectHeight: Math.max(1, rect.height),
     };
@@ -270,10 +293,13 @@ export function PDFReaderScreen({
     if (g.mode === 'pending') {
       if (zoom > 1.05 && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
         g.mode = 'pan';
+        tapResolverRef.current?.cancel();
       } else if (g.inLeftEdge && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.2) {
         g.mode = 'brightness';
+        tapResolverRef.current?.cancel();
       } else if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
         g.mode = 'swipe';
+        tapResolverRef.current?.cancel();
       } else {
         return;
       }
@@ -295,6 +321,14 @@ export function PDFReaderScreen({
     }
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (gestureRef.current) {
+      gestureRef.current = null;
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    tapResolverRef.current?.cancel();
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const g = gestureRef.current;
     if (!g) return;
@@ -305,20 +339,12 @@ export function PDFReaderScreen({
     const elapsed = Math.max(1, Date.now() - g.startTime);
 
     if (g.mode === 'brightness' || g.mode === 'pan') {
-      if (singleTapTimerRef.current !== null) {
-        window.clearTimeout(singleTapTimerRef.current);
-        singleTapTimerRef.current = null;
-      }
-      lastTapTimeRef.current = 0;
+      tapResolverRef.current?.cancel();
       return;
     }
 
     if (g.mode === 'swipe' && zoom <= 1.05) {
-      if (singleTapTimerRef.current !== null) {
-        window.clearTimeout(singleTapTimerRef.current);
-        singleTapTimerRef.current = null;
-      }
-      lastTapTimeRef.current = 0;
+      tapResolverRef.current?.cancel();
       const velocity = Math.abs(dx) / elapsed;
       if (dx < -40 || (dx < -18 && velocity > 0.35)) {
         goNextPage();
@@ -328,45 +354,20 @@ export function PDFReaderScreen({
       return;
     }
 
-    // Tap detection (double-tap toggles 2.2x zoom; single tap deferred ~220ms so double-tap cancels it)
-    const now = Date.now();
-    const relX = (e.clientX - g.rectLeft) / g.rectWidth;
-
-    if (now - lastTapTimeRef.current < 280) {
-      lastTapTimeRef.current = 0;
-      if (singleTapTimerRef.current !== null) {
-        window.clearTimeout(singleTapTimerRef.current);
-        singleTapTimerRef.current = null;
-      }
-      toggleDoubleTapZoom();
-      return;
-    }
-
-    lastTapTimeRef.current = now;
-    if (singleTapTimerRef.current !== null) {
-      window.clearTimeout(singleTapTimerRef.current);
-      singleTapTimerRef.current = null;
-    }
-
-    const shouldTurnPrev = relX < 0.25 && zoom <= 1.05;
-    const shouldTurnNext = relX > 0.75 && zoom <= 1.05;
-
-    singleTapTimerRef.current = window.setTimeout(() => {
-      singleTapTimerRef.current = null;
-      lastTapTimeRef.current = 0;
-      if (shouldTurnPrev) {
-        goPrevPage();
-      } else if (shouldTurnNext) {
-        goNextPage();
-      } else {
-        setIsHUDVisible((v) => !v);
-      }
-    }, 220);
+    // Fast 150ms tap resolver: left <25% = prev (unzoomed), right >75% = next (unzoomed),
+    // center = neutral, double-tap anywhere (even zoomed) = toggleHUD immediately.
+    tapResolverRef.current?.registerTap({
+      x: e.clientX - g.rectLeft,
+      y: e.clientY - g.rectTop,
+      containerWidth: g.rectWidth,
+      isZoomed: zoom > 1.05,
+    });
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
+    tapResolverRef.current?.cancel();
     setZoom((prev) => {
       const next = Math.min(Math.max(prev - e.deltaY * 0.005, 1), 3);
       if (next <= 1.02) {
@@ -432,6 +433,7 @@ export function PDFReaderScreen({
           transition: 'background-color 200ms ease, color 200ms ease',
           '--lg-focus-ring': readerGlass.accentText,
           '--lg-reader-fallback': readerGlass.reducedTransparencyBg,
+          '--lg-reader-fallback-border': readerGlass.hairline,
         } as React.CSSProperties
       }
     >
@@ -441,7 +443,7 @@ export function PDFReaderScreen({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onWheel={handleWheel}
         style={{
           flex: 1,
@@ -673,7 +675,7 @@ export function PDFReaderScreen({
             zIndex: 52,
             padding: '6px 12px',
             borderRadius: GLASS_RADII.pill,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             color: readerGlass.textPrimary,
             fontSize: 12,
             fontWeight: 600,
@@ -702,7 +704,7 @@ export function PDFReaderScreen({
             gap: 10,
             padding: '8px 14px',
             borderRadius: GLASS_RADII.pill,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             pointerEvents: 'none',
           }}
         >
@@ -755,7 +757,7 @@ export function PDFReaderScreen({
             gap: 10,
             padding: '8px 14px',
             borderRadius: GLASS_RADII.pill,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             whiteSpace: 'nowrap',
             transition: 'bottom 200ms ease',
           }}
@@ -826,7 +828,7 @@ export function PDFReaderScreen({
             gap: 4,
             padding: '4px 6px',
             borderRadius: GLASS_RADII.hudCapsule,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
           }}
         >
           <button
@@ -910,7 +912,7 @@ export function PDFReaderScreen({
             pointerEvents: isHUDVisible ? 'auto' : 'none',
             padding: '10px 16px 12px',
             borderRadius: GLASS_RADII.hudCapsule,
-            ...getReaderGlassStyle(readerGlass, 'hud'),
+            ...getReaderGlassStyle(readerGlass, 'hud', reducedGlass),
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -963,7 +965,9 @@ export function PDFReaderScreen({
 
             <button
               type="button"
-              className="lg-pressable"
+              className={
+                settings.autoCropMargins ? 'lg-pressable' : 'lg-glass-reader lg-pressable'
+              }
               aria-label="Recadrage automatique des marges"
               aria-pressed={settings.autoCropMargins}
               onClick={() =>
@@ -974,17 +978,14 @@ export function PDFReaderScreen({
                 minHeight: 32,
                 padding: '5px 12px',
                 borderRadius: GLASS_RADII.pill,
-                border: settings.autoCropMargins
-                  ? '1px solid transparent'
-                  : `1px solid ${readerGlass.border}`,
-                backgroundColor: settings.autoCropMargins
-                  ? readerGlass.accentButtonBg
-                  : readerGlass.cardBg,
-                color: settings.autoCropMargins
-                  ? readerGlass.accentButtonText
-                  : readerGlass.textPrimary,
+                ...(settings.autoCropMargins
+                  ? getReaderActivePillStyle(readerGlass, reducedGlass)
+                  : {
+                      ...getReaderGlassStyle(readerGlass, 'card', reducedGlass),
+                      color: readerGlass.textPrimary,
+                    }),
                 fontSize: 12,
-                fontWeight: 500,
+                fontWeight: settings.autoCropMargins ? 600 : 500,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,

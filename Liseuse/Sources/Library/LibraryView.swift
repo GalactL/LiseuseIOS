@@ -5,9 +5,11 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Bindable var store: LibraryStore
     @Binding private var isSelectionModeActive: Bool
+    private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var isImporterPresented: Bool = false
     @State private var isShelvesSheetPresented: Bool = false
@@ -30,10 +32,12 @@ struct LibraryView: View {
 
     init(
         store: LibraryStore,
-        isSelectionModeActive: Binding<Bool> = .constant(false)
+        isSelectionModeActive: Binding<Bool> = .constant(false),
+        scrollToTopTrigger: Int = 0
     ) {
         self._store = Bindable(wrappedValue: store)
         self._isSelectionModeActive = isSelectionModeActive
+        self.scrollToTopTrigger = scrollToTopTrigger
     }
 
     private var palette: LiquidGlassPalette {
@@ -149,6 +153,7 @@ struct LibraryView: View {
             .allowsHitTesting(false)
         }
         .navigationTitle(AppSection.bibliotheque.title)
+        .liquidGlassScrollHeader(palette: palette)
         .toolbar {
             if isSelectionMode {
                 ToolbarItem(placement: .topBarLeading) {
@@ -175,6 +180,7 @@ struct LibraryView: View {
                                 Capsule()
                                     .fill(palette.accentButtonBg)
                             )
+                            .liquidGlassAccentCapsuleRim(palette: palette)
                     }
                     .buttonStyle(.plain)
                 }
@@ -250,8 +256,11 @@ struct LibraryView: View {
             value: isSelectionMode
         )
         .onChange(of: store.books.isEmpty) { _, isEmpty in
-            if isEmpty && isSelectionMode {
-                exitSelectionMode()
+            if isEmpty {
+                store.resetFilters()
+                if isSelectionMode {
+                    exitSelectionMode()
+                }
             }
         }
         .onChange(of: store.books) { _, updatedBooks in
@@ -450,7 +459,7 @@ struct LibraryView: View {
             )
             .padding(.horizontal, 20)
             .padding(.top, 24)
-            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
+            .padding(.bottom, tabBarScrollClearance)
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
@@ -489,6 +498,7 @@ struct LibraryView: View {
                             Capsule()
                                 .fill(palette.accentButtonBg)
                         )
+                        .liquidGlassAccentCapsuleRim(palette: palette)
                         .shadow(
                             color: palette.accentButtonBg.opacity(0.28),
                             radius: 10,
@@ -510,7 +520,7 @@ struct LibraryView: View {
             )
             .padding(.horizontal, 20)
             .padding(.top, 28)
-            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
+            .padding(.bottom, tabBarScrollClearance)
             .frame(maxWidth: 540)
             .frame(maxWidth: .infinity)
         }
@@ -519,38 +529,59 @@ struct LibraryView: View {
     // MARK: - Populated Library
 
     private var populatedLibraryView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if isSelectionMode {
-                    selectionBanner
-                        .padding(.horizontal, 20)
-                } else if store.selectedFilter == .all,
-                          store.selectedShelfID == nil,
-                          let recentBook = store.continueReadingBook {
-                    continueReadingCard(for: recentBook)
-                        .padding(.horizontal, 20)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        if isSelectionMode {
+                            selectionBanner
+                                .padding(.horizontal, 20)
+                        } else if !store.hasActiveSearchOrFilter,
+                                  let recentBook = store.continueReadingBook {
+                            continueReadingCard(for: recentBook)
+                                .padding(.horizontal, 20)
+                        }
+
+                        filterStrip
+
+                        if store.filteredBooks.isEmpty {
+                            emptyFilteredView
+                                .padding(.horizontal, 20)
+                                .padding(.top, 12)
+                        } else {
+                            switch store.displayMode {
+                            case .grid:
+                                booksGridView
+                                    .padding(.horizontal, 20)
+                            case .list:
+                                booksListView
+                                    .padding(.horizontal, 20)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                    .padding(.bottom, tabBarScrollClearance)
                 }
-
-                filterStrip
-
-                if store.filteredBooks.isEmpty {
-                    emptyFilteredView
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
+            }
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
                 } else {
-                    switch store.displayMode {
-                    case .grid:
-                        booksGridView
-                            .padding(.horizontal, 20)
-                    case .list:
-                        booksListView
-                            .padding(.horizontal, 20)
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
                     }
                 }
             }
-            .padding(.top, 12)
-            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom))
         }
+        .searchable(
+            text: $store.searchQuery,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "Rechercher un titre ou un auteur"
+        )
     }
 
     private var selectionBanner: some View {
@@ -592,7 +623,7 @@ struct LibraryView: View {
                     isCompact: true,
                     showBadges: false
                 )
-                .frame(width: 60, height: 90)
+                .frame(width: 50, height: 75)
                 .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -657,7 +688,7 @@ struct LibraryView: View {
                     .accessibilityHidden(true)
                 }
             }
-            .padding(14)
+            .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassSurface(
                 .elevated,
@@ -712,6 +743,7 @@ struct LibraryView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
+        .tabSwipeExclusionZone()
     }
 
     @ViewBuilder
@@ -733,6 +765,7 @@ struct LibraryView: View {
                         Capsule()
                             .fill(palette.accentButtonBg)
                     )
+                    .liquidGlassAccentCapsuleRim(palette: palette)
                     .shadow(
                         color: palette.accentButtonBg.opacity(0.28),
                         radius: 8,
@@ -759,15 +792,18 @@ struct LibraryView: View {
                 .font(.system(.headline, design: .serif).weight(.medium))
                 .foregroundStyle(palette.textPrimary)
 
-            Text("Aucun livre ne correspond aux filtres sélectionnés.")
+            Text(
+                store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Aucun livre ne correspond aux filtres sélectionnés."
+                    : "Aucun livre ne correspond à votre recherche ou aux filtres sélectionnés."
+            )
                 .font(.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
             Button {
-                store.selectedFilter = .all
-                store.selectedShelfID = nil
+                store.resetFilters()
             } label: {
                 Text("Réinitialiser les filtres")
                     .font(.subheadline.weight(.semibold))
@@ -1088,17 +1124,7 @@ struct LibraryView: View {
                     Capsule()
                         .fill(palette.accentButtonBg)
                 )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.42), .clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.9
-                        )
-                )
+                .liquidGlassAccentCapsuleRim(palette: palette)
                 .shadow(
                     color: palette.accentButtonBg.opacity(0.30),
                     radius: 8,
@@ -1354,6 +1380,7 @@ private struct BatchMoveShelvesSheet: View {
             }
             .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -1404,6 +1431,7 @@ private struct BatchMoveShelvesSheet: View {
                         Capsule()
                             .fill(palette.accentButtonBg)
                     )
+                    .liquidGlassAccentCapsuleRim(palette: palette)
             }
             .buttonStyle(.plain)
         }

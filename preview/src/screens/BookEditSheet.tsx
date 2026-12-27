@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { IOSBottomSheet } from '../ios/IOSBottomSheet';
 import { IOSToggle } from '../ios/IOSToggle';
 import { SFSymbol } from '../ios/SFSymbol';
-import { useAppearanceTheme, useLiseuseStore } from '../store/useLiseuseStore';
+import {
+  useAppearanceTheme,
+  useEffectiveReducedGlass,
+  useLiseuseStore,
+} from '../store/useLiseuseStore';
 import { getGlassSurfaceStyle, GLASS_RADII } from '../tokens/liquidGlassTokens';
 import {
   READING_STATUS_LABELS,
@@ -25,6 +29,7 @@ const STATUS_OPTIONS: readonly ReadingStatus[] = ['toRead', 'reading', 'finished
 export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.ReactElement | null {
   const { state, updateBook } = useLiseuseStore();
   const theme = useAppearanceTheme();
+  const reducedGlass = useEffectiveReducedGlass();
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
@@ -78,7 +83,7 @@ export function BookEditSheet({ book, onClose }: BookEditSheetProps): React.Reac
 
   const sectionCardStyle: React.CSSProperties = {
     borderRadius: GLASS_RADII.sectionCard,
-    ...getGlassSurfaceStyle(theme, 'card'),
+    ...getGlassSurfaceStyle(theme, 'card', reducedGlass),
     overflow: 'hidden',
   };
 
