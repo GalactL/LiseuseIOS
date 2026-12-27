@@ -8,6 +8,68 @@ enum RootTabCoordinateSpace {
     }
 }
 
+private struct TabBarScrollClearanceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22)
+}
+
+private struct IsFloatingTabBarVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    var tabBarScrollClearance: CGFloat {
+        get { self[TabBarScrollClearanceKey.self] }
+        set { self[TabBarScrollClearanceKey.self] = newValue }
+    }
+
+    var isFloatingTabBarVisible: Bool {
+        get { self[IsFloatingTabBarVisibleKey.self] }
+        set { self[IsFloatingTabBarVisibleKey.self] = newValue }
+    }
+}
+
+enum RootTabBarPolicy: Sendable {
+    static func isCurrentTabSubroutePushed(
+        selectedSection: AppSection,
+        sourcesDepth: Int,
+        settingsDepth: Int
+    ) -> Bool {
+        switch selectedSection {
+        case .bibliotheque, .statistiques:
+            return false
+        case .sources:
+            return sourcesDepth > 0
+        case .reglages:
+            return settingsDepth > 0
+        }
+    }
+
+    static func shouldShowFloatingTabBar(
+        isTabBarHidden: Bool,
+        selectedSection: AppSection,
+        sourcesDepth: Int,
+        settingsDepth: Int
+    ) -> Bool {
+        !isTabBarHidden && !isCurrentTabSubroutePushed(
+            selectedSection: selectedSection,
+            sourcesDepth: sourcesDepth,
+            settingsDepth: settingsDepth
+        )
+    }
+
+    static func shouldScrollToTopOnRetap(
+        selectedSection: AppSection,
+        sourcesDepth: Int,
+        settingsDepth: Int
+    ) -> Bool {
+        !isCurrentTabSubroutePushed(
+            selectedSection: selectedSection,
+            sourcesDepth: sourcesDepth,
+            settingsDepth: settingsDepth
+        )
+    }
+}
+
 struct TabSwipeExclusionRectsPreferenceKey: PreferenceKey {
     static let defaultValue: [CGRect] = []
 
@@ -47,6 +109,7 @@ struct RootShellView: View {
     // Per-tab NavigationPaths for tabs that can push subroutes (preserving native swipe-back)
     @State private var sourcesPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
+    @State private var scrollToTopTriggers: [AppSection: Int] = [:]
 
     // Continuous horizontal screen swipe state
     @State private var swipeDragProgress: CGFloat? = nil
@@ -135,18 +198,24 @@ struct RootShellView: View {
     }
 
     private var isCurrentTabSubroutePushed: Bool {
-        switch activeSelection.wrappedValue {
-        case .bibliotheque, .statistiques:
-            return false
-        case .sources:
-            return !sourcesPath.isEmpty
-        case .reglages:
-            return !settingsPath.isEmpty
-        }
+        RootTabBarPolicy.isCurrentTabSubroutePushed(
+            selectedSection: activeSelection.wrappedValue,
+            sourcesDepth: sourcesPath.count,
+            settingsDepth: settingsPath.count
+        )
+    }
+
+    private var shouldShowFloatingTabBar: Bool {
+        RootTabBarPolicy.shouldShowFloatingTabBar(
+            isTabBarHidden: isTabBarHidden,
+            selectedSection: activeSelection.wrappedValue,
+            sourcesDepth: sourcesPath.count,
+            settingsDepth: settingsPath.count
+        )
     }
 
     private var isTabSwipeAllowed: Bool {
-        !isTabBarHidden && !isCurrentTabSubroutePushed
+        shouldShowFloatingTabBar
     }
 
     private var effectiveBubbleProgress: CGFloat {
@@ -166,8 +235,18 @@ struct RootShellView: View {
             swipeableTabContainer
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(activeStore)
+                .environment(
+                    \.tabBarScrollClearance,
+                    LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom)
+                )
+                .environment(\.isFloatingTabBarVisible, shouldShowFloatingTabBar)
 
-            if !isTabBarHidden {
+            if shouldShowFloatingTabBar {
+                bottomEdgeFadeScrim
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .transition(.opacity)
+
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     floatingTabBar
@@ -203,15 +282,15 @@ struct RootShellView: View {
             reduceMotion
                 ? .easeInOut(duration: 0.18)
                 : .spring(response: 0.34, dampingFraction: 0.84),
-            value: isTabBarHidden
+            value: shouldShowFloatingTabBar
         )
         .onChange(of: activeSelection.wrappedValue) { _, newSection in
             if newSection != .bibliotheque && isTabBarHidden {
                 isTabBarHidden = false
             }
         }
-        .onChange(of: isTabBarHidden) { _, hidden in
-            if hidden {
+        .onChange(of: shouldShowFloatingTabBar) { _, isVisible in
+            if !isVisible {
                 resetCancelledSwipe()
                 resetCancelledScrub()
             }
@@ -285,7 +364,8 @@ struct RootShellView: View {
                 NavigationStack {
                     LibraryView(
                         store: activeStore,
-                        isSelectionModeActive: $isTabBarHidden
+                        isSelectionModeActive: $isTabBarHidden,
+                        scrollToTopTrigger: scrollToTopTriggers[.bibliotheque, default: 0]
                     )
                 }
 
@@ -293,9 +373,7 @@ struct RootShellView: View {
                 NavigationStack(path: $sourcesPath) {
                     WebSourcesView(
                         store: ownedWebSourcesStore,
-                        onOpenSettings: {
-                            selectSection(.reglages, animated: true, triggerTapBloom: false)
-                        }
+                        scrollToTopTrigger: scrollToTopTriggers[.sources, default: 0]
                     )
                 }
 
@@ -303,16 +381,17 @@ struct RootShellView: View {
                 NavigationStack {
                     StatisticsView(
                         store: activeStore,
-                        onOpenBook: { book in
-                            selectSection(.bibliotheque, animated: true, triggerTapBloom: false)
-                            activeStore.openBook(book)
-                        }
+                        onOpenBook: nil,
+                        scrollToTopTrigger: scrollToTopTriggers[.statistiques, default: 0]
                     )
                 }
 
             case .reglages:
                 NavigationStack(path: $settingsPath) {
-                    SettingsView(webSourcesStore: ownedWebSourcesStore)
+                    SettingsView(
+                        webSourcesStore: ownedWebSourcesStore,
+                        scrollToTopTrigger: scrollToTopTriggers[.reglages, default: 0]
+                    )
                 }
             }
         }
@@ -410,6 +489,27 @@ struct RootShellView: View {
     }
 
     // MARK: - Animated Liquid Glass 4-Button Bottom Capsule
+
+    private var bottomEdgeFadeScrim: some View {
+        let baseColor = isReducedGlass ? palette.reducedTransparencyBg : palette.canvasBg
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            LinearGradient(
+                colors: [
+                    baseColor.opacity(0),
+                    baseColor.opacity(0.88),
+                    baseColor
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(
+                height: LiquidGlassLayout.tabBarBottomOffset(safeAreaBottom: safeAreaBottom) + 36
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 
     private var floatingTabBar: some View {
         let innerPadding: CGFloat = 4
@@ -692,7 +792,7 @@ struct RootShellView: View {
             case .reglages where !settingsPath.isEmpty:
                 settingsPath = NavigationPath()
             default:
-                break
+                scrollToTopTriggers[section, default: 0] &+= 1
             }
             triggerBubbleTapBloom()
             return

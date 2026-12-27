@@ -5,8 +5,13 @@ import SwiftUI
 struct StatisticsView: View {
     let store: LibraryStore
     let onOpenBook: ((Book) -> Void)?
+    private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
+
+    @State private var bookToOpen: Book? = nil
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -14,10 +19,12 @@ struct StatisticsView: View {
 
     init(
         store: LibraryStore,
-        onOpenBook: ((Book) -> Void)? = nil
+        onOpenBook: ((Book) -> Void)? = nil,
+        scrollToTopTrigger: Int = 0
     ) {
         self.store = store
         self.onOpenBook = onOpenBook
+        self.scrollToTopTrigger = scrollToTopTrigger
     }
 
     private var palette: LiquidGlassPalette {
@@ -45,40 +52,76 @@ struct StatisticsView: View {
         }
         .navigationTitle(AppSection.statistiques.title)
         .liquidGlassScrollHeader(palette: palette)
+        .fullScreenCover(item: $bookToOpen) { book in
+            readerDestination(for: book)
+        }
+        .onChange(of: store.books) { _, updatedBooks in
+            if let openBook = bookToOpen,
+               !updatedBooks.contains(where: { $0.id == openBook.id }) {
+                bookToOpen = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func readerDestination(for book: Book) -> some View {
+        switch book.format {
+        case .pdf:
+            PDFReaderView(book: book, store: store)
+        case .epub:
+            EPUBReaderView(book: book, store: store)
+        }
     }
 
     // MARK: - Empty State
 
     private var emptyStateView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Image(systemName: AppSection.statistiques.systemImage)
-                        .font(.system(size: 28, weight: .regular))
-                        .foregroundStyle(palette.accentText)
-                        .accessibilityHidden(true)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
 
-                    Text("Aucune séance enregistrée")
-                        .font(.system(.title3, design: .serif).weight(.medium))
-                        .foregroundStyle(palette.textPrimary)
+                    VStack(alignment: .leading, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Image(systemName: AppSection.statistiques.systemImage)
+                                .font(.system(size: 28, weight: .regular))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
 
-                    Text("Votre temps de lecture quotidien et vos séries apparaîtront ici, stockés uniquement sur votre appareil.")
-                        .font(.body)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                            Text("Aucune séance enregistrée")
+                                .font(.system(.title3, design: .serif).weight(.medium))
+                                .foregroundStyle(palette.textPrimary)
+
+                            Text("Votre temps de lecture quotidien et vos séries apparaîtront ici, stockés uniquement sur votre appareil.")
+                                .font(.body)
+                                .foregroundStyle(palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(24)
+                        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.card, palette: palette)
+                        .accessibilityElement(children: .combine)
+
+                        localPrivacyFooter
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 24)
+                    .padding(.bottom, tabBarScrollClearance)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
-                .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.card, palette: palette)
-                .accessibilityElement(children: .combine)
-
-                localPrivacyFooter
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 24)
-            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                    }
+                }
+            }
         }
     }
 
@@ -87,24 +130,41 @@ struct StatisticsView: View {
     private func populatedContent(summary: ReadingStatisticsSummary) -> some View {
         let maxBookDuration = max(summary.perBookStats.first?.totalDurationSeconds ?? 1.0, 1.0)
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                overviewSection(summary: summary)
+        return ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
 
-                if !summary.perBookStats.isEmpty {
-                    perBookSection(
-                        stats: summary.perBookStats,
-                        maxDuration: maxBookDuration
-                    )
+                    VStack(alignment: .leading, spacing: 24) {
+                        overviewSection(summary: summary)
+
+                        if !summary.perBookStats.isEmpty {
+                            perBookSection(
+                                stats: summary.perBookStats,
+                                maxDuration: maxBookDuration
+                            )
+                        }
+
+                        localPrivacyFooter
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, tabBarScrollClearance)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
                 }
-
-                localPrivacyFooter
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
-            .frame(maxWidth: 720)
-            .frame(maxWidth: .infinity)
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                    }
+                }
+            }
         }
     }
 
@@ -208,14 +268,19 @@ struct StatisticsView: View {
                     let matchingBook = store.books.first { $0.id == stat.bookID }
                     let ratio = min(max(stat.totalDurationSeconds / maxDuration, 0.04), 1.0)
 
-                    if let matchingBook, let onOpenBook {
+                    if let matchingBook {
                         Button {
-                            onOpenBook(matchingBook)
+                            if let onOpenBook {
+                                onOpenBook(matchingBook)
+                            } else {
+                                store.markBookOpened(id: matchingBook.id)
+                                bookToOpen = store.books.first(where: { $0.id == matchingBook.id }) ?? matchingBook
+                            }
                         } label: {
                             bookStatRow(stat: stat, ratio: ratio, isInteractive: true)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Ouvre ce livre dans la bibliothèque")
+                        .accessibilityHint("Ouvre ce livre dans le lecteur")
                     } else {
                         bookStatRow(stat: stat, ratio: ratio, isInteractive: false)
                     }

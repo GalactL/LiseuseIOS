@@ -215,4 +215,106 @@ final class TabSwipeEngineTests: XCTestCase {
         XCTAssertEqual(TabSwipeEngine.nearestIndex(for: .nan, tabCount: 4), 0)
         XCTAssertEqual(TabSwipeEngine.nearestIndex(for: 1.0, tabCount: 0), 0)
     }
+
+    func testRootTabBarPolicyHidesTabBarOnPushedSubroutesAndSelectionMode() {
+        // Root of every tab shows the floating tab bar when not hidden by selection mode
+        for section in AppSection.allCases {
+            XCTAssertFalse(
+                RootTabBarPolicy.isCurrentTabSubroutePushed(
+                    selectedSection: section,
+                    sourcesDepth: 0,
+                    settingsDepth: 0
+                )
+            )
+            XCTAssertTrue(
+                RootTabBarPolicy.shouldShowFloatingTabBar(
+                    isTabBarHidden: false,
+                    selectedSection: section,
+                    sourcesDepth: 0,
+                    settingsDepth: 0
+                )
+            )
+            XCTAssertTrue(
+                RootTabBarPolicy.shouldScrollToTopOnRetap(
+                    selectedSection: section,
+                    sourcesDepth: 0,
+                    settingsDepth: 0
+                )
+            )
+        }
+
+        // Pushed subroute in Sources hides tab bar on Sources only
+        XCTAssertTrue(
+            RootTabBarPolicy.isCurrentTabSubroutePushed(
+                selectedSection: .sources,
+                sourcesDepth: 1,
+                settingsDepth: 0
+            )
+        )
+        XCTAssertFalse(
+            RootTabBarPolicy.shouldShowFloatingTabBar(
+                isTabBarHidden: false,
+                selectedSection: .sources,
+                sourcesDepth: 1,
+                settingsDepth: 0
+            )
+        )
+        XCTAssertFalse(
+            RootTabBarPolicy.shouldScrollToTopOnRetap(
+                selectedSection: .sources,
+                sourcesDepth: 1,
+                settingsDepth: 0
+            )
+        )
+        XCTAssertTrue(
+            RootTabBarPolicy.shouldShowFloatingTabBar(
+                isTabBarHidden: false,
+                selectedSection: .bibliotheque,
+                sourcesDepth: 1,
+                settingsDepth: 0
+            )
+        )
+
+        // Pushed subroute in Réglages hides tab bar on Réglages only
+        XCTAssertTrue(
+            RootTabBarPolicy.isCurrentTabSubroutePushed(
+                selectedSection: .reglages,
+                sourcesDepth: 0,
+                settingsDepth: 1
+            )
+        )
+        XCTAssertFalse(
+            RootTabBarPolicy.shouldShowFloatingTabBar(
+                isTabBarHidden: false,
+                selectedSection: .reglages,
+                sourcesDepth: 0,
+                settingsDepth: 1
+            )
+        )
+        XCTAssertFalse(
+            RootTabBarPolicy.shouldScrollToTopOnRetap(
+                selectedSection: .reglages,
+                sourcesDepth: 0,
+                settingsDepth: 1
+            )
+        )
+        XCTAssertTrue(
+            RootTabBarPolicy.shouldShowFloatingTabBar(
+                isTabBarHidden: false,
+                selectedSection: .statistiques,
+                sourcesDepth: 0,
+                settingsDepth: 1
+            )
+        )
+
+        // Multi-select mode hides floating tab bar even at root
+        XCTAssertFalse(
+            RootTabBarPolicy.shouldShowFloatingTabBar(
+                isTabBarHidden: true,
+                selectedSection: .bibliotheque,
+                sourcesDepth: 0,
+                settingsDepth: 0
+            )
+        )
+    }
 }

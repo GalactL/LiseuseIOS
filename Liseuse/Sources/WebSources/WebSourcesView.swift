@@ -6,18 +6,22 @@ enum WebSourcesNavigationRoute: Hashable, Sendable {
 
 struct WebSourcesView: View {
     @Bindable var store: WebSourcesStore
-    private let onOpenSettings: (() -> Void)?
+    private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var activeBrowserSource: WebSource? = nil
 
     init(
         store: WebSourcesStore,
-        onOpenSettings: (() -> Void)? = nil
+        onOpenSettings: (() -> Void)? = nil,
+        scrollToTopTrigger: Int = 0
     ) {
         self._store = Bindable(wrappedValue: store)
-        self.onOpenSettings = onOpenSettings
+        _ = onOpenSettings
+        self.scrollToTopTrigger = scrollToTopTrigger
     }
 
     private var palette: LiquidGlassPalette {
@@ -40,34 +44,51 @@ struct WebSourcesView: View {
         ZStack {
             LiquidGlassCanvasBackground(palette: palette)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if store.isKeyMismatch {
-                        keyMismatchCard
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("scroll-top-anchor")
+
+                        VStack(alignment: .leading, spacing: 20) {
+                            if store.isKeyMismatch {
+                                keyMismatchCard
+                            }
+
+                            if let status = store.statusMessage,
+                               let importedBook = store.lastImportedBook {
+                                importSuccessBanner(message: status, book: importedBook)
+                            }
+
+                            if let errorMessage = store.errorMessage, !store.isKeyMismatch {
+                                errorBanner(message: errorMessage)
+                            }
+
+                            directImportCard
+
+                            if store.isInternetArchiveEnabled {
+                                internetArchiveCard
+                            }
+
+                            authorizedSourcesCard
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 20)
+                        .padding(.bottom, tabBarScrollClearance)
+                        .frame(maxWidth: 680)
+                        .frame(maxWidth: .infinity)
                     }
-
-                    if let status = store.statusMessage,
-                       let importedBook = store.lastImportedBook {
-                        importSuccessBanner(message: status, book: importedBook)
-                    }
-
-                    if let errorMessage = store.errorMessage, !store.isKeyMismatch {
-                        errorBanner(message: errorMessage)
-                    }
-
-                    directImportCard
-
-                    if store.isInternetArchiveEnabled {
-                        internetArchiveCard
-                    }
-
-                    authorizedSourcesCard
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
+                .onChange(of: scrollToTopTrigger) { _, _ in
+                    if reduceMotion {
+                        scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.28)) {
+                            scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle(AppSection.sources.title)
@@ -209,71 +230,93 @@ struct WebSourcesView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 10) {
-                TextField(
-                    "Coller un lien EPUB ou PDF (https://...)",
-                    text: $store.directURLInput
-                )
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .foregroundStyle(palette.textPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                        .fill(palette.glassSubtleBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                        .stroke(palette.hairline, lineWidth: 1)
-                )
-                .onSubmit {
-                    guard canSubmitDirectURL else {
-                        return
-                    }
-                    Task {
-                        await store.importDirectURL()
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    directURLTextField
+                        .frame(minWidth: 210, idealWidth: 210, maxWidth: .infinity)
+                    directURLImportButton(isFullWidth: false)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .accessibilityLabel("Adresse HTTPS d'un livre EPUB ou PDF")
 
-                Button {
-                    Task {
-                        await store.importDirectURL()
-                    }
-                } label: {
-                    Group {
-                        if store.isImportingDirectURL {
-                            ProgressView()
-                                .tint(palette.accentButtonText)
-                                .scaleEffect(0.85)
-                        } else {
-                            Text("Importer")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .foregroundStyle(
-                        canSubmitDirectURL ? palette.accentButtonText : palette.textSecondary
-                    )
-                    .frame(minWidth: 84, minHeight: 40)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                            .fill(
-                                canSubmitDirectURL
-                                    ? palette.accentButtonBg
-                                    : palette.glassSubtleBg
-                            )
-                    )
+                VStack(alignment: .leading, spacing: 10) {
+                    directURLTextField
+                        .frame(maxWidth: .infinity)
+                    directURLImportButton(isFullWidth: true)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSubmitDirectURL)
-                .accessibilityLabel("Importer le livre depuis le lien HTTPS")
             }
         }
         .liquidGlassCard(palette: palette)
+    }
+
+    private var directURLTextField: some View {
+        TextField(
+            "Coller un lien EPUB ou PDF (https://...)",
+            text: $store.directURLInput
+        )
+        .keyboardType(.URL)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .submitLabel(.go)
+        .foregroundStyle(palette.textPrimary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                .fill(palette.glassSubtleBg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                .stroke(palette.hairline, lineWidth: 1)
+        )
+        .onSubmit {
+            guard canSubmitDirectURL else {
+                return
+            }
+            Task {
+                await store.importDirectURL()
+            }
+        }
+        .accessibilityLabel("Adresse HTTPS d'un livre EPUB ou PDF")
+    }
+
+    private func directURLImportButton(isFullWidth: Bool) -> some View {
+        Button {
+            Task {
+                await store.importDirectURL()
+            }
+        } label: {
+            ZStack {
+                Text("Importer")
+                    .font(.subheadline.weight(.semibold))
+                    .opacity(store.isImportingDirectURL ? 0 : 1)
+
+                if store.isImportingDirectURL {
+                    ProgressView()
+                        .tint(palette.accentButtonText)
+                        .scaleEffect(0.85)
+                }
+            }
+            .foregroundStyle(
+                canSubmitDirectURL ? palette.accentButtonText : palette.textSecondary
+            )
+            .frame(
+                minWidth: isFullWidth ? nil : CGFloat(84),
+                maxWidth: isFullWidth ? .infinity : nil,
+                minHeight: 40
+            )
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                    .fill(
+                        canSubmitDirectURL
+                            ? palette.accentButtonBg
+                            : palette.glassSubtleBg
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSubmitDirectURL)
+        .accessibilityLabel("Importer le livre depuis le lien HTTPS")
     }
 
     // MARK: - Card 2: Built-in Public Source — Internet Archive
@@ -298,62 +341,19 @@ struct WebSourcesView: View {
                 Spacer()
             }
 
-            HStack(spacing: 10) {
-                TextField(
-                    "Rechercher un livre du domaine public…",
-                    text: $store.searchQuery
-                )
-                .submitLabel(.search)
-                .foregroundStyle(palette.textPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                        .fill(palette.glassSubtleBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                        .stroke(palette.hairline, lineWidth: 1)
-                )
-                .onSubmit {
-                    Task {
-                        await store.searchInternetArchive()
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    internetArchiveSearchField
+                        .frame(minWidth: 210, idealWidth: 210, maxWidth: .infinity)
+                    internetArchiveSearchButton(isFullWidth: false)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .accessibilityLabel("Rechercher sur Internet Archive")
 
-                Button {
-                    Task {
-                        await store.searchInternetArchive()
-                    }
-                } label: {
-                    Group {
-                        if store.isSearching {
-                            ProgressView()
-                                .tint(palette.accentButtonText)
-                                .scaleEffect(0.85)
-                        } else {
-                            Text("Rechercher")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                    }
-                    .foregroundStyle(
-                        canSubmitSearch ? palette.accentButtonText : palette.textSecondary
-                    )
-                    .frame(minWidth: 96, minHeight: 40)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
-                            .fill(
-                                canSubmitSearch
-                                    ? palette.accentButtonBg
-                                    : palette.glassSubtleBg
-                            )
-                    )
+                VStack(alignment: .leading, spacing: 10) {
+                    internetArchiveSearchField
+                        .frame(maxWidth: .infinity)
+                    internetArchiveSearchButton(isFullWidth: true)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSubmitSearch)
-                .accessibilityLabel("Lancer la recherche sur Internet Archive")
             }
 
             Toggle("Fonds francophone", isOn: $store.frenchOnlySearch)
@@ -395,6 +395,71 @@ struct WebSourcesView: View {
             }
         }
         .liquidGlassCard(palette: palette)
+    }
+
+    private var internetArchiveSearchField: some View {
+        TextField(
+            "Rechercher un livre du domaine public…",
+            text: $store.searchQuery
+        )
+        .submitLabel(.search)
+        .foregroundStyle(palette.textPrimary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                .fill(palette.glassSubtleBg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                .stroke(palette.hairline, lineWidth: 1)
+        )
+        .onSubmit {
+            Task {
+                await store.searchInternetArchive()
+            }
+        }
+        .accessibilityLabel("Rechercher sur Internet Archive")
+    }
+
+    private func internetArchiveSearchButton(isFullWidth: Bool) -> some View {
+        Button {
+            Task {
+                await store.searchInternetArchive()
+            }
+        } label: {
+            ZStack {
+                Text("Rechercher")
+                    .font(.subheadline.weight(.semibold))
+                    .opacity(store.isSearching ? 0 : 1)
+
+                if store.isSearching {
+                    ProgressView()
+                        .tint(palette.accentButtonText)
+                        .scaleEffect(0.85)
+                }
+            }
+            .foregroundStyle(
+                canSubmitSearch ? palette.accentButtonText : palette.textSecondary
+            )
+            .frame(
+                minWidth: isFullWidth ? nil : CGFloat(96),
+                maxWidth: isFullWidth ? .infinity : nil,
+                minHeight: 40
+            )
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: LiquidGlassRadii.input, style: .continuous)
+                    .fill(
+                        canSubmitSearch
+                            ? palette.accentButtonBg
+                            : palette.glassSubtleBg
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSubmitSearch)
+        .accessibilityLabel("Lancer la recherche sur Internet Archive")
     }
 
     private func searchResultRow(for result: WebBookSearchResult) -> some View {
@@ -559,47 +624,24 @@ struct WebSourcesView: View {
 
             if store.enabledWebSources.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Ajoutez vos bibliothèques HTTPS de confiance ou choisissez en un geste parmi les sources francophones du domaine public dans Réglages → Sites autorisés.")
+                    Text("Ajoutez vos bibliothèques HTTPS de confiance ou choisissez en un geste parmi les sources francophones du domaine public.")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 10) {
-                        NavigationLink(value: WebSourcesNavigationRoute.authorizedSources) {
-                            Text("Ajouter un site")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.accentButtonText)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(
-                                    Capsule()
-                                        .fill(palette.accentButtonBg)
-                                )
-                                .liquidGlassAccentCapsuleRim(palette: palette)
-                        }
-                        .buttonStyle(.plain)
-
-                        if let onOpenSettings {
-                            Button {
-                                onOpenSettings()
-                            } label: {
-                                Text("Ouvrir Réglages")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        Capsule()
-                                            .fill(palette.glassSubtleBg)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(palette.hairline, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    NavigationLink(value: WebSourcesNavigationRoute.authorizedSources) {
+                        Text("Ajouter un site")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.accentButtonText)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule()
+                                    .fill(palette.accentButtonBg)
+                            )
+                            .liquidGlassAccentCapsuleRim(palette: palette)
                     }
+                    .buttonStyle(.plain)
                 }
             } else {
                 VStack(spacing: 0) {

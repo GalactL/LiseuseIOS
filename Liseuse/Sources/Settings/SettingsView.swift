@@ -6,6 +6,7 @@ enum SettingsNavigationRoute: Hashable, Sendable {
 
 struct SettingsView: View {
     @Bindable var webSourcesStore: WebSourcesStore
+    private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(EyeProtectionController.self) private var eyeProtection
@@ -13,10 +14,15 @@ struct SettingsView: View {
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
     @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
-    init(webSourcesStore: WebSourcesStore) {
+    init(
+        webSourcesStore: WebSourcesStore,
+        scrollToTopTrigger: Int = 0
+    ) {
         self._webSourcesStore = Bindable(wrappedValue: webSourcesStore)
+        self.scrollToTopTrigger = scrollToTopTrigger
     }
 
     private var activeReadingDisplayPrefs: ReadingDisplayPreferencesStore {
@@ -85,19 +91,36 @@ struct SettingsView: View {
         ZStack {
             LiquidGlassCanvasBackground(palette: palette)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    appearanceSection
-                    readingSection
-                    publicSourcesSection
-                    authorizedSourcesSection
-                    securitySection
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("scroll-top-anchor")
+
+                        VStack(alignment: .leading, spacing: 24) {
+                            appearanceSection
+                            readingSection
+                            publicSourcesSection
+                            authorizedSourcesSection
+                            securitySection
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, tabBarScrollClearance)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22))
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity)
+                .onChange(of: scrollToTopTrigger) { _, _ in
+                    if reduceMotion {
+                        scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.28)) {
+                            scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle(AppSection.reglages.title)

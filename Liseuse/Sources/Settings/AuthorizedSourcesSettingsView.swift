@@ -6,6 +6,8 @@ struct AuthorizedSourcesSettingsView: View {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
+    @Environment(\.isFloatingTabBarVisible) private var isFloatingTabBarVisible
 
     @State private var isAddSheetPresented: Bool = false
     @State private var sourceToEdit: WebSource? = nil
@@ -107,7 +109,7 @@ struct AuthorizedSourcesSettingsView: View {
         }
         .contentMargins(
             .bottom,
-            LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22),
+            isFloatingTabBarVisible ? tabBarScrollClearance : 24,
             for: .scrollContent
         )
         .navigationTitle("Sites autorisés")
@@ -257,11 +259,17 @@ struct AuthorizedSourcesSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isAdded {
-                Label("Ajoutée", systemImage: "checkmark.circle.fill")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.top, 2)
-                    .accessibilityLabel("\(preset.name) déjà ajoutée")
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .accessibilityHidden(true)
+                    Text("Ajoutée")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.accentText)
+                .fixedSize()
+                .padding(.top, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(preset.name) déjà ajoutée")
             } else {
                 Button {
                     store.addRecommendedPreset(preset)
