@@ -359,20 +359,20 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
             ] {
                 XCTAssertEqual(rgbaComponents(of: reducedSolidSurface).a, 1.0, accuracy: 0.001)
             }
-
-            // Verify two-layer native iOS 26 Liquid Glass tier classification
-            XCTAssertFalse(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.nav.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.floatingBar.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.pill.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.hud.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.sheet.usesNativeLiquidGlass)
-            XCTAssertTrue(LiquidGlassSurfaceTier.elevated.usesNativeLiquidGlass)
-
-            XCTAssertTrue(ReaderGlassSurfaceTier.hud.usesNativeLiquidGlass)
-            XCTAssertTrue(ReaderGlassSurfaceTier.sheet.usesNativeLiquidGlass)
-            XCTAssertFalse(ReaderGlassSurfaceTier.card.usesNativeLiquidGlass)
         }
+
+        // Verify two-layer native iOS 26 Liquid Glass tier classification
+        XCTAssertFalse(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.nav.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.floatingBar.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.pill.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.hud.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.sheet.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.elevated.usesNativeLiquidGlass)
+
+        XCTAssertTrue(ReaderGlassSurfaceTier.hud.usesNativeLiquidGlass)
+        XCTAssertTrue(ReaderGlassSurfaceTier.sheet.usesNativeLiquidGlass)
+        XCTAssertFalse(ReaderGlassSurfaceTier.card.usesNativeLiquidGlass)
 
         // Verify WCAG AA (>= 4.5:1) across full glass & reduced-glass surfaces
         for palette in [light, dark] {

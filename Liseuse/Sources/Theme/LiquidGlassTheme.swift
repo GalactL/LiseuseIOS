@@ -440,14 +440,12 @@ struct LiquidGlassCanvasBackground: View {
 }
 
 /// Groups floating Liquid Glass chrome elements inside Apple's native `GlassEffectContainer`
-/// on iOS 26+ when full glass is active, and passes content straight through on iOS 18-25
-/// or when Reduced Glass / Reduce Transparency is enabled.
+/// on iOS 26+, and passes content straight through on iOS 18-25.
+/// Keeps `GlassEffectContainer` unconditional on iOS 26+ (while inner glass surfaces switch to
+/// `.identity` in Reduced Glass mode) so toggling Reduced Glass preserves view identity.
 struct LiquidGlassContainer<Content: View>: View {
     let spacing: CGFloat
     private let content: () -> Content
-
-    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
-    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     init(
         spacing: CGFloat = 12,
@@ -457,27 +455,18 @@ struct LiquidGlassContainer<Content: View>: View {
         self.content = content
     }
 
-    private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
-            ?? systemReduceTransparency
-    }
-
     var body: some View {
-        if isReducedGlass {
-            content()
-        } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                GlassEffectContainer(spacing: spacing) {
-                    content()
-                }
-            } else {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
                 content()
             }
-            #else
+        } else {
             content()
-            #endif
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -589,9 +578,7 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if isReducedGlass {
-            reducedGlassBody(content)
-        } else if tier.usesNativeLiquidGlass {
+        if tier.usesNativeLiquidGlass {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 nativeLiquidGlassBody(content)
@@ -606,70 +593,79 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
-    private func reducedGlassBody(_ content: Content) -> some View {
-        content
-            .background {
-                shape.fill(reducedTransparencyFill)
-            }
-            .clipShape(shape)
-            .overlay {
-                shape
-                    .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(
-                color: palette.shadowColor.opacity(0.35),
-                radius: shadowRadius,
-                x: 0,
-                y: shadowYOffset
-            )
-    }
-
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
-    @ViewBuilder
     private func nativeLiquidGlassBody(_ content: Content) -> some View {
-        if isInteractive {
-            content
-                .glassEffect(.regular.interactive(), in: shape)
-        } else {
-            content
-                .glassEffect(.regular, in: shape)
-        }
+        let glass: Glass = isReducedGlass
+            ? .identity
+            : (isInteractive ? .regular.interactive() : .regular)
+
+        return content
+            .background {
+                if isReducedGlass {
+                    shape.fill(reducedTransparencyFill)
+                }
+            }
+            .overlay {
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .glassEffect(glass, in: shape)
+            .shadow(
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : .clear,
+                radius: isReducedGlass ? shadowRadius : 0,
+                x: 0,
+                y: isReducedGlass ? shadowYOffset : 0
+            )
     }
     #endif
 
     /// Scrolling content card layer: crystal-clear `.ultraThinMaterial` + restrained wash
     /// + crisp top/leading specular rim highlight + subtle outer contrast hairline.
+    /// Keeps a single structural view tree wrapping `content` so toggling `isReducedGlass`
+    /// preserves SwiftUI view identity (e.g. `Toggle` animations and VoiceOver focus).
     private func crystallineCardBody(_ content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(palette.glassTint)
+                if isReducedGlass {
+                    shape.fill(reducedTransparencyFill)
+                } else {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(palette.glassTint)
+                    }
                 }
             }
             .clipShape(shape)
             .overlay {
-                ZStack {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                palette.insetHighlightTop,
-                                palette.glassBorder.opacity(0.32),
-                                palette.insetHighlightTop.opacity(palette.isDark ? 0.08 : 0.22)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                    shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop,
+                                    palette.glassBorder.opacity(0.32),
+                                    palette.insetHighlightTop.opacity(palette.isDark ? 0.08 : 0.22)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             .shadow(
-                color: palette.shadowColor,
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
                 radius: shadowRadius,
                 x: 0,
                 y: shadowYOffset
@@ -680,40 +676,50 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     private func fallbackChromeGlassBody(_ content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    shape.fill(material)
-                    shape.fill(tintColor)
+                if isReducedGlass {
+                    shape.fill(reducedTransparencyFill)
+                } else {
+                    ZStack {
+                        shape.fill(material)
+                        shape.fill(tintColor)
+                    }
                 }
             }
             .clipShape(shape)
             .overlay {
-                ZStack {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                palette.insetHighlightTop,
-                                palette.glassBorder.opacity(0.42),
-                                palette.insetHighlightTop.opacity(palette.isDark ? 0.10 : 0.28)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [palette.insetHighlightTop, .clear],
-                            startPoint: .top,
-                            endPoint: .center
-                        ),
-                        lineWidth: 0.75
-                    )
-                    shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop,
+                                    palette.glassBorder.opacity(0.42),
+                                    palette.insetHighlightTop.opacity(palette.isDark ? 0.10 : 0.28)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [palette.insetHighlightTop, .clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            ),
+                            lineWidth: 0.75
+                        )
+                        shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             .shadow(
-                color: palette.shadowColor,
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
                 radius: shadowRadius,
                 x: 0,
                 y: shadowYOffset
@@ -793,110 +799,126 @@ private struct LiquidGlassInteractiveBubbleModifier<S: InsettableShape>: ViewMod
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if isReducedGlass {
-            content
-                .background {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            nativeBubbleBody(content)
+        } else {
+            fallbackBubbleBody(content)
+        }
+        #else
+        fallbackBubbleBody(content)
+        #endif
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private func nativeBubbleBody(_ content: Content) -> some View {
+        let glass: Glass = isReducedGlass
+            ? .identity
+            : .regular.tint(palette.glassBubbleTint).interactive()
+
+        return content
+            .background {
+                if isReducedGlass {
                     shape.fill(palette.reducedTransparencyActivePillBg)
                 }
-                .clipShape(shape)
-                .overlay {
+            }
+            .glassEffect(glass, in: shape)
+            .overlay {
+                if isReducedGlass {
                     shape
                         .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
                         .allowsHitTesting(false)
+                } else if isHighlighted {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.45 : 0.85),
+                                    palette.glassBubbleBorder.opacity(0.65),
+                                    .clear
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        .allowsHitTesting(false)
                 }
-        } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content
-                    .glassEffect(
-                        .regular.tint(palette.glassBubbleTint).interactive(),
-                        in: shape
-                    )
-                    .overlay {
-                        if isHighlighted {
-                            shape
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [
-                                            palette.glassBubbleHighlight.opacity(palette.isDark ? 0.45 : 0.85),
-                                            palette.glassBubbleBorder.opacity(0.65),
-                                            .clear
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1
-                                )
-                                .allowsHitTesting(false)
-                        }
-                    }
-            } else {
-                fallbackBubbleBody(content)
             }
-            #else
-            fallbackBubbleBody(content)
-            #endif
-        }
     }
+    #endif
 
     private func fallbackBubbleBody(_ content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(palette.glassBubbleTint)
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                palette.glassBubbleHighlight.opacity(
-                                    isHighlighted
-                                        ? (palette.isDark ? 0.34 : 0.56)
-                                        : (palette.isDark ? 0.18 : 0.36)
-                                ),
-                                .clear,
-                                palette.glassBubbleHighlight.opacity(palette.isDark ? 0.08 : 0.16)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                if isReducedGlass {
+                    shape.fill(palette.reducedTransparencyActivePillBg)
+                } else {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(palette.glassBubbleTint)
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    palette.glassBubbleHighlight.opacity(
+                                        isHighlighted
+                                            ? (palette.isDark ? 0.34 : 0.56)
+                                            : (palette.isDark ? 0.18 : 0.36)
+                                    ),
+                                    .clear,
+                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.08 : 0.16)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    )
+                    }
                 }
             }
             .clipShape(shape)
             .overlay {
-                ZStack {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                palette.glassBubbleHighlight,
-                                palette.glassBubbleBorder,
-                                palette.glassBubbleHighlight.opacity(palette.isDark ? 0.22 : 0.40)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: isHighlighted ? 1.25 : 1.0
-                    )
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [palette.glassBubbleHighlight, .clear],
-                            startPoint: .top,
-                            endPoint: .center
-                        ),
-                        lineWidth: 0.75
-                    )
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.glassBubbleHighlight,
+                                    palette.glassBubbleBorder,
+                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.22 : 0.40)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: isHighlighted ? 1.25 : 1.0
+                        )
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [palette.glassBubbleHighlight, .clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             .shadow(
-                color: palette.accentFill.opacity(
-                    palette.isDark
-                        ? (isHighlighted ? 0.32 : 0.20)
-                        : (isHighlighted ? 0.22 : 0.12)
-                ),
-                radius: isHighlighted ? 10 : 6,
+                color: isReducedGlass
+                    ? .clear
+                    : palette.accentFill.opacity(
+                        palette.isDark
+                            ? (isHighlighted ? 0.32 : 0.20)
+                            : (isHighlighted ? 0.22 : 0.12)
+                    ),
+                radius: isReducedGlass ? 0 : (isHighlighted ? 10 : 6),
                 x: 0,
-                y: 2
+                y: isReducedGlass ? 0 : 2
             )
     }
 }
@@ -957,9 +979,7 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if isReducedGlass {
-            reducedGlassBody(content)
-        } else if tier.usesNativeLiquidGlass {
+        if tier.usesNativeLiquidGlass {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 nativeReaderGlassBody(content)
@@ -974,68 +994,77 @@ private struct ReaderGlassShapeModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
-    private func reducedGlassBody(_ content: Content) -> some View {
-        content
-            .background {
-                shape.fill(palette.reducedTransparencyBg)
-            }
-            .clipShape(shape)
-            .overlay {
-                shape
-                    .strokeBorder(palette.hairline, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(
-                color: palette.shadowColor.opacity(0.35),
-                radius: shadowRadius,
-                x: 0,
-                y: shadowYOffset
-            )
-    }
-
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
-    @ViewBuilder
     private func nativeReaderGlassBody(_ content: Content) -> some View {
-        if tier == .hud {
-            content
-                .glassEffect(.regular.tint(palette.hudTint).interactive(), in: shape)
-        } else {
-            content
-                .glassEffect(.regular.tint(palette.sheetTint), in: shape)
-        }
+        let glass: Glass = isReducedGlass
+            ? .identity
+            : (tier == .hud
+                ? .regular.tint(palette.hudTint).interactive()
+                : .regular.tint(palette.sheetTint))
+
+        return content
+            .background {
+                if isReducedGlass {
+                    shape.fill(palette.reducedTransparencyBg)
+                }
+            }
+            .overlay {
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .glassEffect(glass, in: shape)
+            .shadow(
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : .clear,
+                radius: isReducedGlass ? shadowRadius : 0,
+                x: 0,
+                y: isReducedGlass ? shadowYOffset : 0
+            )
     }
     #endif
 
     private func fallbackReaderGlassBody(_ content: Content) -> some View {
         content
             .background {
-                ZStack {
-                    shape.fill(material)
-                    shape.fill(tintColor)
+                if isReducedGlass {
+                    shape.fill(palette.reducedTransparencyBg)
+                } else {
+                    ZStack {
+                        shape.fill(material)
+                        shape.fill(tintColor)
+                    }
                 }
             }
             .clipShape(shape)
             .overlay {
-                ZStack {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                palette.insetHighlightTop,
-                                palette.border.opacity(0.38),
-                                palette.insetHighlightTop.opacity(palette.isDark ? 0.10 : 0.24)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                    shape.stroke(palette.outerRim, lineWidth: 0.5)
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop,
+                                    palette.border.opacity(0.38),
+                                    palette.insetHighlightTop.opacity(palette.isDark ? 0.10 : 0.24)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        shape.stroke(palette.outerRim, lineWidth: 0.5)
+                    }
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             .shadow(
-                color: palette.shadowColor,
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
                 radius: shadowRadius,
                 x: 0,
                 y: shadowYOffset
@@ -1103,14 +1132,38 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
             ?? systemReduceTransparency
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        if isReducedGlass {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
             content
-                .toolbarBackground(palette.reducedTransparencyNavBg, for: .navigationBar)
+                .background {
+                    if isReducedGlass {
+                        Color.clear
+                            .toolbarBackground(palette.reducedTransparencyNavBg, for: .navigationBar)
+                    } else {
+                        Color.clear
+                            .toolbarBackground(.automatic, for: .navigationBar)
+                    }
+                }
         } else {
             content
-                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+                .toolbarBackground(
+                    isReducedGlass
+                        ? AnyShapeStyle(palette.reducedTransparencyNavBg)
+                        : AnyShapeStyle(.ultraThinMaterial),
+                    for: .navigationBar
+                )
         }
+        #else
+        content
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(palette.reducedTransparencyNavBg)
+                    : AnyShapeStyle(.ultraThinMaterial),
+                for: .navigationBar
+            )
+        #endif
     }
 }
 

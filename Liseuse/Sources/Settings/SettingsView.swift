@@ -122,6 +122,7 @@ struct SettingsView: View {
             }
         }
         .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.reglages.title)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: SettingsNavigationRoute.self) { route in
