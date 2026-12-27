@@ -40,6 +40,8 @@ enum BatchShelfSelectionState: Equatable, Hashable, Sendable {
 @MainActor
 @Observable
 final class LibraryStore {
+    static let sortOptionKey = "liseuse.library.sortOption"
+
     private(set) var books: [Book] = []
     private(set) var shelves: [Shelf] = []
     private(set) var bookmarks: [Bookmark] = []
@@ -49,12 +51,18 @@ final class LibraryStore {
     var selectedShelfID: UUID? = nil
     var searchQuery: String = ""
     var displayMode: LibraryDisplayMode = .grid
+    var sortOption: LibrarySortOption {
+        didSet {
+            userDefaults.set(sortOption.rawValue, forKey: Self.sortOptionKey)
+        }
+    }
     var selectedBookToOpen: Book? = nil
     var pendingDuplicate: PendingDuplicateImport? = nil
     var errorMessage: String? = nil
     private(set) var isKeyMismatch: Bool = false
 
     @ObservationIgnored private var vault: EncryptedVault?
+    @ObservationIgnored private let userDefaults: UserDefaults
     private let vaultFactory: () throws -> EncryptedVault
     private let vaultResetter: () throws -> Void
     private let inboxDirectoryProvider: () -> URL?
@@ -71,12 +79,13 @@ final class LibraryStore {
             .appendingPathComponent("Inbox", isDirectory: true)
     }
 
-    convenience init() {
+    convenience init(userDefaults: UserDefaults = .standard) {
         self.init(
             vaultFactory: { try EncryptedVault() },
             vaultResetter: { try EncryptedVault.resetVault() },
             inboxDirectoryProvider: LibraryStore.defaultInboxDirectory,
-            temporaryDirectoryProvider: { FileManager.default.temporaryDirectory }
+            temporaryDirectoryProvider: { FileManager.default.temporaryDirectory },
+            userDefaults: userDefaults
         )
     }
 
@@ -84,12 +93,20 @@ final class LibraryStore {
         vaultFactory: @escaping () throws -> EncryptedVault,
         vaultResetter: @escaping () throws -> Void,
         inboxDirectoryProvider: @escaping () -> URL? = LibraryStore.defaultInboxDirectory,
-        temporaryDirectoryProvider: @escaping () -> URL = { FileManager.default.temporaryDirectory }
+        temporaryDirectoryProvider: @escaping () -> URL = { FileManager.default.temporaryDirectory },
+        userDefaults: UserDefaults = .standard
     ) {
         self.vaultFactory = vaultFactory
         self.vaultResetter = vaultResetter
         self.inboxDirectoryProvider = inboxDirectoryProvider
         self.temporaryDirectoryProvider = temporaryDirectoryProvider
+        self.userDefaults = userDefaults
+        if let rawValue = userDefaults.string(forKey: Self.sortOptionKey),
+           let storedSortOption = LibrarySortOption(rawValue: rawValue) {
+            self.sortOption = storedSortOption
+        } else {
+            self.sortOption = .recentlyRead
+        }
         initializeVault()
     }
 
@@ -141,28 +158,21 @@ final class LibraryStore {
     var filteredBooks: [Book] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return books
-            .filter { book in
-                guard selectedFilter.matches(book) else {
-                    return false
-                }
-                if let selectedShelfID, !book.shelfIDs.contains(selectedShelfID) {
-                    return false
-                }
-                if !trimmedQuery.isEmpty,
-                   !Self.matchesSearchQuery(trimmedQuery, in: book) {
-                    return false
-                }
-                return true
+        let matching = books.filter { book in
+            guard selectedFilter.matches(book) else {
+                return false
             }
-            .sorted { lhs, rhs in
-                let lhsDate = lhs.lastOpenedAt ?? lhs.addedAt
-                let rhsDate = rhs.lastOpenedAt ?? rhs.addedAt
-                if lhsDate != rhsDate {
-                    return lhsDate > rhsDate
-                }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            if let selectedShelfID, !book.shelfIDs.contains(selectedShelfID) {
+                return false
             }
+            if !trimmedQuery.isEmpty,
+               !Self.matchesSearchQuery(trimmedQuery, in: book) {
+                return false
+            }
+            return true
+        }
+
+        return sortOption.sort(matching)
     }
 
     // MARK: - Catalog & Import Operations

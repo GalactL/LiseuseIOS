@@ -1,6 +1,101 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+final class BookCoverImageCache {
+    static let shared = BookCoverImageCache()
+
+    private let cache: NSCache<NSString, UIImage>
+
+    init(
+        countLimit: Int = 120,
+        totalCostLimit: Int = 48 * 1024 * 1024
+    ) {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = max(1, countLimit)
+        cache.totalCostLimit = max(1, totalCostLimit)
+        self.cache = cache
+    }
+
+    func image(for bookID: UUID, data: Data) -> UIImage? {
+        guard !data.isEmpty else {
+            return nil
+        }
+
+        let key = cacheKey(for: bookID, data: data)
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+
+        guard let decoded = UIImage(data: data) else {
+            return nil
+        }
+
+        cache.setObject(decoded, forKey: key, cost: Self.estimatedMemoryCost(for: decoded, fallbackByteCount: data.count))
+        return decoded
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+
+    private func cacheKey(for bookID: UUID, data: Data) -> NSString {
+        "\(bookID.uuidString)-\(data.count)-\(Self.fastFingerprint(for: data))" as NSString
+    }
+
+    private static func fastFingerprint(for data: Data) -> UInt64 {
+        data.withUnsafeBytes { rawBuffer in
+            let count = rawBuffer.count
+            guard count > 0 else {
+                return 0
+            }
+
+            var hash: UInt64 = 0xcbf29ce484222325
+            let prime: UInt64 = 0x100000001b3
+
+            @inline(__always)
+            func mix(_ byte: UInt8) {
+                hash ^= UInt64(byte)
+                hash &*= prime
+            }
+
+            if count <= 96 {
+                for index in 0..<count {
+                    mix(rawBuffer[index])
+                }
+            } else {
+                let sampleLength = 32
+                for index in 0..<sampleLength {
+                    mix(rawBuffer[index])
+                }
+                let middleStart = (count - sampleLength) / 2
+                for index in middleStart..<(middleStart + sampleLength) {
+                    mix(rawBuffer[index])
+                }
+                let tailStart = count - sampleLength
+                for index in tailStart..<count {
+                    mix(rawBuffer[index])
+                }
+            }
+
+            return hash
+        }
+    }
+
+    private static func estimatedMemoryCost(for image: UIImage, fallbackByteCount: Int) -> Int {
+        if let cgImage = image.cgImage {
+            let bytes = cgImage.bytesPerRow * cgImage.height
+            if bytes > 0 {
+                return bytes
+            }
+        }
+        let pixelWidth = Int((image.size.width * image.scale).rounded(.up))
+        let pixelHeight = Int((image.size.height * image.scale).rounded(.up))
+        let estimated = pixelWidth * pixelHeight * 4
+        return max(1, max(fallbackByteCount, estimated))
+    }
+}
+
 struct BookCoverView: View {
     let book: Book
     let thumbnailData: Data?
@@ -42,7 +137,7 @@ struct BookCoverView: View {
         guard let thumbnailData else {
             return nil
         }
-        return UIImage(data: thumbnailData)
+        return BookCoverImageCache.shared.image(for: book.id, data: thumbnailData)
     }
 
     var body: some View {

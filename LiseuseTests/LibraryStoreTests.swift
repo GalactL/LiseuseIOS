@@ -11,6 +11,8 @@ final class LibraryStoreTests: XCTestCase {
     private var inboxDirectory: URL!
     private var temporaryDirectory: URL!
     private var externalDirectory: URL!
+    private var testUserDefaultsSuiteName: String!
+    private var testUserDefaults: UserDefaults!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -22,12 +24,22 @@ final class LibraryStoreTests: XCTestCase {
         temporaryDirectory = tempRootDirectory.appendingPathComponent("tmp", isDirectory: true)
         externalDirectory = tempRootDirectory.appendingPathComponent("External", isDirectory: true)
 
+        testUserDefaultsSuiteName = "liseuse.library.store.tests.\(UUID().uuidString)"
+        testUserDefaults = UserDefaults(suiteName: testUserDefaultsSuiteName)!
+        testUserDefaults.removePersistentDomain(forName: testUserDefaultsSuiteName)
+
         try fileManager.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
         try fileManager.createDirectory(at: externalDirectory, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
+        if let testUserDefaultsSuiteName {
+            testUserDefaults?.removePersistentDomain(forName: testUserDefaultsSuiteName)
+        }
+        testUserDefaults = nil
+        testUserDefaultsSuiteName = nil
+
         if let tempRootDirectory,
            FileManager.default.fileExists(atPath: tempRootDirectory.path) {
             try? FileManager.default.removeItem(at: tempRootDirectory)
@@ -44,13 +56,15 @@ final class LibraryStoreTests: XCTestCase {
     private func makeStore(
         keyStore: InMemoryVaultKeyStore = InMemoryVaultKeyStore(),
         inboxDirectoryProvider: (() -> URL?)? = nil,
-        temporaryDirectoryProvider: (() -> URL)? = nil
+        temporaryDirectoryProvider: (() -> URL)? = nil,
+        userDefaults: UserDefaults? = nil
     ) -> LibraryStore {
         let vaultDir = vaultDirectory!
         let inboxDir = inboxDirectory!
         let tmpDir = temporaryDirectory!
         let inboxProvider = inboxDirectoryProvider ?? { inboxDir }
         let tmpProvider = temporaryDirectoryProvider ?? { tmpDir }
+        let defaults = userDefaults ?? testUserDefaults!
         return LibraryStore(
             vaultFactory: {
                 try EncryptedVault(rootDirectory: vaultDir, keyStore: keyStore)
@@ -59,7 +73,8 @@ final class LibraryStoreTests: XCTestCase {
                 try EncryptedVault.resetVault(at: vaultDir, keyStore: keyStore)
             },
             inboxDirectoryProvider: inboxProvider,
-            temporaryDirectoryProvider: tmpProvider
+            temporaryDirectoryProvider: tmpProvider,
+            userDefaults: defaults
         )
     }
 
@@ -1010,5 +1025,244 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.searchQuery, "")
         XCTAssertFalse(store.hasActiveSearchOrFilter)
         XCTAssertEqual(store.filteredBooks.count, 3)
+    }
+
+    // MARK: - 13. Library Sorting, Persistence & Cover Image Cache
+
+    func testLibrarySortOptionsOrderBooksCorrectly() {
+        XCTAssertEqual(
+            LibrarySortOption.allCases,
+            [.recentlyRead, .title, .author, .recentlyAdded, .progress]
+        )
+        XCTAssertEqual(LibrarySortOption.recentlyRead.title, "Récemment lu")
+        XCTAssertEqual(LibrarySortOption.title.title, "Titre (A → Z)")
+        XCTAssertEqual(LibrarySortOption.author.title, "Auteur (A → Z)")
+        XCTAssertEqual(LibrarySortOption.recentlyAdded.title, "Ajouté récemment")
+        XCTAssertEqual(LibrarySortOption.progress.title, "Progression")
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // PDF: 3/4 = 75% progress
+        let pdfPartial = Book(
+            title: "Zola Notes",
+            author: "  Émile Zola  ",
+            sha256: String(repeating: "a", count: 64),
+            fileSizeBytes: 100,
+            format: .pdf,
+            pageCount: 5,
+            currentPageIndex: 3,
+            status: .reading,
+            addedAt: baseDate.addingTimeInterval(100),
+            lastOpenedAt: baseDate.addingTimeInterval(400)
+        )
+
+        // EPUB: (1 + 0.5) / 4 = 37.5% progress, no author
+        let epubNoAuthor = Book(
+            title: "Alpha Recueil",
+            author: nil,
+            sha256: String(repeating: "b", count: 64),
+            fileSizeBytes: 100,
+            format: .epub,
+            pageCount: 4,
+            currentChapterIndex: 1,
+            chapterProgressFraction: 0.5,
+            status: .reading,
+            addedAt: baseDate.addingTimeInterval(300),
+            lastOpenedAt: baseDate.addingTimeInterval(200)
+        )
+
+        // PDF: single page finished = 100% progress, author starts with A
+        let pdfFinished = Book(
+            title: "Mémoires",
+            author: "Albert Camus",
+            sha256: String(repeating: "c", count: 64),
+            fileSizeBytes: 100,
+            format: .pdf,
+            pageCount: 1,
+            currentPageIndex: 0,
+            status: .finished,
+            addedAt: baseDate.addingTimeInterval(50),
+            lastOpenedAt: baseDate.addingTimeInterval(150)
+        )
+
+        // EPUB: unopened = 0% progress, blank whitespace author (must sort after real authors)
+        let epubBlankAuthor = Book(
+            title: "Brouillon",
+            author: "   ",
+            sha256: String(repeating: "d", count: 64),
+            fileSizeBytes: 100,
+            format: .epub,
+            pageCount: 3,
+            currentChapterIndex: 0,
+            chapterProgressFraction: 0.0,
+            status: .toRead,
+            addedAt: baseDate.addingTimeInterval(500),
+            lastOpenedAt: nil
+        )
+
+        let books = [pdfPartial, epubNoAuthor, pdfFinished, epubBlankAuthor]
+
+        // 1. recentlyRead: lastOpenedAt ?? addedAt descending
+        // epubBlankAuthor (500) > pdfPartial (400) > epubNoAuthor (200) > pdfFinished (150)
+        XCTAssertEqual(
+            LibrarySortOption.recentlyRead.sort(books).map(\.id),
+            [epubBlankAuthor.id, pdfPartial.id, epubNoAuthor.id, pdfFinished.id]
+        )
+
+        // 2. title: localizedCaseInsensitiveCompare ascending
+        XCTAssertEqual(
+            LibrarySortOption.title.sort(books).map(\.id),
+            [epubNoAuthor.id, epubBlankAuthor.id, pdfFinished.id, pdfPartial.id]
+        )
+
+        // 3. author: trimmed non-empty authors first (Albert Camus < Émile Zola), then missing/blank by title (Alpha Recueil < Brouillon)
+        XCTAssertEqual(
+            LibrarySortOption.author.sort(books).map(\.id),
+            [pdfFinished.id, pdfPartial.id, epubNoAuthor.id, epubBlankAuthor.id]
+        )
+
+        // 4. recentlyAdded: addedAt descending (500 > 300 > 100 > 50)
+        XCTAssertEqual(
+            LibrarySortOption.recentlyAdded.sort(books).map(\.id),
+            [epubBlankAuthor.id, epubNoAuthor.id, pdfPartial.id, pdfFinished.id]
+        )
+
+        // 5. progress: pdfFinished (1.0) > pdfPartial (0.75) > epubNoAuthor (0.375) > epubBlankAuthor (0.0)
+        XCTAssertEqual(LibrarySortOption.readingProgress(for: pdfFinished), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(LibrarySortOption.readingProgress(for: pdfPartial), 0.75, accuracy: 0.0001)
+        XCTAssertEqual(LibrarySortOption.readingProgress(for: epubNoAuthor), 0.375, accuracy: 0.0001)
+        XCTAssertEqual(LibrarySortOption.readingProgress(for: epubBlankAuthor), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            LibrarySortOption.progress.sort(books).map(\.id),
+            [pdfFinished.id, pdfPartial.id, epubNoAuthor.id, epubBlankAuthor.id]
+        )
+    }
+
+    @MainActor
+    func testSortOptionCombinesWithFiltersAndSurvivesResetFilters() throws {
+        let store = makeStore()
+
+        let zola = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 5, title: "Germinal", author: "Émile Zola"),
+                fileExtension: "pdf"
+            )
+        )
+        let camus = try XCTUnwrap(
+            store.importData(
+                EPUBTestFixture.makeEPUB(title: "La Peste", author: "Albert Camus", chapterCount: 4),
+                fileExtension: "epub"
+            )
+        )
+        let hugo = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 5, title: "Notre-Dame", author: "Victor Hugo"),
+                fileExtension: "pdf"
+            )
+        )
+
+        store.setStatus(.reading, for: zola.id)
+        store.setStatus(.reading, for: camus.id)
+        store.setStatus(.finished, for: hugo.id)
+
+        store.updateProgress(for: zola.id, pageIndex: 1) // 25%
+        store.updateProgress(for: camus.id, chapterIndex: 2, chapterProgress: 0.5) // 62.5%
+
+        let shelf = try XCTUnwrap(store.createShelf(name: "Littérature"))
+        store.toggleShelf(shelf.id, forBook: zola.id)
+        store.toggleShelf(shelf.id, forBook: camus.id)
+        store.toggleShelf(shelf.id, forBook: hugo.id)
+
+        store.selectedFilter = .reading
+        store.selectedShelfID = shelf.id
+        store.searchQuery = "a"
+
+        // Author ascending: Albert Camus < Émile Zola
+        store.sortOption = .author
+        XCTAssertEqual(store.filteredBooks.map(\.id), [camus.id, zola.id])
+
+        // Title ascending: Germinal < La Peste
+        store.sortOption = .title
+        XCTAssertEqual(store.filteredBooks.map(\.id), [zola.id, camus.id])
+
+        // Progress descending: La Peste (62.5%) > Germinal (25%)
+        store.sortOption = .progress
+        XCTAssertEqual(store.filteredBooks.map(\.id), [camus.id, zola.id])
+
+        // resetFilters() clears filter, shelf, and search query, but preserves sortOption
+        store.resetFilters()
+        XCTAssertEqual(store.selectedFilter, .all)
+        XCTAssertNil(store.selectedShelfID)
+        XCTAssertEqual(store.searchQuery, "")
+        XCTAssertEqual(store.sortOption, .progress)
+        XCTAssertEqual(store.filteredBooks.map(\.id), [hugo.id, camus.id, zola.id])
+    }
+
+    @MainActor
+    func testSortOptionPersistsAcrossLibraryStoreInstances() {
+        let suiteName = "liseuse.sort.persistence.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+        isolatedDefaults.removePersistentDomain(forName: suiteName)
+        defer {
+            isolatedDefaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let keyStore = InMemoryVaultKeyStore()
+        let firstStore = makeStore(keyStore: keyStore, userDefaults: isolatedDefaults)
+        XCTAssertEqual(firstStore.sortOption, .recentlyRead)
+
+        firstStore.sortOption = .author
+        XCTAssertEqual(
+            isolatedDefaults.string(forKey: LibraryStore.sortOptionKey),
+            LibrarySortOption.author.rawValue
+        )
+
+        let secondStore = makeStore(keyStore: keyStore, userDefaults: isolatedDefaults)
+        XCTAssertEqual(secondStore.sortOption, .author)
+
+        secondStore.sortOption = .progress
+        let thirdStore = makeStore(keyStore: keyStore, userDefaults: isolatedDefaults)
+        XCTAssertEqual(thirdStore.sortOption, .progress)
+
+        // Unknown raw value falls back cleanly to .recentlyRead
+        isolatedDefaults.set("invalid-sort-value", forKey: LibraryStore.sortOptionKey)
+        let fallbackStore = makeStore(keyStore: keyStore, userDefaults: isolatedDefaults)
+        XCTAssertEqual(fallbackStore.sortOption, .recentlyRead)
+    }
+
+    @MainActor
+    func testBookCoverImageCacheHitsInvalidatesAndHandlesInvalidData() throws {
+        let cache = BookCoverImageCache(countLimit: 10, totalCostLimit: 4 * 1024 * 1024)
+        let bookID = UUID()
+
+        let redData = try XCTUnwrap(makeSolidPNGData(color: .red, size: CGSize(width: 8, height: 12)))
+        let blueData = try XCTUnwrap(makeSolidPNGData(color: .blue, size: CGSize(width: 8, height: 12)))
+
+        // First decode caches the UIImage; second call returns the exact same instance
+        let firstImage = try XCTUnwrap(cache.image(for: bookID, data: redData))
+        let secondImage = try XCTUnwrap(cache.image(for: bookID, data: redData))
+        XCTAssertTrue(firstImage === secondImage)
+
+        // Replacing cover bytes for the same bookID invalidates and returns a new UIImage
+        let replacedImage = try XCTUnwrap(cache.image(for: bookID, data: blueData))
+        XCTAssertFalse(replacedImage === firstImage)
+
+        // removeAll() clears cached entries
+        cache.removeAll()
+        let afterClearImage = try XCTUnwrap(cache.image(for: bookID, data: redData))
+        XCTAssertFalse(afterClearImage === firstImage)
+
+        // Empty or invalid image data returns nil safely
+        XCTAssertNil(cache.image(for: bookID, data: Data()))
+        XCTAssertNil(cache.image(for: bookID, data: Data("not-an-image".utf8)))
+    }
+
+    private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { context in
+            color.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        return image.pngData()
     }
 }
