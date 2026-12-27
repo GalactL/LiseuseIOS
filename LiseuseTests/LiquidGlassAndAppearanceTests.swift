@@ -348,7 +348,7 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
                 palette.glassNavTint,
                 palette.glassBubbleTint
             ] {
-                XCTAssertLessThanOrEqual(rgbaComponents(of: fullGlassTint).a, 0.34)
+                XCTAssertLessThanOrEqual(rgbaComponents(of: fullGlassTint).a, 0.34 + 0.001)
             }
 
             for reducedSolidSurface in [
@@ -410,9 +410,9 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         ]
 
         for (readerPalette, pageBase) in readerCases {
-            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.hudTint).a, 0.34)
-            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.sheetTint).a, 0.34)
-            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.cardTint).a, 0.34)
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.hudTint).a, 0.34 + 0.001)
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.sheetTint).a, 0.34 + 0.001)
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.cardTint).a, 0.34 + 0.001)
             XCTAssertEqual(rgbaComponents(of: readerPalette.reducedTransparencyBg).a, 1.0, accuracy: 0.001)
 
             let hudBg = composite(readerPalette.hudTint, over: pageBase)

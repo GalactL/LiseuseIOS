@@ -708,6 +708,7 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertFalse(state.isHUDVisible)
 
         // Left-edge tap while HUD is open hides HUD and turns page immediately at 0 ms
+        scheduler.advance(by: 0.26)
         dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertTrue(state.isHUDVisible)
         dispatchTap(CGPoint(x: 1, y: 0))
