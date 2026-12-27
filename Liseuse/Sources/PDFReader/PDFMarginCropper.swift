@@ -133,6 +133,24 @@ final class PDFMarginCropper: @unchecked Sendable {
         return computed
     }
 
+    /// Computes or retrieves the cached white-margin crop rectangle for an isolated `CGPDFPage`
+    /// in `mediaBox` PDF coordinates, safe to call off the main actor.
+    func cropRect(for cgPage: CGPDFPage, pageIndex: Int) -> CGRect? {
+        if let cached = cachedEntry(for: pageIndex) {
+            return cached.cropRect
+        }
+
+        let mediaBox = cgPage.getBoxRect(.mediaBox).standardized
+        guard mediaBox.width > 0, mediaBox.height > 0 else {
+            storeCacheEntry(CacheEntry(cropRect: nil), for: pageIndex)
+            return nil
+        }
+
+        let computed = computeCropRectFromCGPDFPage(cgPage, mediaBox: mediaBox)
+        storeCacheEntry(CacheEntry(cropRect: computed), for: pageIndex)
+        return computed
+    }
+
     // MARK: - Private Helpers
 
     private func computeCropRect(for page: PDFPage) -> CGRect? {

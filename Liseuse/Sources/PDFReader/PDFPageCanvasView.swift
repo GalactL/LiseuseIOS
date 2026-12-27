@@ -1,3 +1,4 @@
+import CoreGraphics
 import PDFKit
 import QuartzCore
 import SwiftUI
@@ -229,9 +230,8 @@ extension View {
 
 // MARK: - Coordinator
 
-private struct UncheckedSendablePDFPageTarget: @unchecked Sendable {
-    let pageIndex: Int
-    let page: PDFPage
+private struct IsolatedCGPDFDocumentBox: @unchecked Sendable {
+    let document: CGPDFDocument
 }
 
 extension PDFPageCanvasView {
@@ -279,7 +279,7 @@ extension PDFPageCanvasView {
         private var currentAutoCropEnabled: Bool = false
 
         private enum LookaheadStepDecision: Sendable {
-            case render(UncheckedSendablePDFPageTarget)
+            case render
             case skip
             case stop
         }
@@ -1129,6 +1129,11 @@ extension PDFPageCanvasView {
                 return
             }
 
+            guard let isolatedCGDocument = state.session?.makeIsolatedCGPDFDocument() else {
+                return
+            }
+            let cgDocumentBox = IsolatedCGPDFDocumentBox(document: isolatedCGDocument)
+
             let previousTask = lookaheadCropTask
             previousTask?.cancel()
 
@@ -1144,9 +1149,9 @@ extension PDFPageCanvasView {
                     return
                 }
 
-                for pageIndex in lookaheadIndices {
+                lookaheadLoop: for pageIndex in lookaheadIndices {
                     guard !Task.isCancelled else {
-                        return
+                        break lookaheadLoop
                     }
                     let cropRect: CGRect?
                     switch await MainActor.run(body: {
@@ -1159,12 +1164,19 @@ extension PDFPageCanvasView {
                             taskID: taskID
                         )
                     }) {
-                    case .render(let target):
-                        cropRect = cropper.cropRect(for: target.page, pageIndex: target.pageIndex)
+                    case .render:
+                        let cgPageNumber = pageIndex + 1
+                        if cgPageNumber >= 1,
+                           cgPageNumber <= cgDocumentBox.document.numberOfPages,
+                           let cgPage = cgDocumentBox.document.page(at: cgPageNumber) {
+                            cropRect = cropper.cropRect(for: cgPage, pageIndex: pageIndex)
+                        } else {
+                            cropRect = nil
+                        }
                     case .skip:
                         continue
                     case .stop:
-                        return
+                        break lookaheadLoop
                     }
 
                     let shouldContinue = await MainActor.run {
@@ -1179,7 +1191,7 @@ extension PDFPageCanvasView {
                         )
                     }
                     guard shouldContinue, !Task.isCancelled else {
-                        return
+                        break lookaheadLoop
                     }
                 }
 
@@ -1197,7 +1209,9 @@ extension PDFPageCanvasView {
             guard autoCropGeneration == generation,
                   lookaheadTaskID == taskID,
                   currentAutoCropEnabled,
-                  state.session?.storageMode != .ephemeralFile,
+                  let session = state.session,
+                  !session.isClosed,
+                  session.storageMode != .ephemeralFile,
                   let document = croppedDocument,
                   pdfView?.document === document else {
                 return .stop
@@ -1208,14 +1222,14 @@ extension PDFPageCanvasView {
                 return .skip
             }
 
-            guard let page = document.page(at: pageIndex) else {
+            guard pageIndex >= 0, pageIndex < document.pageCount else {
                 queuedLookaheadPageIndices.remove(pageIndex)
                 return .skip
             }
 
             inFlightLookaheadPageIndex = pageIndex
             inFlightLookaheadTaskID = taskID
-            return .render(UncheckedSendablePDFPageTarget(pageIndex: pageIndex, page: page))
+            return .render
         }
 
         private func applyLookaheadCropResult(
@@ -1291,6 +1305,23 @@ extension PDFPageCanvasView {
                 autoCropGeneration &+= 1
                 inFlightLookaheadPageIndex = nil
                 inFlightLookaheadTaskID = nil
+            }
+        }
+
+        internal var isLookaheadTaskActive: Bool {
+            guard let task = lookaheadCropTask else {
+                return false
+            }
+            return !task.isCancelled
+        }
+
+        internal func waitForLookaheadCropCompletion() async {
+            while let task = lookaheadCropTask {
+                let taskIDBeforeAwait = lookaheadTaskID
+                await task.value
+                if lookaheadCropTask == nil || lookaheadTaskID == taskIDBeforeAwait {
+                    break
+                }
             }
         }
 

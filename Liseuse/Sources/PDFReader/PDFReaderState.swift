@@ -384,10 +384,22 @@ final class PDFReaderState {
         )
     }
 
+    func commitScrub(toPageIndex index: Int) {
+        guard pageCount > 0 else {
+            return
+        }
+        let clamped = Self.clampedPageIndex(index, pageCount: pageCount)
+        if pendingScrubOriginPageIndex == nil {
+            recordJumpBeforeNavigating(toPageIndex: clamped)
+        }
+        goToPage(clamped, persist: true)
+    }
+
     func nextPage(step: Int = 1) {
         guard pageCount > 0 else {
             return
         }
+        pendingScrubOriginPageIndex = nil
         let safeStep = max(1, step)
         let previousPageIndex = currentPageIndex
         goToPage(currentPageIndex + safeStep)
@@ -400,6 +412,7 @@ final class PDFReaderState {
         guard pageCount > 0 else {
             return
         }
+        pendingScrubOriginPageIndex = nil
         let safeStep = max(1, step)
         let previousPageIndex = currentPageIndex
         goToPage(currentPageIndex - safeStep)

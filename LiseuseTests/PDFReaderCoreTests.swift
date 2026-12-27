@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+import UIKit
 import XCTest
 @testable import Liseuse
 
@@ -971,5 +972,364 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertNil(state.jumpReturnPoint)
 
         state.closeSession()
+    }
+
+    // MARK: - 10. Isolated CGPDFDocument Lookahead Auto-Crop & Scrubber Edge Cases
+
+    private func makeMarginPDFData(
+        pageCount: Int,
+        pageSize: CGSize = CGSize(width: 612, height: 792),
+        contentRect: CGRect = CGRect(x: 150, y: 180, width: 312, height: 432)
+    ) -> Data {
+        let pageBounds = CGRect(origin: .zero, size: pageSize)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
+        return renderer.pdfData { context in
+            for _ in 0..<max(1, pageCount) {
+                context.beginPage()
+                UIColor.white.setFill()
+                context.fill(pageBounds)
+                UIColor.black.setFill()
+                context.fill(contentRect)
+            }
+        }
+    }
+
+    func testDecryptedPDFSessionIsolatedCGPDFDocumentLifecycleAndEphemeralExclusion() throws {
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Session Isolée")
+        let document = try XCTUnwrap(PDFDocument(data: pdfData))
+
+        // Direct .inMemory session with inMemoryData exposes an isolated CGPDFDocument until closed
+        let directInMemorySession = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .inMemory,
+            inMemoryData: pdfData
+        )
+        let directCGDocument = try XCTUnwrap(directInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(directCGDocument.numberOfPages, 3)
+
+        directInMemorySession.close()
+        XCTAssertTrue(directInMemorySession.isClosed)
+        XCTAssertNil(directInMemorySession.makeIsolatedCGPDFDocument())
+
+        // Backward-compatible initializer with default nil inMemoryData safely returns nil
+        let sessionWithoutData = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .inMemory
+        )
+        XCTAssertNil(sessionWithoutData.makeIsolatedCGPDFDocument())
+        sessionWithoutData.close()
+
+        // Direct .ephemeralFile session never retains or exposes inMemoryData
+        let directEphemeralSession = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .ephemeralFile,
+            ephemeralFileURL: nil,
+            inMemoryData: pdfData
+        )
+        XCTAssertNil(directEphemeralSession.makeIsolatedCGPDFDocument())
+        directEphemeralSession.close()
+
+        // EncryptedVault.openPDF(bookID:) populates inMemoryData for .inMemory sessions
+        let inMemoryVault = try EncryptedVault(
+            rootDirectory: vaultDirectory,
+            keyStore: InMemoryVaultKeyStore(),
+            inMemoryThresholdBytes: EncryptedVault.defaultInMemoryThresholdBytes
+        )
+        let inMemoryBook = try inMemoryVault.importPDF(data: pdfData)
+        let vaultInMemorySession = try inMemoryVault.openPDF(bookID: inMemoryBook.id)
+        XCTAssertEqual(vaultInMemorySession.storageMode, .inMemory)
+
+        let vaultCGDocument = try XCTUnwrap(vaultInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultCGDocument.numberOfPages, 3)
+
+        vaultInMemorySession.close()
+        XCTAssertNil(vaultInMemorySession.makeIsolatedCGPDFDocument())
+
+        // EncryptedVault.openPDF(bookID:) keeps .ephemeralFile sessions excluded from isolated CGPDFDocument
+        let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-session-vault", isDirectory: true)
+        defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
+        let ephemeralVault = try EncryptedVault(
+            rootDirectory: ephemeralVaultDir,
+            keyStore: InMemoryVaultKeyStore(),
+            inMemoryThresholdBytes: 1
+        )
+        let ephemeralBook = try ephemeralVault.importPDF(data: pdfData)
+        let vaultEphemeralSession = try ephemeralVault.openPDF(bookID: ephemeralBook.id)
+        XCTAssertEqual(vaultEphemeralSession.storageMode, .ephemeralFile)
+        XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+        vaultEphemeralSession.close()
+        XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+    }
+
+    func testPDFMarginCropperCGPDFPageMatchesPDFPageAndPopulatesCache() throws {
+        let pdfData = makeMarginPDFData(pageCount: 2)
+        let pdfDocument = try XCTUnwrap(PDFDocument(data: pdfData))
+        let pdfPage = try XCTUnwrap(pdfDocument.page(at: 0))
+
+        let provider = try XCTUnwrap(CGDataProvider(data: pdfData as CFData))
+        let cgDocument = try XCTUnwrap(CGPDFDocument(provider))
+        let cgPage = try XCTUnwrap(cgDocument.page(at: 1))
+
+        let cropperA = PDFMarginCropper()
+        let cropperB = PDFMarginCropper()
+
+        let cgCropRect = try XCTUnwrap(cropperA.cropRect(for: cgPage, pageIndex: 0))
+        let pdfCropRect = try XCTUnwrap(cropperB.cropRect(for: pdfPage, pageIndex: 0))
+
+        XCTAssertEqual(cgCropRect.minX, pdfCropRect.minX, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.minY, pdfCropRect.minY, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.width, pdfCropRect.width, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.height, pdfCropRect.height, accuracy: 0.01)
+        XCTAssertEqual(cropperA.cachedEntryCount, 1)
+        XCTAssertEqual(cropperB.cachedEntryCount, 1)
+
+        // Second lookup hits the cache without adding duplicate entries
+        let cachedCGRect = try XCTUnwrap(cropperA.cropRect(for: cgPage, pageIndex: 0))
+        XCTAssertEqual(cachedCGRect, cgCropRect)
+        XCTAssertEqual(cropperA.cachedEntryCount, 1)
+    }
+
+    @MainActor
+    func testPDFReaderStateCommitScrubVoiceOverAndInterruptedDragCleanup() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 12, title: "Scrubber Edge Cases"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Direct commitScrub (e.g. VoiceOver adjustable action without prior persist: false) records jump-back
+        state.commitScrub(toPageIndex: 8)
+        XCTAssertEqual(state.currentPageIndex, 8)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        state.returnToPreviousJumpPosition()
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Interrupted drag followed by nextPage() clears pendingScrubOriginPageIndex with no spurious jump pill
+        state.goToPage(6, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 7)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Interrupted drag followed by previousPage() also clears pendingScrubOriginPageIndex cleanly
+        state.goToPage(4, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 4)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        state.previousPage()
+        XCTAssertEqual(state.currentPageIndex, 3)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Normal drag preview + commitScrub preserves the pre-drag origin
+        state.goToPage(9, persist: false)
+        XCTAssertNil(state.jumpReturnPoint)
+        state.commitScrub(toPageIndex: 10)
+        XCTAssertEqual(state.currentPageIndex, 10)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 3))
+
+        state.closeSession()
+    }
+
+    @MainActor
+    func testPDFPageCanvasCoordinatorLookaheadAutoCropInMemoryAndEphemeralExclusion() async throws {
+        let marginPDFData = makeMarginPDFData(pageCount: 5)
+
+        // 1. .inMemory session: enabling Auto-Crop crops visible page immediately and pre-crops lookahead pages asynchronously
+        let inMemoryStore = makeStore(keyStore: InMemoryVaultKeyStore())
+        let inMemoryBook = try XCTUnwrap(inMemoryStore.importData(marginPDFData, fileExtension: "pdf"))
+        let state = PDFReaderState(book: inMemoryBook, store: inMemoryStore)
+        state.open()
+        state.goToPage(1)
+
+        XCTAssertEqual(state.session?.storageMode, .inMemory)
+        let document = try XCTUnwrap(state.document)
+        let mediaBox = try XCTUnwrap(document.page(at: 0)?.bounds(for: .mediaBox))
+
+        let container = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let coordinator = PDFPageCanvasView.Coordinator(state: state)
+        coordinator.attach(to: container)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 0)
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        let visiblePage1Crop = try XCTUnwrap(document.page(at: 1)?.bounds(for: .cropBox))
+        XCTAssertLessThan(visiblePage1Crop.width, mediaBox.width)
+        XCTAssertLessThan(visiblePage1Crop.height, mediaBox.height)
+        XCTAssertGreaterThanOrEqual(state.marginCropper.cachedEntryCount, 1)
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+
+        await coordinator.waitForLookaheadCropCompletion()
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+
+        // Visible page 1 + lookahead pages [2, 3, 0] are cached and cropped; page 4 stays uncropped
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 4)
+        for croppedIndex in [0, 1, 2, 3] {
+            let bounds = try XCTUnwrap(document.page(at: croppedIndex)?.bounds(for: .cropBox))
+            XCTAssertLessThan(bounds.width, mediaBox.width, "Expected page \(croppedIndex) to be cropped")
+            XCTAssertLessThan(bounds.height, mediaBox.height, "Expected page \(croppedIndex) to be cropped")
+        }
+        XCTAssertEqual(document.page(at: 4)?.bounds(for: .cropBox), mediaBox)
+
+        // Toggling Auto-Crop OFF restores all original crop boxes
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+
+        // Immediate toggle OFF cancels in-flight lookahead cleanly without re-cropping pages
+        state.marginCropper.clearCache()
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+        await coordinator.waitForLookaheadCropCompletion()
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+
+        // tearDown() cancels lookahead and restores all crop boxes
+        state.marginCropper.clearCache()
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+        coordinator.tearDown()
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+        await coordinator.waitForLookaheadCropCompletion()
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+        state.closeSession()
+
+        // 2. .ephemeralFile session: visible page crops synchronously, but background lookahead is skipped
+        let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-lookahead-vault", isDirectory: true)
+        defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
+        let ephemeralKeyStore = InMemoryVaultKeyStore()
+        let ephemeralStore = LibraryStore(
+            vaultFactory: {
+                try EncryptedVault(
+                    rootDirectory: ephemeralVaultDir,
+                    keyStore: ephemeralKeyStore,
+                    inMemoryThresholdBytes: 1
+                )
+            },
+            vaultResetter: {
+                try EncryptedVault.resetVault(at: ephemeralVaultDir, keyStore: ephemeralKeyStore)
+            }
+        )
+        let ephemeralBook = try XCTUnwrap(ephemeralStore.importData(marginPDFData, fileExtension: "pdf"))
+        let ephemeralState = PDFReaderState(book: ephemeralBook, store: ephemeralStore)
+        ephemeralState.open()
+        ephemeralState.goToPage(1)
+
+        XCTAssertEqual(ephemeralState.session?.storageMode, .ephemeralFile)
+        XCTAssertNil(ephemeralState.session?.makeIsolatedCGPDFDocument())
+        let ephemeralDocument = try XCTUnwrap(ephemeralState.document)
+
+        let ephemeralContainer = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let ephemeralCoordinator = PDFPageCanvasView.Coordinator(state: ephemeralState)
+        ephemeralCoordinator.attach(to: ephemeralContainer)
+
+        ephemeralCoordinator.apply(
+            document: ephemeralDocument,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        XCTAssertFalse(ephemeralCoordinator.isLookaheadTaskActive)
+        await ephemeralCoordinator.waitForLookaheadCropCompletion()
+
+        // Only visible page 1 was evaluated; adjacent pages were not pre-cropped in background
+        XCTAssertEqual(ephemeralState.marginCropper.cachedEntryCount, 1)
+        let ephemeralPage1Crop = try XCTUnwrap(ephemeralDocument.page(at: 1)?.bounds(for: .cropBox))
+        XCTAssertLessThan(ephemeralPage1Crop.width, mediaBox.width)
+        for uncroppedIndex in [0, 2, 3, 4] {
+            XCTAssertEqual(ephemeralDocument.page(at: uncroppedIndex)?.bounds(for: .cropBox), mediaBox)
+        }
+
+        ephemeralCoordinator.tearDown()
+        ephemeralState.closeSession()
     }
 }
