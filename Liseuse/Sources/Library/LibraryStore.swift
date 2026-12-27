@@ -67,8 +67,33 @@ final class LibraryStore {
         }
     }
 
+    private final class AtomicCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int = 0
+
+        var count: Int {
+            lock.lock()
+            let current = value
+            lock.unlock()
+            return current
+        }
+
+        func increment() {
+            lock.lock()
+            value += 1
+            lock.unlock()
+        }
+
+        func decrement() {
+            lock.lock()
+            value = max(0, value - 1)
+            lock.unlock()
+        }
+    }
+
     static let sortOptionKey = "liseuse.library.sortOption"
     static let defaultReadingStateSaveDebounceInterval: TimeInterval = 0.5
+    static let maxThumbnailCacheEntries: Int = 24
 
     private(set) var books: [Book] = [] {
         didSet {
@@ -76,6 +101,7 @@ final class LibraryStore {
             invalidateContinueReadingCache()
         }
     }
+    private(set) var bookMetadataRevision: UInt64 = 0
     private(set) var shelves: [Shelf] = []
     private(set) var bookmarks: [Bookmark] = []
     private(set) var readingSessions: [ReadingSession] = []
@@ -114,7 +140,10 @@ final class LibraryStore {
     private let inboxDirectoryProvider: () -> URL?
     private let temporaryDirectoryProvider: () -> URL
     @ObservationIgnored private var thumbnailCache: [UUID: Data] = [:]
+    @ObservationIgnored private var thumbnailCacheOrder: [UUID] = []
+    @ObservationIgnored private var thumbnailCacheGeneration: UInt64 = 0
     @ObservationIgnored private var missingThumbnailIDs: Set<UUID> = []
+    @ObservationIgnored private var lastBookMetadataSnapshot: [StatisticsBookMetadataSnapshot] = []
 
     @ObservationIgnored private let persistenceQueue = DispatchQueue(
         label: "com.galactl.liseuse.library.persistence",
@@ -124,6 +153,7 @@ final class LibraryStore {
     @ObservationIgnored private var pendingReadingStateBooks: [UUID: Book] = [:]
     @ObservationIgnored private var pendingSaveWorkItem: DispatchWorkItem? = nil
     @ObservationIgnored private var persistenceGeneration: UInt64 = 0
+    @ObservationIgnored private let inFlightPersistenceWrites = AtomicCounter()
     @ObservationIgnored private let lifecycleObserverBag = LifecycleObserverBag()
 
     @ObservationIgnored private var cachedFilteredBooks: [Book]? = nil
@@ -135,11 +165,19 @@ final class LibraryStore {
         !pendingReadingStateBooks.isEmpty || pendingSaveWorkItem != nil
     }
 
+    internal var decryptedThumbnailCacheCount: Int {
+        thumbnailCache.count
+    }
+
+    private var needsPersistenceFlush: Bool {
+        hasPendingReadingStateSaves || inFlightPersistenceWrites.count > 0
+    }
+
     static var supportedImportTypes: [UTType] {
         [.epub, .pdf]
     }
 
-    static func defaultInboxDirectory() -> URL? {
+    nonisolated static func defaultInboxDirectory() -> URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent("Inbox", isDirectory: true)
@@ -149,8 +187,8 @@ final class LibraryStore {
         self.init(
             vaultFactory: { try EncryptedVault() },
             vaultResetter: { try EncryptedVault.resetVault() },
-            inboxDirectoryProvider: LibraryStore.defaultInboxDirectory,
-            temporaryDirectoryProvider: { FileManager.default.temporaryDirectory },
+            inboxDirectoryProvider: nil,
+            temporaryDirectoryProvider: nil,
             userDefaults: userDefaults
         )
     }
@@ -158,14 +196,14 @@ final class LibraryStore {
     init(
         vaultFactory: @escaping () throws -> EncryptedVault,
         vaultResetter: @escaping () throws -> Void,
-        inboxDirectoryProvider: @escaping () -> URL? = LibraryStore.defaultInboxDirectory,
-        temporaryDirectoryProvider: @escaping () -> URL = { FileManager.default.temporaryDirectory },
+        inboxDirectoryProvider: (() -> URL?)? = nil,
+        temporaryDirectoryProvider: (() -> URL)? = nil,
         userDefaults: UserDefaults = .standard
     ) {
         self.vaultFactory = vaultFactory
         self.vaultResetter = vaultResetter
-        self.inboxDirectoryProvider = inboxDirectoryProvider
-        self.temporaryDirectoryProvider = temporaryDirectoryProvider
+        self.inboxDirectoryProvider = inboxDirectoryProvider ?? LibraryStore.defaultInboxDirectory
+        self.temporaryDirectoryProvider = temporaryDirectoryProvider ?? { FileManager.default.temporaryDirectory }
         self.userDefaults = userDefaults
         if let rawValue = userDefaults.string(forKey: Self.sortOptionKey),
            let storedSortOption = LibrarySortOption(rawValue: rawValue) {
@@ -292,6 +330,7 @@ final class LibraryStore {
             let catalog = try vault.loadCatalog()
             missingThumbnailIDs.removeAll()
             books = catalog.books
+            updateBookMetadataRevisionIfNeeded()
             shelves = catalog.shelves.sorted { lhs, rhs in
                 if lhs.sortOrder != rhs.sortOrder {
                     return lhs.sortOrder < rhs.sortOrder
@@ -299,7 +338,9 @@ final class LibraryStore {
                 return lhs.createdAt < rhs.createdAt
             }
             bookmarks = catalog.bookmarks
-            readingSessions = catalog.readingSessions
+            if readingSessions != catalog.readingSessions {
+                readingSessions = catalog.readingSessions
+            }
             readerPreferences = catalog.readerPreferences
             if let selectedShelfID,
                !shelves.contains(where: { $0.id == selectedShelfID }) {
@@ -374,7 +415,7 @@ final class LibraryStore {
             reload()
             if importedBook.hasThumbnail,
                let thumbnail = try? vault.loadThumbnail(for: importedBook.id) {
-                thumbnailCache[importedBook.id] = thumbnail
+                cacheThumbnailData(thumbnail, for: importedBook.id)
             }
             VaultLogger.info("Imported book into encrypted vault")
             return importedBook
@@ -439,7 +480,7 @@ final class LibraryStore {
     }
 
     func markBookOpened(id: UUID) {
-        mutateBook(id: id) { book in
+        mutateBookDebounced(id: id) { book in
             book.lastOpenedAt = Date()
         }
     }
@@ -456,6 +497,7 @@ final class LibraryStore {
             book.title = trimmedTitle
             book.author = normalizedAuthor
         }
+        updateBookMetadataRevisionIfNeeded()
     }
 
     func toggleFavorite(id: UUID) {
@@ -622,6 +664,10 @@ final class LibraryStore {
         let pendingBatch = Array(pendingReadingStateBooks.values)
         pendingReadingStateBooks.removeAll()
 
+        guard !pendingBatch.isEmpty || inFlightPersistenceWrites.count > 0 else {
+            return
+        }
+
         let currentVault = vault
         let writeError: Error? = persistenceQueue.sync {
             guard let currentVault, !pendingBatch.isEmpty else {
@@ -678,7 +724,8 @@ final class LibraryStore {
         }
         do {
             try vault.deleteBook(id: id)
-            thumbnailCache.removeValue(forKey: id)
+            thumbnailCacheGeneration &+= 1
+            removeCachedThumbnail(for: id)
             BookCoverImageCache.shared.removeImages(for: id)
             missingThumbnailIDs.remove(id)
             if selectedBookToOpen?.id == id {
@@ -718,7 +765,8 @@ final class LibraryStore {
         for id in matchingIDs {
             do {
                 try vault.deleteBook(id: id)
-                thumbnailCache.removeValue(forKey: id)
+                thumbnailCacheGeneration &+= 1
+                removeCachedThumbnail(for: id)
                 BookCoverImageCache.shared.removeImages(for: id)
                 missingThumbnailIDs.remove(id)
                 if selectedBookToOpen?.id == id {
@@ -765,7 +813,9 @@ final class LibraryStore {
 
     func bookmarkForPDF(bookID: UUID, pageIndex: Int) -> Bookmark? {
         let safePageIndex = max(0, pageIndex)
-        return bookmarks(for: bookID).first { $0.pageIndex == safePageIndex }
+        return bookmarks.first {
+            $0.bookID == bookID && $0.pageIndex == safePageIndex
+        }
     }
 
     func bookmarkForEPUB(
@@ -780,26 +830,34 @@ final class LibraryStore {
             : 0.0
         let safeTolerance = tolerance.isFinite ? max(0.0, tolerance) : 0.0
 
-        return bookmarks
-            .filter { bookmark in
-                guard bookmark.bookID == bookID,
-                      bookmark.pageIndex == safeChapterIndex else {
-                    return false
-                }
-                let fraction = bookmark.chapterProgressFraction ?? 0.0
-                return abs(fraction - clampedFraction) <= safeTolerance
+        var bestBookmark: Bookmark?
+        var bestDistance = Double.infinity
+
+        for bookmark in bookmarks {
+            guard bookmark.bookID == bookID,
+                  bookmark.pageIndex == safeChapterIndex else {
+                continue
             }
-            .min { lhs, rhs in
-                let lhsDistance = abs((lhs.chapterProgressFraction ?? 0.0) - clampedFraction)
-                let rhsDistance = abs((rhs.chapterProgressFraction ?? 0.0) - clampedFraction)
-                if lhsDistance != rhsDistance {
-                    return lhsDistance < rhsDistance
-                }
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt > rhs.createdAt
-                }
-                return lhs.id.uuidString < rhs.id.uuidString
+            let distance = abs((bookmark.chapterProgressFraction ?? 0.0) - clampedFraction)
+            guard distance <= safeTolerance else {
+                continue
             }
+            guard let currentBest = bestBookmark else {
+                bestBookmark = bookmark
+                bestDistance = distance
+                continue
+            }
+            if distance < bestDistance
+                || (distance == bestDistance && bookmark.createdAt > currentBest.createdAt)
+                || (distance == bestDistance
+                    && bookmark.createdAt == currentBest.createdAt
+                    && bookmark.id.uuidString < currentBest.id.uuidString) {
+                bestBookmark = bookmark
+                bestDistance = distance
+            }
+        }
+
+        return bestBookmark
     }
 
     @discardableResult
@@ -1109,6 +1167,13 @@ final class LibraryStore {
 
     // MARK: - Thumbnails & Recovery
 
+    func clearDecryptedThumbnailCache() {
+        thumbnailCacheGeneration &+= 1
+        thumbnailCache.removeAll()
+        thumbnailCacheOrder.removeAll()
+        BookCoverImageCache.shared.removeAll()
+    }
+
     func cachedDownsampledThumbnail(for bookID: UUID, targetPixelSize: Int) -> UIImage? {
         BookCoverImageCache.shared.cachedImage(
             for: bookID,
@@ -1125,22 +1190,33 @@ final class LibraryStore {
         if missingThumbnailIDs.contains(bookID) {
             return nil
         }
-        if books.first(where: { $0.id == bookID })?.hasThumbnail == false {
+        guard let book = books.first(where: { $0.id == bookID }),
+              book.hasThumbnail else {
             return nil
         }
 
+        let capturedGeneration = persistenceGeneration
+        let capturedThumbGen = thumbnailCacheGeneration
+
         if let cachedData = thumbnailCache[bookID] {
-            return await BookCoverImageCache.shared.loadDownsampledImage(
+            touchThumbnailCacheOrder(for: bookID)
+            let image = await BookCoverImageCache.shared.loadDownsampledImage(
                 for: bookID,
                 data: cachedData,
                 targetPixelSize: safePixelSize
             )
+            guard !Task.isCancelled,
+                  persistenceGeneration == capturedGeneration,
+                  thumbnailCacheGeneration == capturedThumbGen,
+                  books.contains(where: { $0.id == bookID }) else {
+                return nil
+            }
+            return image
         }
 
         guard let currentVault = vault else {
             return nil
         }
-        let capturedGeneration = persistenceGeneration
 
         let result: (data: Data?, image: UIImage?, failed: Bool) = await Task.detached(
             priority: .userInitiated
@@ -1160,21 +1236,21 @@ final class LibraryStore {
             }
         }.value
 
-        guard !Task.isCancelled, persistenceGeneration == capturedGeneration else {
+        guard !Task.isCancelled,
+              persistenceGeneration == capturedGeneration,
+              thumbnailCacheGeneration == capturedThumbGen,
+              books.contains(where: { $0.id == bookID }) else {
             return nil
         }
 
-        if let data = result.data {
-            thumbnailCache[bookID] = data
-            if let image = result.image {
-                BookCoverImageCache.shared.storeDownsampledImage(
-                    image,
-                    for: bookID,
-                    targetPixelSize: safePixelSize,
-                    data: data
-                )
-                return image
-            }
+        if let data = result.data, let image = result.image {
+            BookCoverImageCache.shared.storeDownsampledImage(
+                image,
+                for: bookID,
+                targetPixelSize: safePixelSize,
+                data: data
+            )
+            return image
         }
 
         if result.failed {
@@ -1185,6 +1261,7 @@ final class LibraryStore {
 
     func thumbnailData(for bookID: UUID) -> Data? {
         if let cached = thumbnailCache[bookID] {
+            touchThumbnailCacheOrder(for: bookID)
             return cached
         }
         if missingThumbnailIDs.contains(bookID) {
@@ -1201,7 +1278,7 @@ final class LibraryStore {
                 missingThumbnailIDs.insert(bookID)
                 return nil
             }
-            thumbnailCache[bookID] = data
+            cacheThumbnailData(data, for: bookID)
             return data
         } catch {
             missingThumbnailIDs.insert(bookID)
@@ -1215,15 +1292,19 @@ final class LibraryStore {
         pendingSaveWorkItem = nil
         pendingReadingStateBooks.removeAll()
         persistenceGeneration &+= 1
-        persistenceQueue.sync {}
+        if inFlightPersistenceWrites.count > 0 {
+            persistenceQueue.sync {}
+        }
 
-        thumbnailCache.removeAll()
-        BookCoverImageCache.shared.removeAll()
+        clearDecryptedThumbnailCache()
         missingThumbnailIDs.removeAll()
         books = []
+        updateBookMetadataRevisionIfNeeded()
         shelves = []
         bookmarks = []
-        readingSessions = []
+        if !readingSessions.isEmpty {
+            readingSessions = []
+        }
         readerPreferences = .default
         selectedFilter = .all
         selectedShelfID = nil
@@ -1254,25 +1335,86 @@ final class LibraryStore {
 
     // MARK: - Private Helpers
 
+    private func updateBookMetadataRevisionIfNeeded() {
+        let snapshot = StatisticsBookMetadataSnapshot.make(from: books)
+        if snapshot != lastBookMetadataSnapshot {
+            lastBookMetadataSnapshot = snapshot
+            bookMetadataRevision &+= 1
+        }
+    }
+
+    private func touchThumbnailCacheOrder(for bookID: UUID) {
+        if let existingIndex = thumbnailCacheOrder.firstIndex(of: bookID) {
+            thumbnailCacheOrder.remove(at: existingIndex)
+        }
+        thumbnailCacheOrder.append(bookID)
+    }
+
+    private func cacheThumbnailData(_ data: Data, for bookID: UUID) {
+        thumbnailCache[bookID] = data
+        touchThumbnailCacheOrder(for: bookID)
+        while thumbnailCacheOrder.count > Self.maxThumbnailCacheEntries {
+            let oldestID = thumbnailCacheOrder.removeFirst()
+            thumbnailCache.removeValue(forKey: oldestID)
+        }
+    }
+
+    private func removeCachedThumbnail(for bookID: UUID) {
+        thumbnailCache.removeValue(forKey: bookID)
+        if let existingIndex = thumbnailCacheOrder.firstIndex(of: bookID) {
+            thumbnailCacheOrder.remove(at: existingIndex)
+        }
+    }
+
     private func installLifecycleObservers() {
-        let flushNotifications: [Notification.Name] = [
-            UIApplication.willResignActiveNotification,
+        let resignToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.needsPersistenceFlush else {
+                    return
+                }
+                self.flushPendingReadingStateSaves()
+            }
+        }
+        lifecycleObserverBag.add(resignToken)
+
+        let backgroundAndTerminateNotifications: [Notification.Name] = [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.willTerminateNotification
         ]
 
-        for name in flushNotifications {
+        for name in backgroundAndTerminateNotifications {
             let token = NotificationCenter.default.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.flushPendingReadingStateSaves()
+                    guard let self else {
+                        return
+                    }
+                    if self.needsPersistenceFlush {
+                        self.flushPendingReadingStateSaves()
+                    }
+                    self.clearDecryptedThumbnailCache()
                 }
             }
             lifecycleObserverBag.add(token)
         }
+
+        let memoryWarningToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearDecryptedThumbnailCache()
+            }
+        }
+        lifecycleObserverBag.add(memoryWarningToken)
     }
 
     private func initializeVault() {
@@ -1367,8 +1509,13 @@ final class LibraryStore {
         let batch = Array(pendingReadingStateBooks.values)
         pendingReadingStateBooks.removeAll()
         let generation = persistenceGeneration
+        let inFlightCounter = inFlightPersistenceWrites
+        inFlightCounter.increment()
 
         persistenceQueue.async { [weak self] in
+            defer {
+                inFlightCounter.decrement()
+            }
             var capturedError: Error?
             for book in batch {
                 do {

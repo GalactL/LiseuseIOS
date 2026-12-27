@@ -498,6 +498,86 @@ final class ReadingStatisticsTests: XCTestCase {
         XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: []), baseline)
     }
 
+    @MainActor
+    func testSessionTrackerStopsHeartbeatWhenPausedForInactivityAndRestartsOnActivity() {
+        let bookID = UUID()
+        var currentTime = Date(timeIntervalSince1970: 1_745_100_000)
+
+        let tracker = ReadingSessionTracker(
+            bookID: bookID,
+            inactivityTimeout: 120.0,
+            enableHeartbeat: true,
+            nowProvider: { currentTime },
+            persistSession: { _, _, _, _ in }
+        )
+        defer { tracker.stopAndFlush() }
+
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+
+        tracker.start()
+        XCTAssertTrue(tracker.isTracking)
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Still active before inactivity cutoff -> heartbeat keeps running
+        currentTime = currentTime.addingTimeInterval(60)
+        tracker.evaluateInactivity()
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Past inactivity cutoff -> pauses and stops 15s heartbeat timer to save battery
+        currentTime = currentTime.addingTimeInterval(120)
+        tracker.evaluateInactivity()
+        XCTAssertTrue(tracker.isPausedForInactivity)
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+
+        // New user activity resumes tracking and cleanly restarts the heartbeat timer
+        currentTime = currentTime.addingTimeInterval(30)
+        tracker.registerActivity()
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Stopping cancels the heartbeat timer
+        tracker.stopAndFlush()
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+    }
+
+    @MainActor
+    func testBookMetadataRevisionIgnoresReadingProgressAndBumpsOnMetadataChanges() throws {
+        let store = makeStore()
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 10, title: "Revision Test"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let baselineRevision = store.bookMetadataRevision
+
+        // Reading progress and status mutations must not bump bookMetadataRevision
+        store.markBookOpened(id: book.id)
+        store.savePDFReadingState(
+            bookID: book.id,
+            currentPageIndex: 3,
+            preferredTheme: .sepia,
+            autoCropMargins: true,
+            didAdvancePosition: true
+        )
+        store.toggleFavorite(id: book.id)
+        store.setStatus(.paused, for: book.id)
+        store.updateProgress(for: book.id, pageIndex: 4)
+        XCTAssertEqual(store.bookMetadataRevision, baselineRevision)
+
+        // Metadata rename bumps bookMetadataRevision
+        store.renameBook(id: book.id, title: "Revision Renommée", author: "Auteur")
+        let afterRenameRevision = store.bookMetadataRevision
+        XCTAssertNotEqual(afterRenameRevision, baselineRevision)
+
+        // Deleting book bumps bookMetadataRevision
+        store.deleteBook(id: book.id)
+        XCTAssertNotEqual(store.bookMetadataRevision, afterRenameRevision)
+    }
+
     // MARK: - Helpers
 
     private func makeSession(bookID: UUID, date: Date, seconds: TimeInterval) -> ReadingSession {

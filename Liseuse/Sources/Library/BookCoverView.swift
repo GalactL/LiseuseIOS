@@ -25,6 +25,7 @@ final class BookCoverImageCache {
     private let cache: NSCache<NSString, UIImage>
     private var activeKeysByBookID: [UUID: Set<NSString>] = [:]
     private var activeFingerprintByBookID: [UUID: DataFingerprint] = [:]
+    private var evictionGeneration: UInt64 = 0
 
     init(
         countLimit: Int = 120,
@@ -133,11 +134,15 @@ final class BookCoverImageCache {
             return cached
         }
 
+        let capturedGeneration = evictionGeneration
+
         let decoded = await Task.detached(priority: .userInitiated) {
             BookCoverImageCache.downsampleAndPrepare(data: data, maxPixelSize: safePixelSize)
         }.value
 
-        guard !Task.isCancelled, let decoded else {
+        guard !Task.isCancelled,
+              evictionGeneration == capturedGeneration,
+              let decoded else {
             return nil
         }
 
@@ -183,6 +188,7 @@ final class BookCoverImageCache {
     }
 
     func removeImages(for bookID: UUID) {
+        evictionGeneration &+= 1
         activeFingerprintByBookID.removeValue(forKey: bookID)
         guard let keys = activeKeysByBookID.removeValue(forKey: bookID) else {
             return
@@ -193,6 +199,7 @@ final class BookCoverImageCache {
     }
 
     func removeAll() {
+        evictionGeneration &+= 1
         cache.removeAllObjects()
         activeKeysByBookID.removeAll()
         activeFingerprintByBookID.removeAll()

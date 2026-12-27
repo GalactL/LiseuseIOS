@@ -1794,6 +1794,187 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(flushedBook.status, .reading)
     }
 
+    @MainActor
+    func testClearDecryptedThumbnailCacheAndLifecycleNotificationsEvictCovers() async throws {
+        BookCoverImageCache.shared.removeAll()
+        defer { BookCoverImageCache.shared.removeAll() }
+
+        let keyStore = InMemoryVaultKeyStore()
+        let initialStore = makeStore(keyStore: keyStore)
+        let pdfBook = try XCTUnwrap(
+            initialStore.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 2, title: "Couverture Eviction PDF"),
+                fileExtension: "pdf"
+            )
+        )
+        let epubBook = try XCTUnwrap(
+            initialStore.importData(
+                EPUBTestFixture.makeEPUB(title: "Couverture Eviction EPUB", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+
+        // Fresh store: loadDownsampledThumbnail populates BookCoverImageCache without retaining raw bytes in thumbnailCache
+        let store = makeStore(keyStore: keyStore)
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+
+        let downsampledPDF = await store.loadDownsampledThumbnail(for: pdfBook.id, targetPixelSize: 224)
+        XCTAssertNotNil(downsampledPDF)
+        XCTAssertNotNil(store.cachedDownsampledThumbnail(for: pdfBook.id, targetPixelSize: 224))
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+
+        // Populate raw thumbnail cache too via thumbnailData(for:)
+        XCTAssertNotNil(store.thumbnailData(for: pdfBook.id))
+        XCTAssertNotNil(store.thumbnailData(for: epubBook.id))
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 2)
+
+        // Explicit clearDecryptedThumbnailCache() evicts both raw thumbnailCache and BookCoverImageCache.shared
+        store.clearDecryptedThumbnailCache()
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: pdfBook.id, targetPixelSize: 224))
+
+        // Memory warning notification clears both caches
+        XCTAssertNotNil(store.thumbnailData(for: pdfBook.id))
+        let reloadedForMemWarning = await store.loadDownsampledThumbnail(for: pdfBook.id, targetPixelSize: 224)
+        XCTAssertNotNil(reloadedForMemWarning)
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 1)
+
+        NotificationCenter.default.post(
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: pdfBook.id, targetPixelSize: 224))
+
+        // Background notification flushes pending debounced saves AND clears decrypted thumbnail caches
+        store.readingStateSaveDebounceInterval = 30.0
+        store.markBookOpened(id: pdfBook.id)
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+        XCTAssertNotNil(store.thumbnailData(for: epubBook.id))
+        let reloadedForBackground = await store.loadDownsampledThumbnail(for: epubBook.id, targetPixelSize: 224)
+        XCTAssertNotNil(reloadedForBackground)
+
+        NotificationCenter.default.post(
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: epubBook.id, targetPixelSize: 224))
+    }
+
+    @MainActor
+    func testDeleteBookAndCacheEvictionPreventStaleThumbnailsFromPersisting() async throws {
+        BookCoverImageCache.shared.removeAll()
+        defer { BookCoverImageCache.shared.removeAll() }
+
+        // 1. Direct BookCoverImageCache eviction generation guard during async decode
+        let isolatedCache = BookCoverImageCache(countLimit: 10, totalCostLimit: 4 * 1024 * 1024)
+        let isolatedBookID = UUID()
+        let coverPNG = try XCTUnwrap(
+            makeSolidPNGData(color: .systemIndigo, size: CGSize(width: 96, height: 144))
+        )
+
+        @MainActor
+        final class StartFlag {
+            var started = false
+        }
+
+        let isolatedFlag = StartFlag()
+        let decodeTask = Task { @MainActor in
+            isolatedFlag.started = true
+            return await isolatedCache.loadDownsampledImage(
+                for: isolatedBookID,
+                data: coverPNG,
+                targetPixelSize: 256
+            )
+        }
+        while !isolatedFlag.started {
+            await Task.yield()
+        }
+        isolatedCache.removeImages(for: isolatedBookID)
+        _ = await decodeTask.value
+        XCTAssertNil(isolatedCache.cachedImage(for: isolatedBookID, targetPixelSize: 256))
+
+        // 2. Deleting a book while an async thumbnail load is in flight never leaves a stale cover cached
+        let keyStore = InMemoryVaultKeyStore()
+        let seedStore = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            seedStore.importData(
+                EPUBTestFixture.makeEPUB(title: "Suppression Course", chapterCount: 2, includeCover: true),
+                fileExtension: "epub"
+            )
+        )
+
+        let store = makeStore(keyStore: keyStore)
+        let storeLoadFlag = StartFlag()
+        let storeLoadTask = Task { @MainActor in
+            storeLoadFlag.started = true
+            return await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 256)
+        }
+        while !storeLoadFlag.started {
+            await Task.yield()
+        }
+        store.deleteBook(id: book.id)
+        _ = await storeLoadTask.value
+
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 256))
+        XCTAssertNil(store.thumbnailData(for: book.id))
+        XCTAssertEqual(store.decryptedThumbnailCacheCount, 0)
+
+        let postDeleteLoad = await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 256)
+        XCTAssertNil(postDeleteLoad)
+        XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 256))
+    }
+
+    @MainActor
+    func testBookmarkForPDFDirectScanAndDebouncedMarkBookOpened() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+
+        let pdfA = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 8, title: "Signets PDF A"),
+                fileExtension: "pdf"
+            )
+        )
+        let pdfB = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 6, title: "Signets PDF B"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let bookmarkA0 = try XCTUnwrap(store.togglePDFBookmark(bookID: pdfA.id, pageIndex: 0, excerpt: "Page 1"))
+        let bookmarkA5 = try XCTUnwrap(store.togglePDFBookmark(bookID: pdfA.id, pageIndex: 5, excerpt: "Page 6"))
+        let bookmarkA2 = try XCTUnwrap(store.togglePDFBookmark(bookID: pdfA.id, pageIndex: 2, excerpt: "Page 3"))
+        let bookmarkB2 = try XCTUnwrap(store.togglePDFBookmark(bookID: pdfB.id, pageIndex: 2, excerpt: "Autre livre"))
+
+        // Direct scan resolves exact book & page without sorting
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: 0)?.id, bookmarkA0.id)
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: -3)?.id, bookmarkA0.id)
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: 2)?.id, bookmarkA2.id)
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: 5)?.id, bookmarkA5.id)
+        XCTAssertNil(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: 3))
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfB.id, pageIndex: 2)?.id, bookmarkB2.id)
+
+        // Removing pdfA page 2 leaves pdfB page 2 untouched
+        _ = store.togglePDFBookmark(bookID: pdfA.id, pageIndex: 2)
+        XCTAssertNil(store.bookmarkForPDF(bookID: pdfA.id, pageIndex: 2))
+        XCTAssertEqual(store.bookmarkForPDF(bookID: pdfB.id, pageIndex: 2)?.id, bookmarkB2.id)
+
+        // markBookOpened is debounced and flushed cleanly on reload()
+        store.readingStateSaveDebounceInterval = 30.0
+        store.markBookOpened(id: pdfA.id)
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+        XCTAssertNotNil(store.books.first { $0.id == pdfA.id }?.lastOpenedAt)
+
+        store.reload()
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+        let reloadedStore = makeStore(keyStore: keyStore)
+        XCTAssertNotNil(reloadedStore.books.first { $0.id == pdfA.id }?.lastOpenedAt)
+    }
+
     private func makeSolidPNGData(color: UIColor, size: CGSize) -> Data? {
         let renderer = UIGraphicsImageRenderer(size: size)
         let image = renderer.image { context in

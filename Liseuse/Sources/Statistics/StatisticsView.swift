@@ -33,6 +33,7 @@ struct StatisticsView: View {
 
     @State private var bookToOpen: Book? = nil
     @State private var cachedSummary: ReadingStatisticsSummary? = nil
+    @State private var existingBookIDs: Set<UUID> = []
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -52,14 +53,18 @@ struct StatisticsView: View {
         appearanceStore.palette
     }
 
-    private var bookMetadataSnapshots: [StatisticsBookMetadataSnapshot] {
-        StatisticsBookMetadataSnapshot.make(from: store.books)
-    }
-
     private func refreshSummary() {
+        let currentBooks = store.books
+        let updatedBookIDs = Set(currentBooks.map(\.id))
+        if updatedBookIDs != existingBookIDs {
+            existingBookIDs = updatedBookIDs
+        }
+        if let openBook = bookToOpen, !updatedBookIDs.contains(openBook.id) {
+            bookToOpen = nil
+        }
         let updatedSummary = ReadingStatisticsCalculator.summarize(
             sessions: store.readingSessions,
-            books: store.books
+            books: currentBooks
         )
         if updatedSummary != cachedSummary {
             cachedSummary = updatedSummary
@@ -71,12 +76,18 @@ struct StatisticsView: View {
             sessions: store.readingSessions,
             books: store.books
         )
+        let activeBookIDs = cachedSummary != nil
+            ? existingBookIDs
+            : Set(currentSummary.perBookStats.map(\.bookID))
 
         ZStack {
             if currentSummary.isEmpty {
                 emptyStateView
             } else {
-                populatedContent(summary: currentSummary)
+                populatedContent(
+                    summary: currentSummary,
+                    activeBookIDs: activeBookIDs
+                )
             }
         }
         .scrollContentBackground(.hidden)
@@ -93,11 +104,7 @@ struct StatisticsView: View {
         .onChange(of: store.readingSessions) { _, _ in
             refreshSummary()
         }
-        .onChange(of: bookMetadataSnapshots) { _, updatedSnapshots in
-            if let openBook = bookToOpen,
-               !updatedSnapshots.contains(where: { $0.id == openBook.id }) {
-                bookToOpen = nil
-            }
+        .onChange(of: store.bookMetadataRevision) { _, _ in
             refreshSummary()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -175,7 +182,10 @@ struct StatisticsView: View {
 
     // MARK: - Populated Content
 
-    private func populatedContent(summary: ReadingStatisticsSummary) -> some View {
+    private func populatedContent(
+        summary: ReadingStatisticsSummary,
+        activeBookIDs: Set<UUID>
+    ) -> some View {
         let maxBookDuration = max(summary.perBookStats.first?.totalDurationSeconds ?? 1.0, 1.0)
 
         return ScrollViewReader { scrollProxy in
@@ -191,7 +201,8 @@ struct StatisticsView: View {
                         if !summary.perBookStats.isEmpty {
                             perBookSection(
                                 stats: summary.perBookStats,
-                                maxDuration: maxBookDuration
+                                maxDuration: maxBookDuration,
+                                activeBookIDs: activeBookIDs
                             )
                         }
 
@@ -302,14 +313,10 @@ struct StatisticsView: View {
 
     private func perBookSection(
         stats: [BookReadingStatistic],
-        maxDuration: TimeInterval
+        maxDuration: TimeInterval,
+        activeBookIDs: Set<UUID>
     ) -> some View {
-        let booksByID = Dictionary(
-            store.books.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Temps passé par livre")
                 .font(.caption.weight(.semibold))
                 .tracking(0.5)
@@ -319,11 +326,15 @@ struct StatisticsView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
-                    let matchingBook = booksByID[stat.bookID]
+                    let isExistingBook = activeBookIDs.contains(stat.bookID)
                     let ratio = min(max(stat.totalDurationSeconds / maxDuration, 0.04), 1.0)
 
-                    if let matchingBook {
+                    if isExistingBook {
                         Button {
+                            guard let matchingBook = store.books.first(where: { $0.id == stat.bookID }) else {
+                                refreshSummary()
+                                return
+                            }
                             if let onOpenBook {
                                 onOpenBook(matchingBook)
                             } else {
