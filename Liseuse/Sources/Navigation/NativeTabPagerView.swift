@@ -480,6 +480,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
         if let scrubProgress {
             pendingUserCommit = nil
+            liveProgress?.clearPendingCommit()
             let pageWidth = scrollView.bounds.width
             guard pageWidth > 0, !scrollView.isDragging else {
                 return
@@ -553,6 +554,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         // Starting a bottom-bar scrub supersedes any pending swipe commit.
         if resolvedScrubProgress != nil {
             pendingUserCommit = nil
+            liveProgress?.clearPendingCommit()
         }
 
         let previousObservedSelectedIndex = lastObservedSelectedIndex
@@ -564,19 +566,27 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             ) {
             case .caughtUp:
                 pendingUserCommit = nil
+                liveProgress?.reconcileParentSelection(clampedSelectedIndex)
                 lastObservedSelectedIndex = clampedSelectedIndex
             case .ignoreStale:
                 if !isSwipeEnabled && previousSwipeEnabled {
                     pendingUserCommit = nil
+                    liveProgress?.clearPendingCommit()
                     lastObservedSelectedIndex = clampedSelectedIndex
                 } else {
                     isStalePendingUpdate = true
                 }
             case .overrideWithNewSelection:
                 pendingUserCommit = nil
+                liveProgress?.reconcileParentSelection(clampedSelectedIndex)
                 lastObservedSelectedIndex = clampedSelectedIndex
             }
         } else {
+            if !isSwipeEnabled && previousSwipeEnabled {
+                liveProgress?.clearPendingCommit()
+            } else if !isUserInteracting && resolvedScrubProgress == nil {
+                liveProgress?.reconcileParentSelection(clampedSelectedIndex)
+            }
             lastObservedSelectedIndex = clampedSelectedIndex
         }
 
@@ -660,6 +670,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             isUserInteracting = false
             isProgrammaticScrollAnimating = false
             pendingUserCommit = nil
+            liveProgress?.clearPendingCommit()
             currentCommittedIndex = clampedSelectedIndex
             lastObservedSelectedIndex = clampedSelectedIndex
             let targetX = CGFloat(clampedSelectedIndex) * pageWidth
@@ -731,6 +742,12 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         interactionEpoch &+= 1
         isProgrammaticScrollAnimating = false
         isUserInteracting = true
+        if let liveProgress {
+            if scrollView.bounds.width > 0 {
+                emitInteractiveProgress(scrollView.contentOffset.x / scrollView.bounds.width)
+            }
+            liveProgress.clearPendingCommit()
+        }
         onInteractionStateChanged?(true, false)
     }
 
@@ -1047,6 +1064,10 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         }
 
         currentCommittedIndex = settledIndex
+        liveProgress?.commitPendingIndex(
+            settledIndex,
+            previousSelectedIndex: lastObservedSelectedIndex
+        )
         onCommittedIndexChanged?(settledIndex)
         notifyInteractionReset(deferred: false)
     }

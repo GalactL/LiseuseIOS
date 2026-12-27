@@ -364,13 +364,19 @@ struct RootShellView: View {
                             dismissActiveKeyboard()
                             cancelSlideCooldown()
                             isTabBarScrubbing = true
+                            pagerLiveProgress.clearPendingCommit()
                             pagerLiveProgress.interactiveProgress = nil
                             isPagerDecelerating = false
                         },
                         onScrubEnded: { targetSection in
                             isTabBarScrubbing = false
                             beginSlideInvincibilityCooldown()
+                            let targetIndex = sections.firstIndex(of: targetSection) ?? selectedIndex
                             let commitBlock = {
+                                pagerLiveProgress.commitPendingIndex(
+                                    targetIndex,
+                                    previousSelectedIndex: selectedIndex
+                                )
                                 activeSelection.wrappedValue = targetSection
                                 pagerLiveProgress.setScrubProgress(nil)
                             }
@@ -426,6 +432,9 @@ struct RootShellView: View {
             value: shouldShowFloatingTabBar
         )
         .onChange(of: activeSelection.wrappedValue) { oldSection, newSection in
+            pagerLiveProgress.reconcileParentSelection(
+                sections.firstIndex(of: newSection) ?? 0
+            )
             if oldSection != newSection {
                 dismissActiveKeyboard()
             }
@@ -661,6 +670,9 @@ struct RootShellView: View {
 
     private func resetCancelledSwipe() {
         let wasActive = isPagerDragging || isPagerDecelerating || pagerLiveProgress.interactiveProgress != nil
+        if isPagerDragging || isPagerDecelerating {
+            pagerLiveProgress.clearPendingCommit()
+        }
         isPagerDragging = false
         isPagerDecelerating = false
         pagerLiveProgress.interactiveProgress = nil
@@ -698,6 +710,7 @@ struct RootShellView: View {
         }
 
         dismissActiveKeyboard()
+        pagerLiveProgress.clearPendingCommit()
         pagerLiveProgress.interactiveProgress = nil
         isPagerDecelerating = false
         selectSection(section, animated: true)
@@ -752,9 +765,10 @@ private struct FloatingLiquidGlassTabBar: View {
     @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
 
     private var effectiveBubbleProgress: CGFloat {
-        let raw = pagerLiveProgress.scrubProgress ?? pagerLiveProgress.interactiveProgress ?? CGFloat(selectedIndex)
-        let maxIndex = CGFloat(max(0, sections.count - 1))
-        return min(max(raw, 0), maxIndex)
+        pagerLiveProgress.resolvedBubbleProgress(
+            selectedIndex: selectedIndex,
+            tabCount: sections.count
+        )
     }
 
     private var highlightedTabIndex: Int {

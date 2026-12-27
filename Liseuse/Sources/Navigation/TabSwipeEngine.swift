@@ -225,6 +225,8 @@ enum TabSwipeInvincibilityPolicy: Sendable {
 final class TabPagerLiveProgress {
     var interactiveProgress: CGFloat?
     var scrubProgress: CGFloat?
+    private(set) var pendingCommit: TabPagerPendingCommit? = nil
+    @ObservationIgnored private var pendingCommitEpoch: UInt64 = 0
     @ObservationIgnored var onLiveScrubChanged: ((CGFloat?) -> Void)?
 
     init(
@@ -241,6 +243,73 @@ final class TabPagerLiveProgress {
         }
         scrubProgress = progress
         onLiveScrubChanged?(progress)
+    }
+
+    func commitPendingIndex(_ targetIndex: Int, previousSelectedIndex: Int) {
+        if targetIndex != previousSelectedIndex {
+            pendingCommitEpoch &+= 1
+            pendingCommit = TabPagerPendingCommit(
+                targetIndex: targetIndex,
+                previousSelectedIndex: previousSelectedIndex,
+                epoch: pendingCommitEpoch
+            )
+        } else if pendingCommit != nil {
+            pendingCommit = nil
+        }
+    }
+
+    func reconcileParentSelection(_ incomingSelectedIndex: Int) {
+        guard let pending = pendingCommit else {
+            return
+        }
+        switch TabPagerSelectionReconciler.reconcile(
+            incomingSelectedIndex: incomingSelectedIndex,
+            pendingCommit: pending
+        ) {
+        case .caughtUp, .overrideWithNewSelection:
+            pendingCommit = nil
+        case .ignoreStale:
+            break
+        }
+    }
+
+    func clearPendingCommit() {
+        if pendingCommit != nil {
+            pendingCommit = nil
+        }
+    }
+
+    func resolvedRestIndex(parentSelectedIndex: Int, tabCount: Int) -> Int {
+        guard tabCount > 0 else {
+            return 0
+        }
+        let clampedParent = min(max(parentSelectedIndex, 0), tabCount - 1)
+        if let pending = pendingCommit {
+            switch TabPagerSelectionReconciler.reconcile(
+                incomingSelectedIndex: clampedParent,
+                pendingCommit: pending
+            ) {
+            case .ignoreStale:
+                return min(max(pending.targetIndex, 0), tabCount - 1)
+            case .caughtUp, .overrideWithNewSelection:
+                return clampedParent
+            }
+        }
+        return clampedParent
+    }
+
+    func resolvedBubbleProgress(selectedIndex: Int, tabCount: Int) -> CGFloat {
+        guard tabCount > 0 else {
+            return 0
+        }
+        let restIndex = resolvedRestIndex(
+            parentSelectedIndex: selectedIndex,
+            tabCount: tabCount
+        )
+        let raw = scrubProgress ?? interactiveProgress ?? CGFloat(restIndex)
+        let finiteRaw = raw.isFinite ? raw : CGFloat(restIndex)
+        let maxIndex = CGFloat(max(0, tabCount - 1))
+        return min(max(finiteRaw, 0), maxIndex)
     }
 }
 

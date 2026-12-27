@@ -1030,6 +1030,239 @@ final class TabSwipeEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveProgressScreenSwipeSettlePreventsBubbleRollbackOnStaleParentIndex() {
+        let liveProgress = TabPagerLiveProgress(interactiveProgress: 1.0)
+
+        liveProgress.commitPendingIndex(1, previousSelectedIndex: 0)
+        liveProgress.interactiveProgress = nil
+
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 1)
+        XCTAssertEqual(liveProgress.pendingCommit?.previousSelectedIndex, 0)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Reconciling a stale parent index keeps the pending commit intact.
+        liveProgress.reconcileParentSelection(0)
+        XCTAssertNotNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Parent catches up -> clears pending commit and remains locked at 1.0.
+        liveProgress.reconcileParentSelection(1)
+        XCTAssertNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 1, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Degenerate/non-finite inputs remain safely clamped.
+        liveProgress.interactiveProgress = .nan
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 1, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 1, tabCount: 0),
+            0.0,
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
+    func testLiveProgressBottomBarScrubEndPreventsBubbleRollbackOnStaleParentIndex() {
+        let liveProgress = TabPagerLiveProgress()
+
+        liveProgress.setScrubProgress(1.8)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.8,
+            accuracy: 0.0001
+        )
+
+        liveProgress.commitPendingIndex(2, previousSelectedIndex: 0)
+        liveProgress.setScrubProgress(nil)
+
+        XCTAssertNil(liveProgress.scrubProgress)
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 2)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            2.0,
+            accuracy: 0.0001
+        )
+
+        // Stale parent index does not roll back; caught-up index clears pending commit.
+        liveProgress.reconcileParentSelection(0)
+        XCTAssertNotNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            2.0,
+            accuracy: 0.0001
+        )
+
+        liveProgress.reconcileParentSelection(2)
+        XCTAssertNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 2, tabCount: 4),
+            2.0,
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
+    func testLiveProgressDirectTapOverrideClearsPendingCommitAndResolvesToNewTab() {
+        let liveProgress = TabPagerLiveProgress()
+
+        liveProgress.commitPendingIndex(1, previousSelectedIndex: 0)
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 1)
+
+        // External override / direct tap to tab 3 resolves immediately to 3.0 and clears pendingCommit.
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 3, tabCount: 4),
+            3.0,
+            accuracy: 0.0001
+        )
+
+        liveProgress.reconcileParentSelection(3)
+        XCTAssertNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 3, tabCount: 4),
+            3.0,
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
+    func testTabPagerViewControllerIntegrationWithLiveProgressPreventsBubbleRollback() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        let liveProgress = TabPagerLiveProgress()
+        var committedIndices: [Int] = []
+
+        func applyUpdate(selectedIndex: Int) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: nil,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: true,
+                liveProgress: liveProgress,
+                onInteractiveProgressChanged: { _ in },
+                onCommittedIndexChanged: { committedIndices.append($0) },
+                onInteractionStateChanged: { _, _ in },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            0.0,
+            accuracy: 0.0001
+        )
+
+        // Simulate user swipe from tab 0 -> tab 1 without parent binding updating yet.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 200, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            0.5,
+            accuracy: 0.0001
+        )
+
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+
+        XCTAssertEqual(committedIndices, [1])
+        XCTAssertNil(liveProgress.interactiveProgress)
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 1)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Stale parent update (selectedIndex == 0) must keep bubble locked at 1.0.
+        applyUpdate(selectedIndex: 0)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 1)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Caught-up parent update (selectedIndex == 1) clears pendingCommit cleanly and stays at 1.0.
+        applyUpdate(selectedIndex: 1)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertNil(liveProgress.pendingCommit)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 1, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
+    func testTabPagerViewControllerChainedSwipeEmitsInteractiveProgressBeforeClearingPendingCommit() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        let liveProgress = TabPagerLiveProgress()
+
+        controller.update(
+            selectedIndex: 0,
+            scrubProgress: nil,
+            isSwipeEnabled: true,
+            isContentInteractionBlocked: false,
+            exclusionRects: [],
+            reduceMotion: true,
+            liveProgress: liveProgress,
+            onInteractiveProgressChanged: { _ in },
+            onCommittedIndexChanged: { _ in },
+            onInteractionStateChanged: { _, _ in },
+            pageContent: { _ in EmptyView() }
+        )
+
+        // Settle swipe 0 -> 1 while parent selectedIndex is still 0.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 400, y: 0)
+        controller.scrollViewDidScroll(controller.scrollView)
+        controller.scrollViewDidEndDecelerating(controller.scrollView)
+        XCTAssertNil(liveProgress.interactiveProgress)
+        XCTAssertEqual(liveProgress.pendingCommit?.targetIndex, 1)
+
+        // Immediately start chained swipe from tab 1 before scrollViewDidScroll fires.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        XCTAssertNil(liveProgress.pendingCommit)
+        XCTAssertEqual(liveProgress.interactiveProgress ?? -1, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(
+            liveProgress.resolvedBubbleProgress(selectedIndex: 0, tabCount: 4),
+            1.0,
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
     func testTabPagerScrollViewDirectionalConeAcceptsAngledHorizontalSwipesAndRejectsVerticalScrolls() {
         // Natural angled one-handed thumb swipes (|dx| > |dy| * 0.75) are accepted
         XCTAssertTrue(
