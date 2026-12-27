@@ -62,6 +62,7 @@ final class PDFReaderState {
     private let nowProvider: @MainActor () -> Date
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
+    @ObservationIgnored private var hasUnpersistedStateChanges: Bool = false
     @ObservationIgnored private var lastPersistedPageIndex: Int
     @ObservationIgnored private var pendingScrubOriginPageIndex: Int? = nil
     @ObservationIgnored private var cachedSortedOutlineChapterPageIndices: [Int] = []
@@ -267,7 +268,7 @@ final class PDFReaderState {
         openSessionTask?.cancel()
         openSessionTask = nil
 
-        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
         }
         flushPendingSavesClosure?()
@@ -279,6 +280,7 @@ final class PDFReaderState {
         pendingScrubOriginPageIndex = nil
         jumpHistory.clear()
         hasOpenedSession = false
+        hasUnpersistedStateChanges = false
         marginCropper.clearCache()
     }
 
@@ -286,11 +288,13 @@ final class PDFReaderState {
         sessionLifecycleGeneration &+= 1
         openSessionTask?.cancel()
         openSessionTask = nil
+        isZoomed = false
+        zoomScaleRatio = 1.0
 
-        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
-            flushPendingSavesClosure?()
         }
+        flushPendingSavesClosure?()
         session?.close()
         session = nil
         outlineItems = []
@@ -512,6 +516,7 @@ final class PDFReaderState {
 
         if didChangeCurrentPage {
             currentPageIndex = clamped
+            hasUnpersistedStateChanges = true
         }
 
         if persist && (didChangeCurrentPage || didAdvanceFromPersisted) {
@@ -650,6 +655,9 @@ final class PDFReaderState {
 
     func setTheme(_ newTheme: ReadingTheme) {
         onUserActivity?()
+        if theme != newTheme {
+            hasUnpersistedStateChanges = true
+        }
         theme = newTheme
         persistCurrentBookState(didAdvancePosition: false)
         persistCurrentPreferences()
@@ -658,6 +666,7 @@ final class PDFReaderState {
     func toggleAutoCropMargins() {
         onUserActivity?()
         autoCropMargins.toggle()
+        hasUnpersistedStateChanges = true
         persistCurrentBookState(didAdvancePosition: false)
     }
 
@@ -674,7 +683,9 @@ final class PDFReaderState {
     }
 
     func persistReadingState() {
-        persistCurrentBookState(didAdvancePosition: false)
+        if hasUnpersistedStateChanges {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
         flushPendingSavesClosure?()
     }
 
@@ -692,6 +703,7 @@ final class PDFReaderState {
             nowProvider(),
             didAdvancePosition
         )
+        hasUnpersistedStateChanges = false
     }
 
     private func persistCurrentPreferences() {

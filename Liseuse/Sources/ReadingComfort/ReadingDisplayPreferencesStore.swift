@@ -193,6 +193,8 @@ struct ReaderDiscreteFooterBar: View {
     let isHUDVisible: Bool
     let onCycleTap: (@MainActor () -> Void)?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     init(
         preferences: ReadingDisplayPreferencesStore,
         estimate: ReadingETAEstimate?,
@@ -258,7 +260,7 @@ struct ReaderDiscreteFooterBar: View {
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(textColor.opacity(0.62))
                     .padding(.horizontal, 12)
-                    .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
+                    .frame(minWidth: 180, maxWidth: dynamicTypeSize.isAccessibilitySize ? 320 : 220, minHeight: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

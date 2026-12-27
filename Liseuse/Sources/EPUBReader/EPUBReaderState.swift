@@ -75,6 +75,7 @@ final class EPUBReaderState {
 
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
+    @ObservationIgnored private var hasUnpersistedStateChanges: Bool = false
     @ObservationIgnored private weak var wordCountedSession: DecryptedEPUBSession? = nil
     @ObservationIgnored private var sessionLifecycleGeneration: UInt64 = 0
     @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
@@ -262,6 +263,7 @@ final class EPUBReaderState {
         sessionLifecycleGeneration &+= 1
 
         if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
+            errorMessage = nil
             refreshChapterWordCountsIfNeeded()
             return
         }
@@ -280,6 +282,7 @@ final class EPUBReaderState {
     func openAsync() {
         isClosedByUser = false
         if let existingSession = session, !existingSession.isClosed, existingSession.package != nil {
+            errorMessage = nil
             refreshChapterWordCountsIfNeeded()
             return
         }
@@ -295,7 +298,7 @@ final class EPUBReaderState {
         wordCountTask?.cancel()
         wordCountTask = nil
 
-        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
         }
         flushPendingSavesClosure?()
@@ -307,6 +310,7 @@ final class EPUBReaderState {
         pendingSearchHighlight = nil
         jumpHistory.clear()
         hasOpenedSession = false
+        hasUnpersistedStateChanges = false
     }
 
     func handleScenePhaseBackground() {
@@ -316,13 +320,12 @@ final class EPUBReaderState {
         wordCountTask?.cancel()
         wordCountTask = nil
 
-        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
         }
         flushPendingSavesClosure?()
         session?.close()
         session = nil
-        chapterWordCounts = []
         wordCountedSession = nil
     }
 
@@ -449,8 +452,8 @@ final class EPUBReaderState {
             return
         }
 
-        if wordCountedSession === session,
-           chapterWordCounts.count == epubPackage.chapters.count {
+        if chapterWordCounts.count == epubPackage.chapters.count {
+            wordCountedSession = session
             return
         }
 
@@ -532,6 +535,7 @@ final class EPUBReaderState {
         currentPageInChapter = 0
         totalPagesInChapter = 1
         pendingChapterLoadStartsAtEnd = startAtEnd
+        hasUnpersistedStateChanges = true
 
         if persist {
             persistCurrentBookState(didAdvancePosition: true)
@@ -704,15 +708,20 @@ final class EPUBReaderState {
         let clampedPageIndex = min(max(pageIndex, 0), safePageCount - 1)
         let clampedProgress = Self.clampedFraction(progressFraction)
 
+        let didFractionChange = abs(chapterProgressFraction - clampedProgress) > 0.0001
         let didChange = currentPageInChapter != clampedPageIndex
             || totalPagesInChapter != safePageCount
-            || abs(chapterProgressFraction - clampedProgress) > 0.0001
+            || didFractionChange
             || pendingChapterLoadStartsAtEnd
 
         currentPageInChapter = clampedPageIndex
         totalPagesInChapter = safePageCount
         chapterProgressFraction = clampedProgress
         pendingChapterLoadStartsAtEnd = false
+
+        if didFractionChange {
+            hasUnpersistedStateChanges = true
+        }
 
         if persist && didChange {
             persistCurrentBookState(didAdvancePosition: didAdvancePosition)
@@ -806,6 +815,9 @@ final class EPUBReaderState {
 
     func setTheme(_ newTheme: ReadingTheme) {
         onUserActivity?()
+        if theme != newTheme {
+            hasUnpersistedStateChanges = true
+        }
         theme = newTheme
         persistCurrentBookState(didAdvancePosition: false)
         persistCurrentPreferences()
@@ -871,7 +883,9 @@ final class EPUBReaderState {
     }
 
     func persistReadingState() {
-        persistCurrentBookState(didAdvancePosition: false)
+        if hasUnpersistedStateChanges {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
         flushPendingSavesClosure?()
     }
 
@@ -889,6 +903,7 @@ final class EPUBReaderState {
             nowProvider(),
             didAdvancePosition
         )
+        hasUnpersistedStateChanges = false
     }
 
     private func persistCurrentPreferences() {

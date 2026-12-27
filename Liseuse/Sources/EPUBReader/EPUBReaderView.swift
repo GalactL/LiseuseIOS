@@ -16,6 +16,7 @@ struct EPUBReaderView: View {
     @State private var isSearchPresented: Bool = false
     @State private var actionMenuBook: Book? = nil
     @State private var epubSearchTextCache: [Int: String] = [:]
+    @State private var searchCacheGeneration: Int = 0
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
@@ -26,6 +27,8 @@ struct EPUBReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
+    @State private var hudBottomBarHeight: CGFloat = 100
+    @State private var isHUDScrubbing: Bool = false
     @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
@@ -62,7 +65,7 @@ struct EPUBReaderView: View {
 
     private var currentETA: ReadingETAEstimate? {
         readerState.readingETAEstimate(
-            book: liveBook,
+            book: initialBook,
             readingSessions: store.readingSessions
         )
     }
@@ -100,11 +103,22 @@ struct EPUBReaderView: View {
         #endif
     }
 
+    private var hudBottomClearance: CGFloat {
+        max(116, hudBottomBarHeight + 16)
+    }
+
     private var jumpBackBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return 116
+            return hudBottomClearance
         }
         return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 28
+    }
+
+    private var bookmarkToastBottomPadding: CGFloat {
+        if readerState.isHUDVisible {
+            return hudBottomClearance
+        }
+        return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 32
     }
 
     var body: some View {
@@ -119,7 +133,9 @@ struct EPUBReaderView: View {
                     theme.backgroundColor
                         .ignoresSafeArea()
 
-                    if readerState.session != nil {
+                    if let errorMessage = readerState.errorMessage {
+                        errorFallbackView(message: errorMessage)
+                    } else if readerState.session != nil {
                         EPUBPageWebView(
                             state: readerState,
                             twoColumns: twoColumns,
@@ -132,8 +148,6 @@ struct EPUBReaderView: View {
                         .ignoresSafeArea()
 
                         leftEdgeBrightnessStrip(containerSize: geometry.size)
-                    } else if let errorMessage = readerState.errorMessage {
-                        errorFallbackView(message: errorMessage)
                     } else if !isDismissing {
                         loadingView
                     }
@@ -157,7 +171,7 @@ struct EPUBReaderView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
 
-                    if readerState.session != nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
+                    if readerState.session != nil && readerState.errorMessage == nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
                         VStack(spacing: 0) {
                             Spacer(minLength: 0)
                             ReaderDiscreteFooterBar(
@@ -205,18 +219,31 @@ struct EPUBReaderView: View {
                             dismissBookmarkToast()
                             actionMenuBook = liveBook
                         },
-                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta)
+                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                        onBottomBarHeightChange: { newHeight in
+                            if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                                hudBottomBarHeight = newHeight
+                            }
+                        },
+                        onScrubbingChanged: { scrubbing in
+                            if isHUDScrubbing != scrubbing {
+                                isHUDScrubbing = scrubbing
+                            }
+                        }
                     )
                     .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
                     if let jumpReturnPoint = readerState.jumpReturnPoint,
                        readerState.session != nil,
+                       readerState.errorMessage == nil,
                        bookmarkFeedbackMessage == nil {
                         VStack {
                             Spacer(minLength: 0)
                             jumpBackPill(jumpReturnPoint)
                                 .padding(.bottom, jumpBackBottomPadding)
                         }
+                        .opacity(isHUDScrubbing ? 0 : 1)
+                        .allowsHitTesting(!isHUDScrubbing)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
 
@@ -224,13 +251,10 @@ struct EPUBReaderView: View {
                         VStack {
                             Spacer(minLength: 0)
                             bookmarkFeedbackToast(message: feedbackMessage)
-                                .padding(
-                                    .bottom,
-                                    readerState.isHUDVisible
-                                        ? 116
-                                        : (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden ? 46 : 32)
-                                )
+                                .padding(.bottom, bookmarkToastBottomPadding)
                         }
+                        .opacity(isHUDScrubbing ? 0 : 1)
+                        .allowsHitTesting(!isHUDScrubbing)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -238,6 +262,7 @@ struct EPUBReaderView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isHUDScrubbing)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.jumpReturnPoint)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
@@ -260,6 +285,7 @@ struct EPUBReaderView: View {
                 dismissBookmarkToast()
                 dismissPinchPill()
                 dismissDoubleTapHint()
+                searchCacheGeneration &+= 1
                 epubSearchTextCache.removeAll()
                 readerState.onUserActivity = nil
                 readerState.closeSession()
@@ -339,13 +365,14 @@ struct EPUBReaderView: View {
                             guard let session = readerState.session, !session.isClosed else {
                                 return []
                             }
+                            let gen = searchCacheGeneration
                             let cachedTexts = epubSearchTextCache
                             let outcome = try await BookSearchEngine.searchEPUB(
                                 session: session,
                                 query: query,
                                 cachedChapterTexts: cachedTexts
                             )
-                            if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
+                            if scenePhase == .active && !isDismissing && searchCacheGeneration == gen && readerState.session === session && !session.isClosed {
                                 epubSearchTextCache = outcome.chapterTexts
                             }
                             return outcome.results
@@ -416,6 +443,7 @@ struct EPUBReaderView: View {
             dismissBookmarkToast()
             dismissPinchPill()
             dismissDoubleTapHint()
+            searchCacheGeneration &+= 1
             epubSearchTextCache.removeAll()
             readerState.onUserActivity = nil
             if !readerState.didDeleteCurrentBook {
@@ -424,22 +452,25 @@ struct EPUBReaderView: View {
                 store.flushPendingReadingStateSaves()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            searchCacheGeneration &+= 1
+            epubSearchTextCache.removeAll()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
-                    store.flushPendingReadingStateSaves()
                 }
             case .background:
                 dismissDoubleTapHint()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
+                searchCacheGeneration &+= 1
                 epubSearchTextCache.removeAll()
                 readerState.handleScenePhaseBackground()
-                store.flushPendingReadingStateSaves()
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActiveAsync()
@@ -917,6 +948,7 @@ struct EPUBReaderView: View {
         dismissBookmarkToast()
         dismissPinchPill()
         dismissDoubleTapHint()
+        searchCacheGeneration &+= 1
         epubSearchTextCache.removeAll()
         if !readerState.didDeleteCurrentBook {
             sessionTracker.stopAndFlush()

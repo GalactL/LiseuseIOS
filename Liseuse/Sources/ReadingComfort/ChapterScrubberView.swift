@@ -88,6 +88,7 @@ struct ChapterScrubberView: View {
 
     @State private var engine: ChapterScrubberEngine
     @State private var isScrubbing: Bool = false
+    @GestureState private var isScrubDragActive: Bool = false
     @State private var scrubProgress: Double
     @State private var activeScrubTitle: String? = nil
     @State private var lastDragX: CGFloat? = nil
@@ -188,6 +189,11 @@ struct ChapterScrubberView: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isScrubDragActive) { _, dragActive, _ in
+                        if isEnabled {
+                            dragActive = true
+                        }
+                    }
                     .onChanged { value in
                         guard isEnabled else {
                             return
@@ -235,6 +241,11 @@ struct ChapterScrubberView: View {
                 updateActiveScrubTitle(nil)
                 lastDragX = nil
                 lastDragTimestamp = nil
+            }
+        }
+        .onChange(of: isScrubDragActive) { _, isActive in
+            if !isActive && isScrubbing {
+                handleDragEnded()
             }
         }
         .accessibilityElement(children: .ignore)
@@ -439,6 +450,9 @@ struct ChapterScrubberView: View {
     }
 
     private func handleDragEnded() {
+        guard isScrubbing else {
+            return
+        }
         let finalProgress = scrubProgress
         let finalSegment = engine.segment(forProgress: finalProgress)
         engine.endDrag()

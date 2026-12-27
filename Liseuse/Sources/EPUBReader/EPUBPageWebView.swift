@@ -311,6 +311,7 @@ extension EPUBPageWebView {
         private static let selectionMessageName = "liseuseSelection"
         private static let selectionDismissSuppressionWindow: TimeInterval = 0.45
         private static let maxContentProcessCrashRecoveries = 3
+        private static let crashRecoveryCooldownSeconds: TimeInterval = 10.0
         private static let pinchPreviewDeltaThreshold: Double = 0.015
         private static let offlineRuleListJSON = """
         [
@@ -344,7 +345,7 @@ extension EPUBPageWebView {
         private let pinchImpactFeedback = UIImpactFeedbackGenerator(style: .light)
         private var pendingLoadIsUserNavigation: Bool = false
         private var contentProcessCrashRecoveryCount: Int = 0
-        private var isRecoveringContentProcess: Bool = false
+        private var lastContentProcessCrashAt: Date? = nil
 
         private var chapterHasLinks: Bool = true
         private var cachedLinkRects: [CGRect] = []
@@ -500,7 +501,7 @@ extension EPUBPageWebView {
             lastAppliedPinchPreviewScale = 1.0
             pendingLoadIsUserNavigation = false
             contentProcessCrashRecoveryCount = 0
-            isRecoveringContentProcess = false
+            lastContentProcessCrashAt = nil
             schemeHandler.detachSession()
 
             loadedSession = nil
@@ -591,7 +592,7 @@ extension EPUBPageWebView {
                     pendingHighlight = nil
                 }
                 contentProcessCrashRecoveryCount = 0
-                isRecoveringContentProcess = false
+                lastContentProcessCrashAt = nil
                 pendingLoadIsUserNavigation = !sessionChanged && chapterChanged
                 loadedSession = session
                 loadedChapterIndex = chapterIndex
@@ -809,24 +810,32 @@ extension EPUBPageWebView {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            contentProcessCrashRecoveryCount = 0
-            isRecoveringContentProcess = false
             isChapterLoaded = true
             performInitialChapterPaginationIfReady()
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard !isRecoveringContentProcess,
-                  let session = state.session,
+            guard let session = state.session,
                   !session.isClosed,
                   let package = session.package else {
                 return
             }
-            guard contentProcessCrashRecoveryCount < Self.maxContentProcessCrashRecoveries else {
+
+            let now = Date()
+            if let lastCrash = lastContentProcessCrashAt,
+               now.timeIntervalSince(lastCrash) > Self.crashRecoveryCooldownSeconds {
+                contentProcessCrashRecoveryCount = 0
+            }
+            lastContentProcessCrashAt = now
+            contentProcessCrashRecoveryCount += 1
+
+            guard contentProcessCrashRecoveryCount <= Self.maxContentProcessCrashRecoveries else {
                 VaultLogger.error(
                     "WKWebView content process terminated repeatedly; stopping reload loop",
                     code: "epub_web_terminate_limit"
                 )
+                isChapterLoaded = false
+                state.errorMessage = "La page n'a pas pu être affichée après plusieurs tentatives. Fermez et rouvrez le livre pour continuer."
                 return
             }
 
@@ -835,8 +844,6 @@ extension EPUBPageWebView {
                 return
             }
 
-            contentProcessCrashRecoveryCount += 1
-            isRecoveringContentProcess = true
             VaultLogger.warning("WKWebView content process terminated; reloading current EPUB chapter")
 
             isChapterLoaded = false
@@ -925,7 +932,6 @@ extension EPUBPageWebView {
         }
 
         private func handleNavigationFailure(_ error: Error) {
-            isRecoveringContentProcess = false
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return

@@ -428,6 +428,13 @@ extension PDFPageCanvasView {
                         pdfView.go(to: targetPage)
                     }
                 }
+                wasZoomed = false
+                if state.isZoomed {
+                    state.isZoomed = false
+                }
+                if state.zoomScaleRatio != 1.0 {
+                    state.zoomScaleRatio = 1.0
+                }
                 refitScale(in: pdfView, force: true)
                 isApplyingProgrammaticChange = false
 
@@ -556,12 +563,17 @@ extension PDFPageCanvasView {
 
             if resolvedSelection == nil {
                 let normalizedQuery = BookSearchEngine.normalizeQuery(searchHighlight.query)
-                if !normalizedQuery.isEmpty {
-                    let matches = document.findString(
-                        normalizedQuery,
-                        withOptions: [.caseInsensitive, .diacriticInsensitive]
+                if !normalizedQuery.isEmpty,
+                   let pageText = page.string as NSString? {
+                    let fallbackRange = pageText.range(
+                        of: normalizedQuery,
+                        options: [.caseInsensitive, .diacriticInsensitive]
                     )
-                    resolvedSelection = matches.first { $0.pages.contains(page) }
+                    if fallbackRange.location != NSNotFound,
+                       let candidate = page.selection(for: fallbackRange),
+                       !candidate.pages.isEmpty {
+                        resolvedSelection = candidate
+                    }
                 }
             }
 
@@ -778,25 +790,30 @@ extension PDFPageCanvasView {
                 }
             }
 
-            let backgroundToken = NotificationCenter.default.addObserver(
-                forName: UIApplication.didEnterBackgroundNotification,
-                object: nil,
-                queue: nil
-            ) { [weak self] _ in
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated {
-                        self?.handleDidEnterBackground()
-                    }
-                } else {
-                    Task { @MainActor [weak self] in
-                        self?.handleDidEnterBackground()
-                    }
-                }
-            }
-
             observerBag.add(pageToken)
             observerBag.add(scaleToken)
-            observerBag.add(backgroundToken)
+
+            for notificationName in [
+                UIScene.didEnterBackgroundNotification,
+                UIApplication.didEnterBackgroundNotification
+            ] {
+                let backgroundToken = NotificationCenter.default.addObserver(
+                    forName: notificationName,
+                    object: nil,
+                    queue: nil
+                ) { [weak self] _ in
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            self?.handleDidEnterBackground()
+                        }
+                    } else {
+                        Task { @MainActor [weak self] in
+                            self?.handleDidEnterBackground()
+                        }
+                    }
+                }
+                observerBag.add(backgroundToken)
+            }
         }
 
         private func handleDidEnterBackground() {
@@ -811,7 +828,9 @@ extension PDFPageCanvasView {
             pdfView?.highlightedSelections = nil
             restoreAllOriginalCropBoxes()
             croppedDocument = nil
-            pdfView?.document = nil
+            if pdfView?.document != nil {
+                pdfView?.document = nil
+            }
         }
 
         private func handlePageChanged() {

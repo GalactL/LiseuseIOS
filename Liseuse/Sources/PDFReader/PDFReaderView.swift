@@ -27,6 +27,7 @@ struct PDFReaderView: View {
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var hudBottomBarHeight: CGFloat = 136
+    @State private var isHUDScrubbing: Bool = false
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -55,13 +56,9 @@ struct PDFReaderView: View {
         orientationLock ?? fallbackOrientationLock
     }
 
-    private var liveBook: Book {
-        store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
-    }
-
     private var currentETA: ReadingETAEstimate {
         readerState.readingETAEstimate(
-            book: liveBook,
+            book: initialBook,
             readingSessions: store.readingSessions
         )
     }
@@ -232,6 +229,11 @@ struct PDFReaderView: View {
                         if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
                             hudBottomBarHeight = newHeight
                         }
+                    },
+                    onScrubbingChanged: { scrubbing in
+                        if isHUDScrubbing != scrubbing {
+                            isHUDScrubbing = scrubbing
+                        }
                     }
                 )
                 .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
@@ -242,6 +244,8 @@ struct PDFReaderView: View {
                         zoomResetPill
                             .padding(.bottom, zoomResetBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -253,6 +257,8 @@ struct PDFReaderView: View {
                         jumpBackPill(jumpReturnPoint)
                             .padding(.bottom, jumpBackBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -262,6 +268,8 @@ struct PDFReaderView: View {
                         bookmarkFeedbackToast(message: feedbackMessage)
                             .padding(.bottom, bookmarkToastBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -269,6 +277,7 @@ struct PDFReaderView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isZoomed)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isHUDScrubbing)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.jumpReturnPoint)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
         }
@@ -439,13 +448,16 @@ struct PDFReaderView: View {
                 store.flushPendingReadingStateSaves()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            searchCacheGeneration &+= 1
+            pdfPageTextCache.removeAll()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
-                    store.flushPendingReadingStateSaves()
                 }
             case .background:
                 dismissDoubleTapHint()
@@ -455,9 +467,6 @@ struct PDFReaderView: View {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
                 readerState.handleScenePhaseBackground()
-                if !readerState.didDeleteCurrentBook {
-                    store.flushPendingReadingStateSaves()
-                }
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActiveAsync()
@@ -655,10 +664,13 @@ struct PDFReaderView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(glass.accentText)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .frame(minHeight: 40)
             .readerGlassCapsule(.hud, palette: glass)
+            .padding(.horizontal, 16)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Zoom \(readerState.zoomPercentage) pour cent, réinitialiser le zoom")
