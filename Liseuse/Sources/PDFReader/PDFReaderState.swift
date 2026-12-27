@@ -291,6 +291,10 @@ final class PDFReaderState {
         jumpHistory.recordSequentialPageTurn()
     }
 
+    func clearPendingScrubOrigin() {
+        pendingScrubOriginPageIndex = nil
+    }
+
     func returnToPreviousJumpPosition() {
         guard let origin = jumpHistory.consumeReturnPoint(),
               case .pdf(let pageIndex) = origin else {

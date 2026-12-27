@@ -778,6 +778,7 @@ extension PDFPageCanvasView {
 
             if state.currentPageIndex != newIndex {
                 tapResolver.cancel()
+                state.clearPendingScrubOrigin()
                 state.goToPage(newIndex)
                 state.recordSequentialPageTurn()
             }

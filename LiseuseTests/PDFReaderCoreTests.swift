@@ -1135,12 +1135,53 @@ final class PDFReaderCoreTests: XCTestCase {
         XCTAssertEqual(state.currentPageIndex, 3)
         XCTAssertNil(state.jumpReturnPoint)
 
+        // Interrupted drag followed by native PDFView swipe clears pendingScrubOriginPageIndex cleanly
+        let document = try XCTUnwrap(state.document)
+        let container = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let coordinator = PDFPageCanvasView.Coordinator(state: state)
+        coordinator.attach(to: container)
+        defer { coordinator.tearDown() }
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: state.currentPageIndex,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        state.goToPage(6, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 6,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        let swipedPage = try XCTUnwrap(document.page(at: 7))
+        container.pdfView.go(to: swipedPage)
+        NotificationCenter.default.post(name: .PDFViewPageChanged, object: container.pdfView)
+        XCTAssertEqual(state.currentPageIndex, 7)
+        XCTAssertNil(state.jumpReturnPoint)
+
         // Normal drag preview + commitScrub preserves the pre-drag origin
         state.goToPage(9, persist: false)
         XCTAssertNil(state.jumpReturnPoint)
         state.commitScrub(toPageIndex: 10)
         XCTAssertEqual(state.currentPageIndex, 10)
-        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 3))
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 7))
 
         state.closeSession()
     }
