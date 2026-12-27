@@ -263,7 +263,7 @@ struct ReaderDoubleTapHintPill: View {
                 .foregroundStyle(glass.accentText)
                 .accessibilityHidden(true)
 
-            Text("Double-tapez pour afficher les menus")
+            Text("Touchez le centre ou double-tapez pour afficher les menus")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(glass.textPrimary)
                 .lineLimit(1)
@@ -274,6 +274,6 @@ struct ReaderDoubleTapHintPill: View {
         .readerGlassCapsule(.hud, palette: glass)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Double-tapez pour afficher les menus")
+        .accessibilityLabel("Touchez le centre ou double-tapez pour afficher les menus")
     }
 }

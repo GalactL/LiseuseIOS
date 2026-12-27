@@ -6,7 +6,7 @@ final class BookCoverImageCache {
     static let shared = BookCoverImageCache()
 
     private let cache: NSCache<NSString, UIImage>
-    private var keysByBookID: [UUID: Set<NSString>] = [:]
+    private var activeKeyByBookID: [UUID: NSString] = [:]
 
     init(
         countLimit: Int = 120,
@@ -32,23 +32,24 @@ final class BookCoverImageCache {
             return nil
         }
 
+        if let previousKey = activeKeyByBookID[bookID], previousKey != key {
+            cache.removeObject(forKey: previousKey)
+        }
         cache.setObject(decoded, forKey: key, cost: Self.estimatedMemoryCost(for: decoded, fallbackByteCount: data.count))
-        keysByBookID[bookID, default: []].insert(key)
+        activeKeyByBookID[bookID] = key
         return decoded
     }
 
     func removeImages(for bookID: UUID) {
-        guard let keys = keysByBookID.removeValue(forKey: bookID) else {
+        guard let key = activeKeyByBookID.removeValue(forKey: bookID) else {
             return
         }
-        for key in keys {
-            cache.removeObject(forKey: key)
-        }
+        cache.removeObject(forKey: key)
     }
 
     func removeAll() {
         cache.removeAllObjects()
-        keysByBookID.removeAll()
+        activeKeyByBookID.removeAll()
     }
 
     private func cacheKey(for bookID: UUID, data: Data) -> NSString {

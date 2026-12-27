@@ -1267,29 +1267,35 @@ final class LibraryStoreTests: XCTestCase {
         let blueData = try XCTUnwrap(makeSolidPNGData(color: .blue, size: CGSize(width: 8, height: 12)))
         let greenData = try XCTUnwrap(makeSolidPNGData(color: .green, size: CGSize(width: 8, height: 12)))
 
-        // Cache multiple variants for targetBookID and one for otherBookID
-        let targetVariant1 = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
-        let targetVariant2 = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
+        // (a) Caching blueData for targetBookID immediately evicts redData
+        let targetRed = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        XCTAssertTrue(cache.image(for: targetBookID, data: redData) === targetRed)
+
+        let targetBlue = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
         let otherImage = try XCTUnwrap(cache.image(for: otherBookID, data: greenData))
 
-        XCTAssertTrue(cache.image(for: targetBookID, data: redData) === targetVariant1)
-        XCTAssertTrue(cache.image(for: targetBookID, data: blueData) === targetVariant2)
+        XCTAssertTrue(cache.image(for: targetBookID, data: blueData) === targetBlue)
         XCTAssertTrue(cache.image(for: otherBookID, data: greenData) === otherImage)
 
-        // removeImages(for:) evicts all cached variants for targetBookID while keeping otherBookID cached
+        let redecodedRed = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        XCTAssertFalse(redecodedRed === targetRed)
+        // Re-caching redData is now the active key for targetBookID (evicting blueData)
+        XCTAssertTrue(cache.image(for: targetBookID, data: redData) === redecodedRed)
+        let redecodedBlue = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
+        XCTAssertFalse(redecodedBlue === targetBlue)
+
+        // (b) removeImages(for:) evicts targetBookID's active cover while preserving otherBookID
         cache.removeImages(for: targetBookID)
-        let redecodedVariant1 = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
-        let redecodedVariant2 = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
-        XCTAssertFalse(redecodedVariant1 === targetVariant1)
-        XCTAssertFalse(redecodedVariant2 === targetVariant2)
+        let afterRemoveBlue = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
+        XCTAssertFalse(afterRemoveBlue === redecodedBlue)
         XCTAssertTrue(cache.image(for: otherBookID, data: greenData) === otherImage)
 
-        // removeAll() evicts all remaining cached covers
+        // (c) removeAll() evicts all remaining cached covers
         cache.removeAll()
         let redecodedOther = try XCTUnwrap(cache.image(for: otherBookID, data: greenData))
-        let redecodedTargetAfterAll = try XCTUnwrap(cache.image(for: targetBookID, data: redData))
+        let redecodedTargetAfterAll = try XCTUnwrap(cache.image(for: targetBookID, data: blueData))
         XCTAssertFalse(redecodedOther === otherImage)
-        XCTAssertFalse(redecodedTargetAfterAll === redecodedVariant1)
+        XCTAssertFalse(redecodedTargetAfterAll === afterRemoveBlue)
     }
 
     @MainActor

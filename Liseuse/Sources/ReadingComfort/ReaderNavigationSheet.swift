@@ -205,14 +205,15 @@ struct ReaderNavigationSheet: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
-                .onAppear {
-                    scrollToActiveOutlineItem(using: scrollProxy, animated: false)
-                }
-                .onChange(of: selectedTab) { _, newTab in
-                    guard newTab == .outline else {
+                .task(id: activeID) {
+                    guard activeID != nil else {
                         return
                     }
-                    scrollToActiveOutlineItem(using: scrollProxy, animated: !reduceMotion)
+                    await Task.yield()
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    scrollToActiveOutlineItem(using: scrollProxy, animated: false)
                 }
             }
         }

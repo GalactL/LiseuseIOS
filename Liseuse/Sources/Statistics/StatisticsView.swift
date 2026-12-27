@@ -1,6 +1,24 @@
 import Foundation
 import SwiftUI
 
+struct StatisticsBookMetadataSnapshot: Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let author: String?
+    let format: BookFormat
+
+    static func make(from books: [Book]) -> [StatisticsBookMetadataSnapshot] {
+        books.map {
+            StatisticsBookMetadataSnapshot(
+                id: $0.id,
+                title: $0.title,
+                author: $0.author,
+                format: $0.format
+            )
+        }
+    }
+}
+
 /// Local-only reading statistics tab rendered in Liseuse's iOS Liquid Glass style.
 /// All metrics are computed on-device from `LibraryStore.readingSessions`.
 struct StatisticsView: View {
@@ -32,6 +50,10 @@ struct StatisticsView: View {
 
     private var palette: LiquidGlassPalette {
         appearanceStore.palette
+    }
+
+    private var bookMetadataSnapshots: [StatisticsBookMetadataSnapshot] {
+        StatisticsBookMetadataSnapshot.make(from: store.books)
     }
 
     private func refreshSummary() {
@@ -70,9 +92,9 @@ struct StatisticsView: View {
         .onChange(of: store.readingSessions) { _, _ in
             refreshSummary()
         }
-        .onChange(of: store.books) { _, updatedBooks in
+        .onChange(of: bookMetadataSnapshots) { _, updatedSnapshots in
             if let openBook = bookToOpen,
-               !updatedBooks.contains(where: { $0.id == openBook.id }) {
+               !updatedSnapshots.contains(where: { $0.id == openBook.id }) {
                 bookToOpen = nil
             }
             refreshSummary()
