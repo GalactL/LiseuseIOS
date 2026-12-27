@@ -97,6 +97,9 @@ extension View {
 @MainActor
 struct RootShellView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
@@ -111,12 +114,14 @@ struct RootShellView: View {
     @State private var settingsPath = NavigationPath()
     @State private var scrollToTopTriggers: [AppSection: Int] = [:]
 
-    // Continuous horizontal screen swipe state
+    // Native UIKit pager & slide invincibility state
     @State private var swipeDragProgress: CGFloat? = nil
-    @State private var swipeStartIndex: Int = 0
-    @State private var isHorizontalSwipeLocked: Bool? = nil
-    @State private var swipeExclusionRects: [CGRect] = []
-    @GestureState private var isScreenDragActive: Bool = false
+    @State private var isPagerDragging: Bool = false
+    @State private var isPagerDecelerating: Bool = false
+    @State private var lastSlideEndedAt: TimeInterval? = nil
+    @State private var isPostSlideCooldownActive: Bool = false
+    @State private var slideCooldownTask: Task<Void, Never>? = nil
+    @State private var swipeExclusionRectsBySection: [AppSection: [CGRect]] = [:]
 
     // Bottom glass capsule finger-scrubbing & elastic tap bloom state
     @State private var tabBarScrubProgress: CGFloat? = nil
@@ -218,6 +223,26 @@ struct RootShellView: View {
         shouldShowFloatingTabBar
     }
 
+    private var activeExclusionRects: [CGRect] {
+        swipeExclusionRectsBySection[activeSelection.wrappedValue] ?? []
+    }
+
+    private var isContentInteractionBlocked: Bool {
+        if isPagerDragging || isPagerDecelerating || tabBarScrubProgress != nil {
+            return true
+        }
+        guard isPostSlideCooldownActive else {
+            return false
+        }
+        return TabSwipeInvincibilityPolicy.isInteractionBlocked(
+            isDragging: isPagerDragging,
+            isDecelerating: isPagerDecelerating,
+            isScrubbing: tabBarScrubProgress != nil,
+            lastSlideEndedAt: lastSlideEndedAt,
+            now: CACurrentMediaTime()
+        )
+    }
+
     private var effectiveBubbleProgress: CGFloat {
         let raw = swipeDragProgress ?? tabBarScrubProgress ?? CGFloat(selectedIndex)
         let maxIndex = CGFloat(max(0, sections.count - 1))
@@ -234,12 +259,7 @@ struct RootShellView: View {
 
             swipeableTabContainer
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .environment(activeStore)
-                .environment(
-                    \.tabBarScrollClearance,
-                    LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom)
-                )
-                .environment(\.isFloatingTabBarVisible, shouldShowFloatingTabBar)
+                .ignoresSafeArea(.container, edges: .all)
 
             if shouldShowFloatingTabBar {
                 bottomEdgeFadeScrim
@@ -284,7 +304,10 @@ struct RootShellView: View {
                 : .spring(response: 0.34, dampingFraction: 0.84),
             value: shouldShowFloatingTabBar
         )
-        .onChange(of: activeSelection.wrappedValue) { _, newSection in
+        .onChange(of: activeSelection.wrappedValue) { oldSection, newSection in
+            if oldSection != newSection {
+                dismissActiveKeyboard()
+            }
             if newSection != .bibliotheque && isTabBarHidden {
                 isTabBarHidden = false
             }
@@ -293,11 +316,6 @@ struct RootShellView: View {
             if !isVisible {
                 resetCancelledSwipe()
                 resetCancelledScrub()
-            }
-        }
-        .onChange(of: isScreenDragActive) { _, isActive in
-            if !isActive && (swipeDragProgress != nil || isHorizontalSwipeLocked != nil) {
-                resetCancelledSwipe()
             }
         }
         .onChange(of: isTabBarScrubActive) { _, isActive in
@@ -315,47 +333,49 @@ struct RootShellView: View {
         .onDisappear {
             tapPulseTask?.cancel()
             tapPulseTask = nil
+            slideCooldownTask?.cancel()
+            slideCooldownTask = nil
+            isPostSlideCooldownActive = false
         }
     }
 
     // MARK: - Persistent Mounted Swipeable Tabs
 
     private var swipeableTabContainer: some View {
-        GeometryReader { proxy in
-            let containerWidth = max(proxy.size.width, 1)
-            let pageProgress = swipeDragProgress ?? CGFloat(selectedIndex)
-            let pageAnimation: Animation? = {
-                if swipeDragProgress != nil {
-                    return nil
+        NativeTabPagerView(
+            pageCount: sections.count,
+            selectedIndex: selectedIndex,
+            scrubProgress: tabBarScrubProgress,
+            isSwipeEnabled: isTabSwipeAllowed,
+            isContentInteractionBlocked: isContentInteractionBlocked,
+            exclusionRects: activeExclusionRects,
+            reduceMotion: reduceMotion,
+            onInteractiveProgressChanged: { progress in
+                swipeDragProgress = progress
+            },
+            onCommittedIndexChanged: { index in
+                guard sections.indices.contains(index) else {
+                    return
                 }
-                return reduceMotion
-                    ? Animation.easeInOut(duration: 0.18)
-                    : Animation.interactiveSpring(response: 0.34, dampingFraction: 0.86)
-            }()
-
-            HStack(spacing: 0) {
-                ForEach(sections) { section in
-                    tabPage(for: section, containerWidth: containerWidth)
+                let targetSection = sections[index]
+                if activeSelection.wrappedValue != targetSection {
+                    activeSelection.wrappedValue = targetSection
                 }
+            },
+            onInteractionStateChanged: { isDragging, isDecelerating in
+                handlePagerInteractionStateChanged(
+                    isDragging: isDragging,
+                    isDecelerating: isDecelerating
+                )
+            },
+            pageContent: { index in
+                tabPage(for: sections[index])
             }
-            .frame(
-                width: containerWidth * CGFloat(sections.count),
-                height: proxy.size.height,
-                alignment: .leading
-            )
-            .offset(x: -pageProgress * containerWidth)
-            .animation(pageAnimation, value: selectedIndex)
-            .simultaneousGesture(tabSwipeGesture(containerWidth: containerWidth))
-        }
-        .coordinateSpace(RootTabCoordinateSpace.space)
-        .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
-            swipeExclusionRects = rects
-        }
-        .clipped()
+        )
     }
 
     @ViewBuilder
-    private func tabPage(for section: AppSection, containerWidth: CGFloat) -> some View {
+    private func tabPage(for section: AppSection) -> some View {
         let isSelected = activeSelection.wrappedValue == section
 
         Group {
@@ -395,96 +415,107 @@ struct RootShellView: View {
                 }
             }
         }
-        .frame(width: containerWidth)
-        .allowsHitTesting(isSelected && swipeDragProgress == nil)
+        .environment(appearanceStore)
+        .environment(eyeProtection)
+        .environment(readingDisplayPrefs)
+        .environment(orientationLock)
+        .environment(activeStore)
+        .environment(
+            \.tabBarScrollClearance,
+            LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: safeAreaBottom)
+        )
+        .environment(\.isFloatingTabBarVisible, shouldShowFloatingTabBar)
+        .tint(palette.accentFill)
+        .coordinateSpace(RootTabCoordinateSpace.space)
+        .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
+            if swipeExclusionRectsBySection[section] != rects {
+                swipeExclusionRectsBySection[section] = rects
+            }
+        }
+        .allowsHitTesting(isSelected && !isContentInteractionBlocked)
         .accessibilityHidden(!isSelected)
     }
 
-    private func tabSwipeGesture(containerWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 16, coordinateSpace: RootTabCoordinateSpace.space)
-            .updating($isScreenDragActive) { _, state, _ in
-                state = true
+    private func handlePagerInteractionStateChanged(
+        isDragging: Bool,
+        isDecelerating: Bool
+    ) {
+        let wasActive = isPagerDragging || isPagerDecelerating
+        isPagerDragging = isDragging
+        isPagerDecelerating = isDecelerating
+
+        if isDragging || isDecelerating {
+            cancelSlideCooldown()
+        } else if wasActive {
+            beginSlideInvincibilityCooldown()
+        }
+    }
+
+    private func beginSlideInvincibilityCooldown() {
+        slideCooldownTask?.cancel()
+        let endedAt = CACurrentMediaTime()
+        lastSlideEndedAt = endedAt
+        isPostSlideCooldownActive = true
+
+        let remaining = TabSwipeInvincibilityPolicy.remainingCooldown(
+            lastSlideEndedAt: endedAt,
+            now: endedAt
+        )
+        guard remaining > 0 else {
+            isPostSlideCooldownActive = false
+            slideCooldownTask = nil
+            return
+        }
+
+        let sleepNanoseconds = UInt64((remaining * 1_000_000_000).rounded(.up))
+        slideCooldownTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: sleepNanoseconds)
+            guard !Task.isCancelled else {
+                return
             }
-            .onChanged { value in
-                if isHorizontalSwipeLocked == nil {
-                    guard isTabSwipeAllowed else {
-                        isHorizontalSwipeLocked = false
-                        return
-                    }
 
-                    let isInsideExclusionZone = swipeExclusionRects.contains { rect in
-                        rect.contains(value.startLocation)
-                    }
-                    if isInsideExclusionZone {
-                        isHorizontalSwipeLocked = false
-                        return
-                    }
-
-                    let horizontalDistance = abs(value.translation.width)
-                    let verticalDistance = abs(value.translation.height)
-                    if horizontalDistance > verticalDistance * 1.25 {
-                        isHorizontalSwipeLocked = true
-                        swipeStartIndex = selectedIndex
-                    } else {
-                        isHorizontalSwipeLocked = false
-                        return
-                    }
+            let stillBlocked = TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: isPagerDragging,
+                isDecelerating: isPagerDecelerating,
+                isScrubbing: tabBarScrubProgress != nil,
+                lastSlideEndedAt: lastSlideEndedAt,
+                now: CACurrentMediaTime()
+            )
+            if !stillBlocked {
+                isPostSlideCooldownActive = false
+                slideCooldownTask = nil
+            } else if !isPagerDragging && !isPagerDecelerating && tabBarScrubProgress == nil {
+                let extraRemaining = TabSwipeInvincibilityPolicy.remainingCooldown(
+                    lastSlideEndedAt: lastSlideEndedAt,
+                    now: CACurrentMediaTime()
+                )
+                if extraRemaining > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64((extraRemaining * 1_000_000_000).rounded(.up))
+                    )
                 }
-
-                guard isHorizontalSwipeLocked == true else {
+                guard !Task.isCancelled else {
                     return
                 }
-
-                swipeDragProgress = TabSwipeEngine.dragProgress(
-                    startIndex: swipeStartIndex,
-                    translationX: value.translation.width,
-                    containerWidth: containerWidth,
-                    tabCount: sections.count
-                )
+                isPostSlideCooldownActive = false
+                slideCooldownTask = nil
             }
-            .onEnded { value in
-                let wasHorizontal = isHorizontalSwipeLocked == true
-                isHorizontalSwipeLocked = nil
+        }
+    }
 
-                guard wasHorizontal else {
-                    swipeDragProgress = nil
-                    return
-                }
-
-                let targetIndex = TabSwipeEngine.resolvedTargetIndex(
-                    startIndex: swipeStartIndex,
-                    translationX: value.translation.width,
-                    predictedEndTranslationX: value.predictedEndTranslation.width,
-                    containerWidth: containerWidth,
-                    tabCount: sections.count
-                )
-                let targetSection = sections[targetIndex]
-
-                let commitBlock = {
-                    activeSelection.wrappedValue = targetSection
-                    swipeDragProgress = nil
-                }
-
-                if reduceMotion {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        commitBlock()
-                    }
-                } else {
-                    withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.86)) {
-                        commitBlock()
-                    }
-                }
-            }
+    private func cancelSlideCooldown() {
+        slideCooldownTask?.cancel()
+        slideCooldownTask = nil
+        isPostSlideCooldownActive = false
     }
 
     private func resetCancelledSwipe() {
-        isHorizontalSwipeLocked = nil
-        if reduceMotion {
-            swipeDragProgress = nil
-        } else {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                swipeDragProgress = nil
-            }
+        let wasActive = isPagerDragging || isPagerDecelerating || swipeDragProgress != nil
+        isPagerDragging = false
+        isPagerDecelerating = false
+        swipeDragProgress = nil
+        if wasActive {
+            beginSlideInvincibilityCooldown()
         }
     }
 
@@ -692,6 +723,8 @@ struct RootShellView: View {
                 let nearest = TabSwipeEngine.nearestIndex(for: progress, tabCount: sections.count)
 
                 if tabBarScrubProgress == nil {
+                    dismissActiveKeyboard()
+                    cancelSlideCooldown()
                     selectionFeedbackGenerator.prepare()
                     lastScrubHapticIndex = selectedIndex
                 }
@@ -706,6 +739,7 @@ struct RootShellView: View {
             }
             .onEnded { value in
                 lastScrubEndedAt = CACurrentMediaTime()
+                beginSlideInvincibilityCooldown()
                 let localX = value.location.x - innerPadding
                 let progress = TabSwipeEngine.scrubProgress(
                     locationX: localX,
@@ -735,6 +769,7 @@ struct RootShellView: View {
     }
 
     private func resetCancelledScrub() {
+        let wasScrubbing = tabBarScrubProgress != nil
         lastScrubHapticIndex = nil
         if reduceMotion {
             tabBarScrubProgress = nil
@@ -742,6 +777,9 @@ struct RootShellView: View {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                 tabBarScrubProgress = nil
             }
+        }
+        if wasScrubbing {
+            beginSlideInvincibilityCooldown()
         }
     }
 
@@ -798,6 +836,7 @@ struct RootShellView: View {
             return
         }
 
+        dismissActiveKeyboard()
         selectSection(section, animated: true, triggerTapBloom: true)
     }
 

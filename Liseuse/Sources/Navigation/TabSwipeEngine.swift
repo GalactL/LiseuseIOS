@@ -154,3 +154,63 @@ enum TabSwipeEngine: Sendable {
         return min(max(rounded, 0), tabCount - 1)
     }
 }
+
+/// Deterministic post-slide interaction guard ("slide invincibility") that blocks accidental
+/// taps, toggles, or book opens while a horizontal tab swipe or tab-bar scrub is active
+/// and during a short cooldown window immediately after it settles.
+enum TabSwipeInvincibilityPolicy: Sendable {
+    /// Post-slide cooldown duration (240 ms) after horizontal dragging, deceleration,
+    /// or tab-bar scrubbing ends.
+    static let cooldownDuration: TimeInterval = 0.24
+
+    /// Returns whether page content interactions should be blocked right now.
+    ///
+    /// - Stationary taps (`lastSlideEndedAt == nil` with no active drag/deceleration/scrub)
+    ///   are never delayed (`false`).
+    /// - Active dragging, deceleration, or tab-bar scrubbing always blocks (`true`).
+    /// - After a slide or scrub ends, interactions stay blocked until `cooldown` seconds have
+    ///   elapsed (`0 <= now - lastSlideEndedAt < cooldown`).
+    /// - Non-finite values or negative elapsed time (`now < lastSlideEndedAt` from a clock
+    ///   anomaly) safely fail open (`false`) so the UI can never lock up.
+    static func isInteractionBlocked(
+        isDragging: Bool,
+        isDecelerating: Bool,
+        isScrubbing: Bool,
+        lastSlideEndedAt: TimeInterval?,
+        now: TimeInterval,
+        cooldown: TimeInterval = cooldownDuration
+    ) -> Bool {
+        if isDragging || isDecelerating || isScrubbing {
+            return true
+        }
+        return remainingCooldown(
+            lastSlideEndedAt: lastSlideEndedAt,
+            now: now,
+            cooldown: cooldown
+        ) > 0
+    }
+
+    /// Returns the remaining invincibility cooldown in seconds (`0` when no cooldown is active).
+    static func remainingCooldown(
+        lastSlideEndedAt: TimeInterval?,
+        now: TimeInterval,
+        cooldown: TimeInterval = cooldownDuration
+    ) -> TimeInterval {
+        guard
+            let lastSlideEndedAt,
+            lastSlideEndedAt.isFinite,
+            now.isFinite,
+            cooldown.isFinite,
+            cooldown > 0
+        else {
+            return 0
+        }
+
+        let deadline = lastSlideEndedAt + cooldown
+        guard deadline.isFinite, now >= lastSlideEndedAt, now < deadline else {
+            return 0
+        }
+
+        return deadline - now
+    }
+}

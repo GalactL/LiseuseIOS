@@ -317,4 +317,237 @@ final class TabSwipeEngineTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Slide Invincibility Policy
+
+    func testInvincibilityCooldownConstantIs240Milliseconds() {
+        XCTAssertEqual(TabSwipeInvincibilityPolicy.cooldownDuration, 0.24, accuracy: 0.0001)
+    }
+
+    func testInvincibilityBlocksDuringActiveDragDecelerationAndScrub() {
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: true,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: true,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: true,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        // Active gesture blocks even if timestamp is non-finite or stale
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: true,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 1.0,
+                now: .nan
+            )
+        )
+    }
+
+    func testInvincibilityBlocksInsideCooldownAndUnblocksAtAndAfter240ms() {
+        let endedAt: TimeInterval = 100.0
+
+        // Inside 240 ms cooldown window: 0 ms, 120 ms, 239 ms
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.12
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.239
+            )
+        )
+
+        // At and after 240 ms: 240 ms, 300 ms
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.24
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.30
+            )
+        )
+    }
+
+    func testInvincibilityAllowsStationaryTapsWithZeroDelay() {
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 42.0
+            )
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: nil, now: 42.0),
+            0.0,
+            accuracy: 0.0001
+        )
+    }
+
+    func testInvincibilityHandlesNonFiniteAndClockRewindSafely() {
+        // Clock rewind (now < lastSlideEndedAt) fails open so UI never locks up
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 50.0,
+                now: 49.9
+            )
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: 50.0, now: 49.9),
+            0.0,
+            accuracy: 0.0001
+        )
+
+        // Non-finite timestamps or non-positive cooldown fail open
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: .nan,
+                now: 10.0
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: .nan
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: .infinity,
+                now: .infinity
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: 0.0
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: -0.5
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: .nan
+            )
+        )
+    }
+
+    func testInvincibilityRemainingCooldownAccuracy() {
+        let endedAt: TimeInterval = 25.0
+
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt),
+            0.24,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.10),
+            0.14,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.239),
+            0.001,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.24),
+            0.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 1.0),
+            0.0,
+            accuracy: 0.0001
+        )
+        // Custom cooldown override
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.15,
+                cooldown: 0.50
+            ),
+            0.35,
+            accuracy: 0.0001
+        )
+    }
 }

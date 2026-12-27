@@ -80,6 +80,7 @@ struct WebSourcesView: View {
                         .frame(maxWidth: .infinity)
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: scrollToTopTrigger) { _, _ in
                     if reduceMotion {
                         scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)

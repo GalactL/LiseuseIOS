@@ -104,6 +104,7 @@ struct AuthorizedSourcesSettingsView: View {
             .listRowSeparatorTint(palette.hairline)
         }
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .background {
             LiquidGlassCanvasBackground(palette: palette)
         }
@@ -479,6 +480,7 @@ private struct WebSourceEditorSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background {
                 LiquidGlassCanvasBackground(palette: palette)
             }
