@@ -10,11 +10,11 @@ import PDFKit
 final class IsolatedCGPDFHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var _document: CGPDFDocument?
-    private var _onRelease: (() -> Void)?
+    private var _onRelease: (@Sendable () -> Void)?
     private var isReleased = false
     private var activeBorrows = 0
 
-    init(document: CGPDFDocument, onRelease: (() -> Void)? = nil) {
+    init(document: CGPDFDocument, onRelease: (@Sendable () -> Void)? = nil) {
         self._document = document
         self._onRelease = onRelease
     }
@@ -37,7 +37,7 @@ final class IsolatedCGPDFHandle: @unchecked Sendable {
         }
 
         defer {
-            var releaseCallback: (() -> Void)? = nil
+            var releaseCallback: (@Sendable () -> Void)? = nil
             lock.lock()
             activeBorrows -= 1
             if isReleased && activeBorrows == 0 {
@@ -53,7 +53,7 @@ final class IsolatedCGPDFHandle: @unchecked Sendable {
     }
 
     func release() {
-        var releaseCallback: (() -> Void)? = nil
+        var releaseCallback: (@Sendable () -> Void)? = nil
         lock.lock()
         if isReleased {
             lock.unlock()

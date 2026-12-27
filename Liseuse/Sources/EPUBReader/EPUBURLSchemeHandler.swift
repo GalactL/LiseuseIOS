@@ -14,7 +14,7 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
     private(set) var session: DecryptedEPUBSession?
     private(set) var typography: EPUBTypographySettings
 
-    private var knownChapterPaths: Set<String> = []
+    private(set) var knownChapterPaths: Set<String> = []
     private var allowedResourcePaths: Set<String> = []
     private var activeTaskIDs: Set<ObjectIdentifier> = []
     private var stoppedTaskIDs: Set<ObjectIdentifier> = []
@@ -77,9 +77,11 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
         self.typography = typography
 
         if let session, !session.isClosed, let package = session.package {
-            let chapterPaths = Set(package.chapters.map(\.archivePath))
-            self.knownChapterPaths = chapterPaths
-            self.allowedResourcePaths = Set(package.manifestByPath.keys).union(chapterPaths)
+            if sessionChanged || (knownChapterPaths.isEmpty && !package.chapters.isEmpty) {
+                let chapterPaths = Set(package.chapters.map(\.archivePath))
+                self.knownChapterPaths = chapterPaths
+                self.allowedResourcePaths = Set(package.manifestByPath.keys).union(chapterPaths)
+            }
             if typographyChanged && !sessionChanged {
                 session.clearPreparedChapterCache()
             }
@@ -250,6 +252,14 @@ final class EPUBURLSchemeHandler: NSObject, WKURLSchemeHandler {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else {
+                        return
+                    }
+                    guard self.session === session, !session.isClosed else {
+                        self.failAndCleanupTask(
+                            taskBox.task,
+                            taskID: taskBox.id,
+                            code: NSURLErrorCancelled
+                        )
                         return
                     }
                     switch outcome {

@@ -177,6 +177,7 @@ final class EPUBPageContainerView: UIView {
     var onLayoutSizeChange: ((CGSize) -> Void)?
 
     private var lastReportedSize: CGSize = .zero
+    private var lastReportedSafeAreaInsets: UIEdgeInsets = .zero
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -225,9 +226,25 @@ final class EPUBPageContainerView: UIView {
         guard currentSize.width > 1, currentSize.height > 1 else {
             return
         }
+        let currentInsets = stableContentInsets
         if abs(currentSize.width - lastReportedSize.width) > 0.5
-            || abs(currentSize.height - lastReportedSize.height) > 0.5 {
+            || abs(currentSize.height - lastReportedSize.height) > 0.5
+            || currentInsets != lastReportedSafeAreaInsets {
             lastReportedSize = currentSize
+            lastReportedSafeAreaInsets = currentInsets
+            onLayoutSizeChange?(currentSize)
+        }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        let currentSize = bounds.size
+        guard currentSize.width > 1, currentSize.height > 1 else {
+            return
+        }
+        let currentInsets = stableContentInsets
+        if currentInsets != lastReportedSafeAreaInsets {
+            lastReportedSafeAreaInsets = currentInsets
             onLayoutSizeChange?(currentSize)
         }
     }
@@ -293,6 +310,8 @@ extension EPUBPageWebView {
         private static let offlineRuleListIdentifier = "com.galactl.liseuse.epub.offline-blocklist"
         private static let selectionMessageName = "liseuseSelection"
         private static let selectionDismissSuppressionWindow: TimeInterval = 0.45
+        private static let maxContentProcessCrashRecoveries = 3
+        private static let pinchPreviewDeltaThreshold: Double = 0.015
         private static let offlineRuleListJSON = """
         [
           {"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}},
@@ -321,7 +340,11 @@ extension EPUBPageWebView {
         private var pinchExitedDeadZone: Bool = false
         private var lastPinchSnappedSize: Double = ReaderPreferences.default.fontSizePoints
         private var lastHapticFontSize: Double = ReaderPreferences.default.fontSizePoints
+        private var lastAppliedPinchPreviewScale: Double = 1.0
+        private let pinchImpactFeedback = UIImpactFeedbackGenerator(style: .light)
         private var pendingLoadIsUserNavigation: Bool = false
+        private var contentProcessCrashRecoveryCount: Int = 0
+        private var isRecoveringContentProcess: Bool = false
 
         private var chapterHasLinks: Bool = true
         private var cachedLinkRects: [CGRect] = []
@@ -474,7 +497,10 @@ extension EPUBPageWebView {
             swipeRightRecognizer = nil
             pinchRecognizer = nil
             pinchExitedDeadZone = false
+            lastAppliedPinchPreviewScale = 1.0
             pendingLoadIsUserNavigation = false
+            contentProcessCrashRecoveryCount = 0
+            isRecoveringContentProcess = false
             schemeHandler.detachSession()
 
             loadedSession = nil
@@ -564,6 +590,8 @@ extension EPUBPageWebView {
                 if pendingHighlight?.chapterIndex != chapterIndex {
                     pendingHighlight = nil
                 }
+                contentProcessCrashRecoveryCount = 0
+                isRecoveringContentProcess = false
                 pendingLoadIsUserNavigation = !sessionChanged && chapterChanged
                 loadedSession = session
                 loadedChapterIndex = chapterIndex
@@ -726,7 +754,9 @@ extension EPUBPageWebView {
                 return
             }
 
-            let knownChapterPaths = Set(package.chapters.map(\.archivePath))
+            let knownChapterPaths = (schemeHandler.session === session)
+                ? schemeHandler.knownChapterPaths
+                : Set(package.chapters.map(\.archivePath))
             let decision = EPUBResourceRequestPolicy.evaluateRequestURL(
                 navigationAction.request.url,
                 expectedSessionToken: session.sessionToken,
@@ -779,8 +809,45 @@ extension EPUBPageWebView {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            contentProcessCrashRecoveryCount = 0
+            isRecoveringContentProcess = false
             isChapterLoaded = true
             performInitialChapterPaginationIfReady()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard !isRecoveringContentProcess,
+                  let session = state.session,
+                  !session.isClosed,
+                  let package = session.package else {
+                return
+            }
+            guard contentProcessCrashRecoveryCount < Self.maxContentProcessCrashRecoveries else {
+                VaultLogger.error(
+                    "WKWebView content process terminated repeatedly; stopping reload loop",
+                    code: "epub_web_terminate_limit"
+                )
+                return
+            }
+
+            let targetChapter = loadedChapterIndex ?? state.currentChapterIndex
+            guard package.chapters.indices.contains(targetChapter) else {
+                return
+            }
+
+            contentProcessCrashRecoveryCount += 1
+            isRecoveringContentProcess = true
+            VaultLogger.warning("WKWebView content process terminated; reloading current EPUB chapter")
+
+            isChapterLoaded = false
+            needsInitialPaginationAfterLayout = false
+            pendingTargetFraction = state.chapterProgressFraction
+            pendingStartAtEnd = false
+            reflowAnchorFraction = state.chapterProgressFraction
+            lastReportedFraction = nil
+            loadedSession = session
+            loadedChapterIndex = targetChapter
+            loadChapter(at: targetChapter, in: package, session: session, webView: webView)
         }
 
         private func performInitialChapterPaginationIfReady() {
@@ -858,6 +925,7 @@ extension EPUBPageWebView {
         }
 
         private func handleNavigationFailure(_ error: Error) {
+            isRecoveringContentProcess = false
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return
@@ -1979,6 +2047,8 @@ extension EPUBPageWebView {
                 pinchExitedDeadZone = false
                 lastPinchSnappedSize = state.fontSizePoints
                 lastHapticFontSize = state.fontSizePoints
+                lastAppliedPinchPreviewScale = 1.0
+                pinchImpactFeedback.prepare()
 
             case .changed:
                 guard state.isPinchFontResizeEnabled, isChapterLoaded else {
@@ -2001,7 +2071,10 @@ extension EPUBPageWebView {
                 let previewScale = pinchBaseFontSize > 0
                     ? min(max(resolved.fontSize / pinchBaseFontSize, 0.5), 2.5)
                     : 1.0
-                applyPinchScalePreview(previewScale)
+                if abs(previewScale - lastAppliedPinchPreviewScale) >= Self.pinchPreviewDeltaThreshold {
+                    lastAppliedPinchPreviewScale = previewScale
+                    applyPinchScalePreview(previewScale)
+                }
 
                 if abs(resolved.fontSize - lastPinchSnappedSize) >= 0.01 {
                     let hitLowerBound = resolved.fontSize <= EPUBTypographyLimits.minFontSizePoints + 0.01
@@ -2011,8 +2084,8 @@ extension EPUBPageWebView {
                     let crossedTwoPointStep = abs(resolved.fontSize - lastHapticFontSize) >= 2.0 - 0.01
 
                     if hitLowerBound || hitUpperBound || crossedTwoPointStep {
-                        let generator = UIImpactFeedbackGenerator(style: .light)
-                        generator.impactOccurred()
+                        pinchImpactFeedback.impactOccurred()
+                        pinchImpactFeedback.prepare()
                         lastHapticFontSize = resolved.fontSize
                     }
 
@@ -2022,6 +2095,7 @@ extension EPUBPageWebView {
 
             case .ended, .cancelled, .failed:
                 pinchExitedDeadZone = false
+                lastAppliedPinchPreviewScale = 1.0
                 if state.isPinchingFontSize {
                     clearPinchScalePreview()
                     state.endPinchFontResize()

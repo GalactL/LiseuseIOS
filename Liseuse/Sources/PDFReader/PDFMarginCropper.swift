@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 final class PDFMarginCropper: @unchecked Sendable {
     enum CachedCropResult: Equatable, Sendable {
@@ -24,6 +27,7 @@ final class PDFMarginCropper: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [Int: CacheEntry] = [:]
     private var cacheOrder: [Int] = []
+    private var memoryWarningObserver: NSObjectProtocol?
 
     internal var cachedEntryCount: Int {
         lock.lock()
@@ -31,7 +35,23 @@ final class PDFMarginCropper: @unchecked Sendable {
         return cache.count
     }
 
-    init() {}
+    init() {
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearCache()
+        }
+        #endif
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
 
     func clearCache() {
         lock.lock()

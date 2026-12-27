@@ -115,7 +115,53 @@ enum ReadingETACalculator {
     private static let minObservedPDFPages: Int = 2
 
     static func wordCount(inPlainText text: String) -> Int {
-        text.split(whereSeparator: \.isWhitespace).count
+        var count = 0
+        var inWord = false
+        for scalar in text.unicodeScalars {
+            let isSpace: Bool
+            if scalar.isASCII {
+                let v = scalar.value
+                isSpace = v == 0x20 || (v >= 0x09 && v <= 0x0D)
+            } else {
+                isSpace = scalar.properties.isWhitespace
+            }
+            if isSpace {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                count += 1
+            }
+        }
+        return count
+    }
+
+    static func sortedPDFChapterPageIndices(
+        from outlineItems: [ReaderOutlineItem],
+        pageCount: Int
+    ) -> [Int] {
+        guard pageCount >= 2, !outlineItems.isEmpty else {
+            return []
+        }
+
+        var seenPages = Set<Int>()
+        var pageIndices: [Int] = []
+        pageIndices.reserveCapacity(outlineItems.count)
+
+        for item in outlineItems {
+            guard case let .pdfPage(pageIndex) = item.destination,
+                  pageIndex >= 0,
+                  pageIndex < pageCount,
+                  seenPages.insert(pageIndex).inserted else {
+                continue
+            }
+            pageIndices.append(pageIndex)
+        }
+
+        guard pageIndices.count >= 2 else {
+            return []
+        }
+        pageIndices.sort()
+        return pageIndices
     }
 
     static func estimateEPUB(
@@ -184,6 +230,7 @@ enum ReadingETACalculator {
         currentPageIndex: Int,
         pageCount: Int,
         outlineItems: [ReaderOutlineItem],
+        sortedChapterPageIndices: [Int]? = nil,
         recentSessions: [ReadingSession],
         book: Book
     ) -> ReadingETAEstimate {
@@ -217,16 +264,12 @@ enum ReadingETACalculator {
         let bookRemainingPages = max(0, pageCount - 1 - clampedPageIndex)
         let bookRemainingSeconds = Double(bookRemainingPages) * effectiveSPP
 
-        let segments = ChapterScrubberSegment.forPDF(
-            outlineItems: outlineItems,
-            pageCount: pageCount
-        )
+        let chapterPageIndices = sortedChapterPageIndices
+            ?? sortedPDFChapterPageIndices(from: outlineItems, pageCount: pageCount)
         let chapterRemainingSeconds: TimeInterval?
-        if segments.count >= 2 {
-            let nextChapterStartPage = segments
-                .compactMap(\.targetPageIndex)
-                .filter { $0 > clampedPageIndex }
-                .min() ?? (pageCount - 1)
+        if chapterPageIndices.count >= 2 {
+            let nextChapterStartPage = chapterPageIndices.first(where: { $0 > clampedPageIndex })
+                ?? (pageCount - 1)
             let chapterRemainingPages = max(0, nextChapterStartPage - clampedPageIndex)
             chapterRemainingSeconds = Double(chapterRemainingPages) * effectiveSPP
         } else {

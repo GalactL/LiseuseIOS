@@ -13,12 +13,15 @@ struct PDFReaderHUDView: View {
     let onOpenSearch: () -> Void
     let onOpenBookActions: () -> Void
     var remainingTimeText: String? = nil
+    let onBottomBarHeightChange: ((CGFloat) -> Void)?
 
     @State private var scrubbedProgress: Double? = nil
     @State private var scrubbedPageIndex: Int? = nil
+    @State private var activeScrubTooltipTitle: String? = nil
     @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
 
     init(
@@ -31,7 +34,8 @@ struct PDFReaderHUDView: View {
         onOpenOutline: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void = {},
         onOpenBookActions: @escaping () -> Void = {},
-        remainingTimeText: String? = nil
+        remainingTimeText: String? = nil,
+        onBottomBarHeightChange: ((CGFloat) -> Void)? = nil
     ) {
         self.state = state
         self.onClose = onClose
@@ -43,6 +47,7 @@ struct PDFReaderHUDView: View {
         self.onOpenSearch = onOpenSearch
         self.onOpenBookActions = onOpenBookActions
         self.remainingTimeText = remainingTimeText
+        self.onBottomBarHeightChange = onBottomBarHeightChange
     }
 
     private var glass: ReaderGlassPalette {
@@ -108,6 +113,11 @@ struct PDFReaderHUDView: View {
         }
         .onChange(of: state.outlineItems.count) { _, _ in
             refreshScrubberSegments()
+        }
+        .onChange(of: state.isHUDVisible) { _, isVisible in
+            if !isVisible {
+                activeScrubTooltipTitle = nil
+            }
         }
     }
 
@@ -208,7 +218,7 @@ struct PDFReaderHUDView: View {
     // MARK: - Bottom Bar
 
     private var bottomBar: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             ChapterScrubberView(
                 segments: cachedScrubberSegments,
                 progress: scrubberProgress,
@@ -219,12 +229,15 @@ struct PDFReaderHUDView: View {
                 isEnabled: state.pageCount > 1,
                 accessibilityLabelText: "Progression de lecture",
                 accessibilityValueText: "\(metrics.pageIndicatorText), \(metrics.percentageText)",
-                tooltipBackgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
-                tooltipBorderColor: glass.hairline,
+                showsTooltip: false,
+                onScrubPreviewTitleChanged: { title in
+                    activeScrubTooltipTitle = title
+                },
                 onScrubChanged: { newProgress, _ in
                     guard state.pageCount > 1 else {
                         scrubbedProgress = nil
                         scrubbedPageIndex = nil
+                        activeScrubTooltipTitle = nil
                         return
                     }
                     let clamped = newProgress.isFinite ? min(max(newProgress, 0.0), 1.0) : 0.0
@@ -232,6 +245,7 @@ struct PDFReaderHUDView: View {
                     scrubbedPageIndex = pageIndex(forProgress: clamped)
                 },
                 onScrubEnded: { finalProgress, _ in
+                    activeScrubTooltipTitle = nil
                     guard state.pageCount > 1 else {
                         scrubbedProgress = nil
                         scrubbedPageIndex = nil
@@ -244,25 +258,51 @@ struct PDFReaderHUDView: View {
                 }
             )
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    metadataLabels
-                    Spacer(minLength: 8)
-                    autoCropPillButton
-                }
-
+            if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     metadataLabels
+                        .minimumScaleFactor(0.85)
                     autoCropPillButton
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 10) {
+                    metadataLabels
+                        .minimumScaleFactor(0.85)
+                        .layoutPriority(0)
+                    Spacer(minLength: 8)
+                    autoCropPillButton
+                        .layoutPriority(1)
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
         .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        .overlay(alignment: .top) {
+            if let title = activeScrubTooltipTitle, !title.isEmpty {
+                ChapterScrubberTooltipPill(
+                    title: title,
+                    primaryTextColor: glass.textPrimary,
+                    secondaryTextColor: glass.textSecondary,
+                    backgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
+                    borderColor: glass.hairline
+                )
+                .padding(.horizontal, 16)
+                .alignmentGuide(.top) { d in d[.bottom] + 10 }
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: activeScrubTooltipTitle != nil)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            onBottomBarHeightChange?(newHeight)
+        }
     }
 
     private var metadataLabels: some View {

@@ -64,6 +64,7 @@ final class PDFReaderState {
     @ObservationIgnored private var isClosedByUser: Bool = false
     @ObservationIgnored private var lastPersistedPageIndex: Int
     @ObservationIgnored private var pendingScrubOriginPageIndex: Int? = nil
+    @ObservationIgnored private var cachedSortedOutlineChapterPageIndices: [Int] = []
     @ObservationIgnored internal private(set) var sessionLifecycleGeneration: UInt64 = 0
     @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
 
@@ -101,7 +102,7 @@ final class PDFReaderState {
     convenience init(
         book: Book,
         store: LibraryStore,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let initialTheme = book.preferredTheme ?? store.readerPreferences.theme
         self.init(
@@ -177,7 +178,7 @@ final class PDFReaderState {
             _ transitionStyle: PageTransitionStyle,
             _ twoUpInLandscape: Bool
         ) -> Void,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let safePageCount = max(0, pageCount)
         let clampedInitialPage = Self.clampedPageIndex(initialPageIndex, pageCount: safePageCount)
@@ -197,7 +198,7 @@ final class PDFReaderState {
         self.flushPendingSavesClosure = flushPendingSaves
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? { Date() }
     }
 
     func syncMetadata(from book: Book) {
@@ -273,6 +274,7 @@ final class PDFReaderState {
         session?.close()
         session = nil
         outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
         pendingSearchHighlight = nil
         pendingScrubOriginPageIndex = nil
         jumpHistory.clear()
@@ -292,6 +294,7 @@ final class PDFReaderState {
         session?.close()
         session = nil
         outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
     }
 
     func handleScenePhaseActive() {
@@ -432,6 +435,7 @@ final class PDFReaderState {
             lastPersistedPageIndex = currentPageIndex
         }
         outlineItems = extractedOutline
+        rebuildCachedOutlineChapterPageIndices()
         hasOpenedSession = true
         errorMessage = nil
         if persistInitialOpen {
@@ -442,6 +446,7 @@ final class PDFReaderState {
     private func handleOpenFailure(_ error: Error, code: String) {
         session = nil
         outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
         errorMessage = Self.localizedMessage(for: error)
         VaultLogger.error("Failed to open decrypted PDF session", code: code)
     }
@@ -548,6 +553,13 @@ final class PDFReaderState {
         BookSearchEngine.makePDFExcerpt(from: document?.page(at: currentPageIndex)?.string)
     }
 
+    private func rebuildCachedOutlineChapterPageIndices() {
+        cachedSortedOutlineChapterPageIndices = ReadingETACalculator.sortedPDFChapterPageIndices(
+            from: outlineItems,
+            pageCount: pageCount
+        )
+    }
+
     func readingETAEstimate(
         book: Book,
         readingSessions: [ReadingSession]
@@ -556,6 +568,7 @@ final class PDFReaderState {
             currentPageIndex: currentPageIndex,
             pageCount: pageCount,
             outlineItems: outlineItems,
+            sortedChapterPageIndices: cachedSortedOutlineChapterPageIndices,
             recentSessions: readingSessions,
             book: book
         )

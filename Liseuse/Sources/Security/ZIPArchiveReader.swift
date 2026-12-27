@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import zlib
 
 struct ZIPArchiveReader: Sendable {
     static let defaultMaxEntries = 4_096
@@ -23,20 +24,6 @@ struct ZIPArchiveReader: Sendable {
     private static let localFileHeaderSize = 30
     private static let zip64Sentinel16: UInt16 = 0xFFFF
     private static let zip64Sentinel32: UInt32 = 0xFFFFFFFF
-
-    private static let crc32Table: [UInt32] = {
-        (0..<256).map { index in
-            var value = UInt32(index)
-            for _ in 0..<8 {
-                if (value & 1) != 0 {
-                    value = 0xEDB88320 ^ (value >> 1)
-                } else {
-                    value >>= 1
-                }
-            }
-            return value
-        }
-    }()
 
     private let data: Data
     private let maxEntryBytes: Int
@@ -288,12 +275,25 @@ struct ZIPArchiveReader: Sendable {
     }
 
     internal static func crc32(of data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            let tableIndex = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = crc32Table[tableIndex] ^ (crc >> 8)
+        guard !data.isEmpty else {
+            return 0
         }
-        return crc ^ 0xFFFFFFFF
+        return data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.bindMemory(to: Bytef.self).baseAddress else {
+                return 0
+            }
+            var crc: uLong = zlib.crc32(0, nil, 0)
+            var offset = 0
+            let totalCount = rawBuffer.count
+            let maxChunkSize = Int(uInt.max)
+
+            while offset < totalCount {
+                let chunkLength = min(totalCount - offset, maxChunkSize)
+                crc = zlib.crc32(crc, base.advanced(by: offset), uInt(chunkLength))
+                offset += chunkLength
+            }
+            return UInt32(truncatingIfNeeded: crc)
+        }
     }
 
     internal static func normalizeRelativePath(_ path: String) -> String? {

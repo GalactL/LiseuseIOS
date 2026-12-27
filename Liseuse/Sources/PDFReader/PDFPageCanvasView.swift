@@ -778,8 +778,40 @@ extension PDFPageCanvasView {
                 }
             }
 
+            let backgroundToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.handleDidEnterBackground()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.handleDidEnterBackground()
+                    }
+                }
+            }
+
             observerBag.add(pageToken)
             observerBag.add(scaleToken)
+            observerBag.add(backgroundToken)
+        }
+
+        private func handleDidEnterBackground() {
+            tapResolver.cancel()
+            coalescedLayoutTask?.cancel()
+            coalescedLayoutTask = nil
+            pendingCoalescedLayoutRefit = false
+            cancelLookaheadCrop(invalidateDocumentGeneration: true)
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
+            lastAppliedHighlightID = nil
+            pdfView?.highlightedSelections = nil
+            restoreAllOriginalCropBoxes()
+            croppedDocument = nil
+            pdfView?.document = nil
         }
 
         private func handlePageChanged() {
@@ -1170,7 +1202,7 @@ extension PDFPageCanvasView {
                 return
             }
 
-            guard let cgHandle = state.session?.acquireIsolatedCGPDFDocument() else {
+            guard let session = state.session, !session.isClosed else {
                 return
             }
 
@@ -1185,12 +1217,21 @@ extension PDFPageCanvasView {
             let priority: TaskPriority = visibleMissingIndices.isEmpty ? .utility : .userInitiated
 
             lookaheadCropTask = Task.detached(priority: priority) { [weak self] in
-                defer {
-                    cgHandle.release()
-                }
                 await previousTask?.value
                 guard !Task.isCancelled else {
+                    await MainActor.run {
+                        self?.finishLookaheadCrop(taskID: taskID)
+                    }
                     return
+                }
+                guard let cgHandle = session.acquireIsolatedCGPDFDocument() else {
+                    await MainActor.run {
+                        self?.finishLookaheadCrop(taskID: taskID)
+                    }
+                    return
+                }
+                defer {
+                    cgHandle.release()
                 }
 
                 lookaheadLoop: for pageIndex in orderedTargetIndices {

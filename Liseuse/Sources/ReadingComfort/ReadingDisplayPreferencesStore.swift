@@ -187,6 +187,8 @@ struct ReaderDiscreteFooterBar: View {
     let preferences: ReadingDisplayPreferencesStore
     let estimate: ReadingETAEstimate?
     let progressText: String
+    let leadingProgressLabel: String?
+    let trailingProgressMetric: String?
     let textColor: Color
     let isHUDVisible: Bool
     let onCycleTap: (@MainActor () -> Void)?
@@ -195,6 +197,8 @@ struct ReaderDiscreteFooterBar: View {
         preferences: ReadingDisplayPreferencesStore,
         estimate: ReadingETAEstimate?,
         progressText: String,
+        leadingProgressLabel: String? = nil,
+        trailingProgressMetric: String? = nil,
         textColor: Color,
         isHUDVisible: Bool,
         onCycleTap: (@MainActor () -> Void)? = nil
@@ -202,6 +206,8 @@ struct ReaderDiscreteFooterBar: View {
         self.preferences = preferences
         self.estimate = estimate
         self.progressText = progressText
+        self.leadingProgressLabel = leadingProgressLabel
+        self.trailingProgressMetric = trailingProgressMetric
         self.textColor = textColor
         self.isHUDVisible = isHUDVisible
         self.onCycleTap = onCycleTap
@@ -216,6 +222,19 @@ struct ReaderDiscreteFooterBar: View {
             return false
         }
         return !footerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isShowingProgressText: Bool {
+        switch preferences.footerDisplayMode {
+        case .hidden:
+            return false
+        case .progress:
+            return true
+        case .chapterTimeRemaining:
+            return estimate?.formattedChapterRemaining == nil && estimate?.formattedBookRemaining == nil
+        case .bookTimeRemaining:
+            return estimate?.formattedBookRemaining == nil
+        }
     }
 
     var body: some View {
@@ -235,11 +254,9 @@ struct ReaderDiscreteFooterBar: View {
                 preferences.cycleFooterDisplayMode()
                 onCycleTap?()
             } label: {
-                Text(currentText)
+                footerLabelContent(currentText: currentText)
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(textColor.opacity(0.62))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
                     .padding(.horizontal, 12)
                     .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
                     .contentShape(Rectangle())
@@ -247,6 +264,30 @@ struct ReaderDiscreteFooterBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(currentText)
             .accessibilityHint("Touchez pour changer l'affichage ou masquer le temps restant")
+        }
+    }
+
+    @ViewBuilder
+    private func footerLabelContent(currentText: String) -> some View {
+        if isShowingProgressText,
+           let leadingProgressLabel,
+           let trailingProgressMetric,
+           !leadingProgressLabel.isEmpty,
+           !trailingProgressMetric.isEmpty {
+            HStack(spacing: 4) {
+                Text(leadingProgressLabel)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("·")
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+                Text(trailingProgressMetric)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        } else {
+            Text(currentText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
     }
 }

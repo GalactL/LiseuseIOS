@@ -1,6 +1,74 @@
 import SwiftUI
 import UIKit
 
+struct ChapterScrubberTooltipPill: View {
+    let title: String
+    let primaryTextColor: Color
+    let secondaryTextColor: Color
+    let backgroundColor: Color?
+    let borderColor: Color?
+
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
+    }
+
+    private var tooltipPalette: LiquidGlassPalette {
+        colorScheme == .dark ? .dark : .light
+    }
+
+    init(
+        title: String,
+        primaryTextColor: Color,
+        secondaryTextColor: Color,
+        backgroundColor: Color? = nil,
+        borderColor: Color? = nil
+    ) {
+        self.title = title
+        self.primaryTextColor = primaryTextColor
+        self.secondaryTextColor = secondaryTextColor
+        self.backgroundColor = backgroundColor
+        self.borderColor = borderColor
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(primaryTextColor)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background {
+                if let backgroundColor {
+                    Capsule(style: .continuous)
+                        .fill(backgroundColor)
+                } else if isReducedGlass {
+                    Capsule(style: .continuous)
+                        .fill(tooltipPalette.reducedTransparencyCardBg)
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(.thinMaterial)
+                }
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        borderColor
+                            ?? (isReducedGlass
+                                ? tooltipPalette.reducedTransparencyBorder
+                                : secondaryTextColor.opacity(0.24)),
+                        lineWidth: (borderColor != nil || isReducedGlass) ? 1 : 0.75
+                    )
+            }
+            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
+    }
+}
+
 struct ChapterScrubberView: View {
     let segments: [ChapterScrubberSegment]
     let progress: Double
@@ -13,6 +81,8 @@ struct ChapterScrubberView: View {
     let accessibilityValueText: String
     let tooltipBackgroundColor: Color?
     let tooltipBorderColor: Color?
+    let showsTooltip: Bool
+    let onScrubPreviewTitleChanged: ((String?) -> Void)?
     let onScrubChanged: (Double, ChapterScrubberSegment?) -> Void
     let onScrubEnded: (Double, ChapterScrubberSegment?) -> Void
 
@@ -24,19 +94,7 @@ struct ChapterScrubberView: View {
     @State private var lastDragTimestamp: Date? = nil
     @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
-    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
-            ?? reduceTransparency
-    }
-
-    private var tooltipPalette: LiquidGlassPalette {
-        colorScheme == .dark ? .dark : .light
-    }
 
     private static let thumbDiameter: CGFloat = 20
     private static let trackHeight: CGFloat = 6
@@ -54,6 +112,8 @@ struct ChapterScrubberView: View {
         accessibilityValueText: String = "",
         tooltipBackgroundColor: Color? = nil,
         tooltipBorderColor: Color? = nil,
+        showsTooltip: Bool = true,
+        onScrubPreviewTitleChanged: ((String?) -> Void)? = nil,
         onScrubChanged: @escaping (Double, ChapterScrubberSegment?) -> Void,
         onScrubEnded: @escaping (Double, ChapterScrubberSegment?) -> Void
     ) {
@@ -68,6 +128,8 @@ struct ChapterScrubberView: View {
         self.accessibilityValueText = accessibilityValueText
         self.tooltipBackgroundColor = tooltipBackgroundColor
         self.tooltipBorderColor = tooltipBorderColor
+        self.showsTooltip = showsTooltip
+        self.onScrubPreviewTitleChanged = onScrubPreviewTitleChanged
         self.onScrubChanged = onScrubChanged
         self.onScrubEnded = onScrubEnded
 
@@ -122,6 +184,7 @@ struct ChapterScrubberView: View {
                         value: isScrubbing
                     )
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -142,50 +205,37 @@ struct ChapterScrubberView: View {
                     }
             )
         }
-        .frame(height: 32)
+        .frame(height: 44)
         .overlay(alignment: .top) {
-            if isScrubbing,
+            if showsTooltip,
+               isScrubbing,
                let title = activeScrubTitle,
                !title.isEmpty {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(primaryTextColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background {
-                        if let tooltipBackgroundColor {
-                            Capsule(style: .continuous)
-                                .fill(tooltipBackgroundColor)
-                        } else if isReducedGlass {
-                            Capsule(style: .continuous)
-                                .fill(tooltipPalette.reducedTransparencyCardBg)
-                        } else {
-                            Capsule(style: .continuous)
-                                .fill(.thinMaterial)
-                        }
-                    }
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                tooltipBorderColor
-                                    ?? (isReducedGlass
-                                        ? tooltipPalette.reducedTransparencyBorder
-                                        : secondaryTextColor.opacity(0.24)),
-                                lineWidth: (tooltipBorderColor != nil || isReducedGlass) ? 1 : 0.75
-                            )
-                    }
-                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
-                    .offset(y: -36)
-                    .allowsHitTesting(false)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+                ChapterScrubberTooltipPill(
+                    title: title,
+                    primaryTextColor: primaryTextColor,
+                    secondaryTextColor: secondaryTextColor,
+                    backgroundColor: tooltipBackgroundColor,
+                    borderColor: tooltipBorderColor
+                )
+                .alignmentGuide(.top) { d in d[.bottom] + 8 }
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
             }
         }
         .opacity(isEnabled ? 1.0 : 0.45)
         .allowsHitTesting(isEnabled)
         .onChange(of: segments) { _, newSegments in
             engine = ChapterScrubberEngine(segments: newSegments)
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled && isScrubbing {
+                engine.endDrag()
+                isScrubbing = false
+                updateActiveScrubTitle(nil)
+                lastDragX = nil
+                lastDragTimestamp = nil
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabelText)
@@ -210,20 +260,22 @@ struct ChapterScrubberView: View {
             let baseCornerRadius = trackHeight / 2
 
             if currentSegments.count >= 2 {
+                var trackPath = Path()
+                var fillPath = Path()
+
                 if let firstStart = currentSegments.first?.startFraction, firstStart > 0.0001 {
                     let rawLead = trackWidth * CGFloat(firstStart)
                     let effectiveGap = min(Self.segmentGap, max(0.5, rawLead * 0.25))
                     let leadWidth = max(1, rawLead - effectiveGap)
-                    Self.drawSegmentCapsule(
-                        in: context,
+                    Self.appendSegmentCapsule(
+                        to: &trackPath,
+                        fillPath: &fillPath,
                         xOffset: 0,
                         barWidth: leadWidth,
                         trackHeight: trackHeight,
                         startFraction: 0.0,
                         endFraction: firstStart,
-                        displayedProgress: currentProgress,
-                        trackColor: bgColor,
-                        accentColor: fillColor
+                        displayedProgress: currentProgress
                     )
                 }
 
@@ -235,17 +287,21 @@ struct ChapterScrubberView: View {
                     let effectiveGap = isLast ? 0 : min(Self.segmentGap, max(0.5, rawSpan * 0.25))
                     let barWidth = max(1, rawSpan - effectiveGap)
 
-                    Self.drawSegmentCapsule(
-                        in: context,
+                    Self.appendSegmentCapsule(
+                        to: &trackPath,
+                        fillPath: &fillPath,
                         xOffset: startX,
                         barWidth: barWidth,
                         trackHeight: trackHeight,
                         startFraction: segment.startFraction,
                         endFraction: segment.endFraction,
-                        displayedProgress: currentProgress,
-                        trackColor: bgColor,
-                        accentColor: fillColor
+                        displayedProgress: currentProgress
                     )
+                }
+
+                context.fill(trackPath, with: .color(bgColor))
+                if !fillPath.isEmpty {
+                    context.fill(fillPath, with: .color(fillColor))
                 }
             } else {
                 let bgRect = CGRect(x: 0, y: 0, width: trackWidth, height: trackHeight)
@@ -263,21 +319,23 @@ struct ChapterScrubberView: View {
         }
     }
 
-    private static func drawSegmentCapsule(
-        in context: GraphicsContext,
+    private static func appendSegmentCapsule(
+        to trackPath: inout Path,
+        fillPath: inout Path,
         xOffset: CGFloat,
         barWidth: CGFloat,
         trackHeight: CGFloat,
         startFraction: Double,
         endFraction: Double,
-        displayedProgress: Double,
-        trackColor: Color,
-        accentColor: Color
+        displayedProgress: Double
     ) {
         let cornerRadius = min(trackHeight / 2, barWidth / 2)
         let bgRect = CGRect(x: xOffset, y: 0, width: barWidth, height: trackHeight)
-        let bgPath = Path(roundedRect: bgRect, cornerRadius: cornerRadius, style: .continuous)
-        context.fill(bgPath, with: .color(trackColor))
+        trackPath.addRoundedRect(
+            in: bgRect,
+            cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
+            style: .continuous
+        )
 
         let span = max(endFraction - startFraction, 1e-6)
         let localFillFraction: Double
@@ -294,8 +352,29 @@ struct ChapterScrubberView: View {
             let fillWidth = min(barWidth, max(minFillWidth, barWidth * CGFloat(localFillFraction)))
             let fillRadius = min(trackHeight / 2, fillWidth / 2)
             let fillRect = CGRect(x: xOffset, y: 0, width: fillWidth, height: trackHeight)
-            let fillPath = Path(roundedRect: fillRect, cornerRadius: fillRadius, style: .continuous)
-            context.fill(fillPath, with: .color(accentColor))
+            fillPath.addRoundedRect(
+                in: fillRect,
+                cornerSize: CGSize(width: fillRadius, height: fillRadius),
+                style: .continuous
+            )
+        }
+    }
+
+    private func segment(atIndex index: Int?) -> ChapterScrubberSegment? {
+        guard let index else {
+            return nil
+        }
+        if segments.indices.contains(index), segments[index].index == index {
+            return segments[index]
+        }
+        return segments.first(where: { $0.index == index })
+    }
+
+    private func updateActiveScrubTitle(_ title: String?) {
+        let normalized = title.flatMap { $0.isEmpty ? nil : $0 }
+        if activeScrubTitle != normalized {
+            activeScrubTitle = normalized
+            onScrubPreviewTitleChanged?(normalized)
         }
     }
 
@@ -316,14 +395,13 @@ struct ChapterScrubberView: View {
                 trackWidth: Double(usableWidth)
             )
             scrubProgress = initial.resolvedProgress
-            activeScrubTitle = initial.activeSegmentTitle
+            updateActiveScrubTitle(initial.activeSegmentTitle)
             lastDragX = value.location.x
             lastDragTimestamp = value.time
 
             if !engine.startedNearThumb {
-                let activeSegment = initial.activeSegmentIndex.flatMap { idx in
-                    segments.first(where: { $0.index == idx })
-                } ?? engine.segment(forProgress: initial.resolvedProgress)
+                let activeSegment = segment(atIndex: initial.activeSegmentIndex)
+                    ?? engine.segment(forProgress: initial.resolvedProgress)
                 onScrubChanged(initial.resolvedProgress, activeSegment)
             }
             return
@@ -353,10 +431,9 @@ struct ChapterScrubberView: View {
         }
 
         scrubProgress = step.resolvedProgress
-        activeScrubTitle = step.activeSegmentTitle
-        let activeSegment = step.activeSegmentIndex.flatMap { idx in
-            segments.first(where: { $0.index == idx })
-        } ?? engine.segment(forProgress: step.resolvedProgress)
+        updateActiveScrubTitle(step.activeSegmentTitle)
+        let activeSegment = segment(atIndex: step.activeSegmentIndex)
+            ?? engine.segment(forProgress: step.resolvedProgress)
 
         onScrubChanged(step.resolvedProgress, activeSegment)
     }
@@ -366,7 +443,7 @@ struct ChapterScrubberView: View {
         let finalSegment = engine.segment(forProgress: finalProgress)
         engine.endDrag()
         isScrubbing = false
-        activeScrubTitle = nil
+        updateActiveScrubTitle(nil)
         lastDragX = nil
         lastDragTimestamp = nil
         onScrubEnded(finalProgress, finalSegment)

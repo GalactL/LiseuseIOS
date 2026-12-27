@@ -16,9 +16,11 @@ struct EPUBReaderHUDView: View {
 
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
+    @State private var activeScrubTooltipTitle: String? = nil
     @State private var cachedScrubberSegments: [ChapterScrubberSegment] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
 
     init(
@@ -138,6 +140,11 @@ struct EPUBReaderHUDView: View {
         .onChange(of: packageChapterCount) { _, _ in
             refreshScrubberSegments()
         }
+        .onChange(of: state.isHUDVisible) { _, isVisible in
+            if !isVisible {
+                activeScrubTooltipTitle = nil
+            }
+        }
     }
 
     // MARK: - Top Bar
@@ -237,7 +244,7 @@ struct EPUBReaderHUDView: View {
     // MARK: - Bottom Bar
 
     private var bottomBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
             ChapterScrubberView(
                 segments: cachedScrubberSegments,
                 progress: scrubbedProgress ?? state.metrics.globalProgressFraction,
@@ -248,12 +255,15 @@ struct EPUBReaderHUDView: View {
                 isEnabled: state.chapterCount > 0,
                 accessibilityLabelText: "Progression de lecture",
                 accessibilityValueText: scrubberAccessibilityValue,
-                tooltipBackgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
-                tooltipBorderColor: glass.hairline,
+                showsTooltip: false,
+                onScrubPreviewTitleChanged: { title in
+                    activeScrubTooltipTitle = title
+                },
                 onScrubChanged: { progress, _ in
                     guard state.chapterCount > 0 else {
                         isScrubbing = false
                         scrubbedProgress = nil
+                        activeScrubTooltipTitle = nil
                         return
                     }
                     isScrubbing = true
@@ -262,6 +272,7 @@ struct EPUBReaderHUDView: View {
                 onScrubEnded: { finalProgress, _ in
                     isScrubbing = false
                     scrubbedProgress = nil
+                    activeScrubTooltipTitle = nil
                     guard state.chapterCount > 0 else {
                         return
                     }
@@ -269,25 +280,44 @@ struct EPUBReaderHUDView: View {
                 }
             )
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    chapterSummaryLabel
-                    Spacer(minLength: 8)
-                    pageAndPercentageLabels
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
+            if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     chapterSummaryLabel
                     pageAndPercentageLabels
                         .minimumScaleFactor(0.8)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 10) {
+                    chapterSummaryLabel
+                        .layoutPriority(0)
+                    Spacer(minLength: 8)
+                    pageAndPercentageLabels
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
         .readerGlassSurface(.hud, cornerRadius: LiquidGlassRadii.hudCapsule, palette: glass)
+        .overlay(alignment: .top) {
+            if let title = activeScrubTooltipTitle, !title.isEmpty {
+                ChapterScrubberTooltipPill(
+                    title: title,
+                    primaryTextColor: glass.textPrimary,
+                    secondaryTextColor: glass.textSecondary,
+                    backgroundColor: isReducedGlass ? glass.reducedTransparencyBg : glass.reducedTransparencyBg.opacity(0.92),
+                    borderColor: glass.hairline
+                )
+                .padding(.horizontal, 16)
+                .alignmentGuide(.top) { d in d[.bottom] + 10 }
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: activeScrubTooltipTitle != nil)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }

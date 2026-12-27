@@ -122,8 +122,8 @@ final class EPUBReaderState {
     convenience init(
         book: Book,
         store: LibraryStore,
-        userDefaults: UserDefaults = .standard,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        userDefaults: UserDefaults? = nil,
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let initialTheme = book.preferredTheme ?? store.readerPreferences.theme
         self.init(
@@ -190,7 +190,7 @@ final class EPUBReaderState {
         lineSpacing: ReaderLineSpacing = .normal,
         prefersTwoColumnsInLandscape: Bool = true,
         brightness: Double = 0.5,
-        userDefaults: UserDefaults = .standard,
+        userDefaults: UserDefaults? = nil,
         openSession: @escaping @MainActor (UUID) throws -> DecryptedEPUBSession,
         openSessionAsync: (@MainActor (UUID) async throws -> DecryptedEPUBSession)? = nil,
         flushPendingSaves: (@MainActor () -> Void)? = nil,
@@ -209,9 +209,10 @@ final class EPUBReaderState {
             _ lineSpacing: ReaderLineSpacing,
             _ twoColumnsInLandscape: Bool
         ) -> Void,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let safeChapterCount = max(0, chapterCount)
+        let resolvedUserDefaults = userDefaults ?? .standard
         self.bookID = bookID
         self.bookTitle = bookTitle
         self.bookAuthor = bookAuthor
@@ -224,14 +225,14 @@ final class EPUBReaderState {
         self.lineSpacing = lineSpacing
         self.prefersTwoColumnsInLandscape = prefersTwoColumnsInLandscape
         self.brightness = brightness.isFinite ? min(max(brightness, 0.0), 1.0) : 0.5
-        self.userDefaults = userDefaults
-        self.isPinchFontResizeEnabled = EPUBPinchFontResizePolicy.isEnabled(in: userDefaults)
+        self.userDefaults = resolvedUserDefaults
+        self.isPinchFontResizeEnabled = EPUBPinchFontResizePolicy.isEnabled(in: resolvedUserDefaults)
         self.openSessionClosure = openSession
         self.openSessionAsyncClosure = openSessionAsync
         self.flushPendingSavesClosure = flushPendingSaves
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? { Date() }
     }
 
     func syncMetadata(from book: Book) {

@@ -113,6 +113,7 @@ struct EPUBReaderView: View {
                 let isLandscape = geometry.size.width > geometry.size.height
                 let isPad = UIDevice.current.userInterfaceIdiom == .pad
                 let twoColumns = readerState.prefersTwoColumnsInLandscape && isPad && isLandscape
+                let eta = currentETA
 
                 ZStack {
                     theme.backgroundColor
@@ -161,16 +162,16 @@ struct EPUBReaderView: View {
                             Spacer(minLength: 0)
                             ReaderDiscreteFooterBar(
                                 preferences: activeReadingPrefs,
-                                estimate: currentETA,
+                                estimate: eta,
                                 progressText: footerProgressText,
+                                leadingProgressLabel: readerState.metrics.compactFooterLabel,
+                                trailingProgressMetric: readerState.metrics.percentageText,
                                 textColor: glass.textPrimary,
                                 isHUDVisible: readerState.isHUDVisible,
                                 onCycleTap: {
                                     sessionTracker.registerActivity()
                                 }
                             )
-                            .lineLimit(1)
-                            .truncationMode(.tail)
                         }
                     }
 
@@ -204,7 +205,7 @@ struct EPUBReaderView: View {
                             dismissBookmarkToast()
                             actionMenuBook = liveBook
                         },
-                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: currentETA)
+                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta)
                     )
                     .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
@@ -230,7 +231,7 @@ struct EPUBReaderView: View {
                                         : (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden ? 46 : 32)
                                 )
                         }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
@@ -596,6 +597,7 @@ struct EPUBReaderView: View {
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(glass.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 8)
@@ -625,6 +627,7 @@ struct EPUBReaderView: View {
         }
         .padding(.trailing, 4)
         .readerGlassCapsule(.hud, palette: glass)
+        .padding(.horizontal, 16)
     }
 
     // MARK: - Pinch Font-Size Indicator Pill

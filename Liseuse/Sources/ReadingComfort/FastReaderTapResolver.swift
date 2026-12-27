@@ -42,7 +42,7 @@ final class FastReaderTapResolver {
     init(
         doubleTapWindow: TimeInterval = FastReaderTapConstants.doubleTapWindow,
         maxDoubleTapDistance: CGFloat = FastReaderTapConstants.maxDoubleTapDistance,
-        nowProvider: @escaping NowProvider = { CACurrentMediaTime() },
+        nowProvider: NowProvider? = nil,
         scheduleProvider: ScheduleProvider? = nil
     ) {
         _ = scheduleProvider
@@ -52,7 +52,7 @@ final class FastReaderTapResolver {
         self.maxDoubleTapDistance = maxDoubleTapDistance.isFinite
             ? max(0, maxDoubleTapDistance)
             : FastReaderTapConstants.maxDoubleTapDistance
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? { CACurrentMediaTime() }
     }
 
     /// Resolves a completed tap at `point` inside a reader view of width `containerWidth`

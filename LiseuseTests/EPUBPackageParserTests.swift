@@ -270,6 +270,143 @@ final class EPUBPackageParserTests: XCTestCase {
         XCTAssertEqual(package.chapters[4].title, "Dédicace")
     }
 
+    func testSelfClosingHeadingTagDoesNotPolluteExtractedChapterTitle() throws {
+        let ch1XHTML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title>Mon Livre</title></head>
+          <body>
+            <h1 class="spacer"/>
+            <p>Texte décoratif intermédiaire</p>
+            <h1>Chapitre 1</h1>
+            <p>Début du récit.</p>
+          </body>
+        </html>
+        """
+
+        let ch2XHTML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title/><title>Mon Livre</title></head>
+          <body>
+            <h2 class="ornament"/>
+            <p>Bruit avant sous-titre</p>
+            <h2>Section II</h2>
+            <p>Suite du récit.</p>
+          </body>
+        </html>
+        """
+
+        let opfXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Mon Livre</dc:title>
+            <dc:creator>Auteur</dc:creator>
+          </metadata>
+          <manifest>
+            <item id="c1" href="text/s01.xhtml" media-type="application/xhtml+xml"/>
+            <item id="c2" href="text/s02.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="c1"/>
+            <itemref idref="c2"/>
+          </spine>
+        </package>
+        """
+
+        let entries: [EPUBTestFixture.ArchiveEntrySpec] = [
+            .init(path: "mimetype", data: Data("application/epub+zip".utf8), compressionMethod: 0),
+            .init(
+                path: "META-INF/container.xml",
+                data: Data("""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.utf8),
+                compressionMethod: 8
+            ),
+            .init(path: "OEBPS/content.opf", data: Data(opfXML.utf8), compressionMethod: 8),
+            .init(path: "OEBPS/text/s01.xhtml", data: Data(ch1XHTML.utf8), compressionMethod: 8),
+            .init(path: "OEBPS/text/s02.xhtml", data: Data(ch2XHTML.utf8), compressionMethod: 8)
+        ]
+
+        let epubData = EPUBTestFixture.makeZIP(entries: entries)
+        let (package, _) = try EPUBPackageParser.parse(data: epubData)
+
+        XCTAssertEqual(package.chapters.count, 2)
+        XCTAssertEqual(package.chapters[0].title, "Chapitre 1")
+        XCTAssertEqual(package.chapters[1].title, "Section II")
+    }
+
+    func testTOCLessEPUBWithBookTitleInChapterHeadFallsBackToChapterNumberInOutline() throws {
+        let ch1XHTML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title>Les Misérables</title></head>
+          <body><p>En 1815, M. Charles-François-Bienvenu Myriel était évêque de Digne.</p></body>
+        </html>
+        """
+
+        let ch2XHTML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title>les misérables</title></head>
+          <body><p>Suite de l'histoire.</p></body>
+        </html>
+        """
+
+        let opfXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Les Misérables</dc:title>
+            <dc:creator>Victor Hugo</dc:creator>
+          </metadata>
+          <manifest>
+            <item id="s1" href="text/part01.xhtml" media-type="application/xhtml+xml"/>
+            <item id="s2" href="text/part02.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine>
+            <itemref idref="s1"/>
+            <itemref idref="s2"/>
+          </spine>
+        </package>
+        """
+
+        let entries: [EPUBTestFixture.ArchiveEntrySpec] = [
+            .init(path: "mimetype", data: Data("application/epub+zip".utf8), compressionMethod: 0),
+            .init(
+                path: "META-INF/container.xml",
+                data: Data("""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.utf8),
+                compressionMethod: 8
+            ),
+            .init(path: "OEBPS/content.opf", data: Data(opfXML.utf8), compressionMethod: 8),
+            .init(path: "OEBPS/text/part01.xhtml", data: Data(ch1XHTML.utf8), compressionMethod: 8),
+            .init(path: "OEBPS/text/part02.xhtml", data: Data(ch2XHTML.utf8), compressionMethod: 8)
+        ]
+
+        let epubData = EPUBTestFixture.makeZIP(entries: entries)
+        let (package, _) = try EPUBPackageParser.parse(data: epubData)
+
+        XCTAssertEqual(package.chapters.count, 2)
+        XCTAssertNil(package.chapters[0].title)
+        XCTAssertNil(package.chapters[1].title)
+        XCTAssertEqual(package.outline.count, 2)
+        XCTAssertEqual(package.outline[0].title, "Chapitre 1")
+        XCTAssertEqual(package.outline[1].title, "Chapitre 2")
+    }
+
     // MARK: - 3. Relative Path Resolution & Anti-Path-Traversal
 
     func testResolveRelativeArchivePathAndAntiTraversal() {

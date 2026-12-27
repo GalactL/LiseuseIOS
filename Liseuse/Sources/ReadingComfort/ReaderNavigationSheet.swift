@@ -30,6 +30,12 @@ struct ReaderNavigationSheet: View {
     let onDeleteBookmark: (UUID) -> Void
     let appliesEyeProtectionOverlay: Bool
 
+    private static let bookmarkDateStyle = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        .locale(Locale(identifier: "fr_FR"))
+
+    private let flattenedOutline: [ReaderOutlineItem]
+    private let activeOutlineItemID: String?
+
     @State private var selectedTab: ReaderNavigationTab
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,6 +67,15 @@ struct ReaderNavigationSheet: View {
         self.onSelectBookmark = onSelectBookmark
         self.onDeleteBookmark = onDeleteBookmark
         self.appliesEyeProtectionOverlay = appliesEyeProtectionOverlay
+
+        let flattened = ReaderOutlineItem.flatten(outlineItems)
+        self.flattenedOutline = flattened
+        self.activeOutlineItemID = Self.computeActiveOutlineItemID(
+            in: flattened,
+            bookFormat: bookFormat,
+            currentPDFPageIndex: currentPDFPageIndex,
+            currentEPUBChapterIndex: currentEPUBChapterIndex
+        )
     }
 
     private var glass: ReaderGlassPalette {
@@ -76,12 +91,12 @@ struct ReaderNavigationSheet: View {
         glass.accentFill.opacity(glass.isDark ? 0.18 : 0.11)
     }
 
-    private var flattenedOutline: [ReaderOutlineItem] {
-        ReaderOutlineItem.flatten(outlineItems)
-    }
-
-    private var activeOutlineItemID: String? {
-        let items = flattenedOutline
+    private static func computeActiveOutlineItemID(
+        in items: [ReaderOutlineItem],
+        bookFormat: BookFormat,
+        currentPDFPageIndex: Int?,
+        currentEPUBChapterIndex: Int?
+    ) -> String? {
         guard !items.isEmpty else {
             return nil
         }
@@ -448,10 +463,7 @@ struct ReaderNavigationSheet: View {
     }
 
     private func formattedBookmarkDate(_ date: Date) -> String {
-        date.formatted(
-            Date.FormatStyle(date: .abbreviated, time: .shortened)
-                .locale(Locale(identifier: "fr_FR"))
-        )
+        date.formatted(Self.bookmarkDateStyle)
     }
 
     // MARK: - Empty State

@@ -26,6 +26,7 @@ struct PDFReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
+    @State private var hudBottomBarHeight: CGFloat = 136
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -97,20 +98,24 @@ struct PDFReaderView: View {
         #endif
     }
 
+    private var hudBottomClearance: CGFloat {
+        max(148, hudBottomBarHeight + 16)
+    }
+
     private var zoomResetBottomPadding: CGFloat {
-        readerState.isHUDVisible ? 132 : 28
+        readerState.isHUDVisible ? hudBottomClearance : 28
     }
 
     private var bookmarkToastBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return readerState.isZoomed ? 186 : 132
+            return readerState.isZoomed ? (hudBottomClearance + 54) : hudBottomClearance
         }
         return readerState.isZoomed ? 82 : 32
     }
 
     private var jumpBackBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return readerState.isZoomed ? 186 : 132
+            return readerState.isZoomed ? (hudBottomClearance + 54) : hudBottomClearance
         }
         if readerState.isZoomed {
             return 82
@@ -178,6 +183,8 @@ struct PDFReaderView: View {
                             preferences: activeReadingPrefs,
                             estimate: eta,
                             progressText: footerProgressText,
+                            leadingProgressLabel: "p. \(readerState.metrics.displayPageNumber) / \(readerState.metrics.pageCount)",
+                            trailingProgressMetric: readerState.metrics.percentageText,
                             textColor: glass.textPrimary,
                             isHUDVisible: readerState.isHUDVisible || readerState.isZoomed,
                             onCycleTap: {
@@ -220,7 +227,12 @@ struct PDFReaderView: View {
                             actionMenuBook = liveBook
                         }
                     },
-                    remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta)
+                    remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                    onBottomBarHeightChange: { newHeight in
+                        if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                            hudBottomBarHeight = newHeight
+                        }
+                    }
                 )
                 .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
@@ -586,6 +598,7 @@ struct PDFReaderView: View {
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(glass.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 8)
@@ -615,6 +628,7 @@ struct PDFReaderView: View {
         }
         .padding(.trailing, 4)
         .readerGlassCapsule(.hud, palette: glass)
+        .padding(.horizontal, 16)
     }
 
     private var zoomResetPill: some View {
