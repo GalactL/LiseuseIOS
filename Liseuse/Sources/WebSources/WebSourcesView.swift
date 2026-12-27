@@ -17,11 +17,9 @@ struct WebSourcesView: View {
 
     init(
         store: WebSourcesStore,
-        onOpenSettings: (() -> Void)? = nil,
         scrollToTopTrigger: Int = 0
     ) {
         self._store = Bindable(wrappedValue: store)
-        _ = onOpenSettings
         self.scrollToTopTrigger = scrollToTopTrigger
     }
 

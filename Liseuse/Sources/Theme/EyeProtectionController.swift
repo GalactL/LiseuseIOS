@@ -88,6 +88,13 @@ final class EyeProtectionController {
         func cancel() {
             replace(with: nil)
         }
+
+        func hasActiveTask() -> Bool {
+            lock.lock()
+            let active = task != nil && !(task?.isCancelled ?? true)
+            lock.unlock()
+            return active
+        }
     }
 
     static let minIntensity: Double = 0.10
@@ -112,9 +119,13 @@ final class EyeProtectionController {
     @ObservationIgnored private let nowProvider: @Sendable () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let evaluationTaskBox = EvaluationTaskBox()
+    @ObservationIgnored private var isPeriodicEvaluationRequested: Bool = false
 
     var isEnabled: Bool {
         didSet {
+            guard isEnabled != oldValue else {
+                return
+            }
             userDefaults.set(isEnabled, forKey: Self.isEnabledKey)
         }
     }
@@ -126,14 +137,21 @@ final class EyeProtectionController {
                 intensity = clamped
                 return
             }
+            guard clamped != oldValue else {
+                return
+            }
             userDefaults.set(clamped, forKey: Self.intensityKey)
         }
     }
 
     var isScheduleEnabled: Bool {
         didSet {
+            guard isScheduleEnabled != oldValue else {
+                return
+            }
             userDefaults.set(isScheduleEnabled, forKey: Self.isScheduleEnabledKey)
             evaluateSchedule()
+            syncPeriodicEvaluationTask()
         }
     }
 
@@ -142,6 +160,9 @@ final class EyeProtectionController {
             let clamped = EyeProtectionSchedule.clampMinutes(scheduleStartMinutes)
             if clamped != scheduleStartMinutes {
                 scheduleStartMinutes = clamped
+                return
+            }
+            guard clamped != oldValue else {
                 return
             }
             userDefaults.set(clamped, forKey: Self.scheduleStartMinutesKey)
@@ -154,6 +175,9 @@ final class EyeProtectionController {
             let clamped = EyeProtectionSchedule.clampMinutes(scheduleEndMinutes)
             if clamped != scheduleEndMinutes {
                 scheduleEndMinutes = clamped
+                return
+            }
+            guard clamped != oldValue else {
                 return
             }
             userDefaults.set(clamped, forKey: Self.scheduleEndMinutesKey)
@@ -223,11 +247,31 @@ final class EyeProtectionController {
 
     func evaluateSchedule(at date: Date? = nil) {
         let referenceDate = date ?? nowProvider()
-        isScheduleCurrentlyActive = schedule.isActive(at: referenceDate, calendar: calendar)
+        let newActive = schedule.isActive(at: referenceDate, calendar: calendar)
+        if isScheduleCurrentlyActive != newActive {
+            isScheduleCurrentlyActive = newActive
+        }
     }
 
     func startPeriodicEvaluation() {
+        isPeriodicEvaluationRequested = true
         evaluateSchedule()
+        syncPeriodicEvaluationTask()
+    }
+
+    func stopPeriodicEvaluation() {
+        isPeriodicEvaluationRequested = false
+        evaluationTaskBox.cancel()
+    }
+
+    private func syncPeriodicEvaluationTask() {
+        guard isPeriodicEvaluationRequested, isScheduleEnabled else {
+            evaluationTaskBox.cancel()
+            return
+        }
+        guard !evaluationTaskBox.hasActiveTask() else {
+            return
+        }
         let task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -238,10 +282,6 @@ final class EyeProtectionController {
             }
         }
         evaluationTaskBox.replace(with: task)
-    }
-
-    func stopPeriodicEvaluation() {
-        evaluationTaskBox.cancel()
     }
 }
 
@@ -314,7 +354,10 @@ struct EyeProtectionControlSection: View {
                 EyeProtectionSchedule.date(fromMinutes: controller.scheduleStartMinutes)
             },
             set: { newDate in
-                controller.scheduleStartMinutes = EyeProtectionSchedule.minutes(from: newDate)
+                let minutes = EyeProtectionSchedule.minutes(from: newDate)
+                if controller.scheduleStartMinutes != minutes {
+                    controller.scheduleStartMinutes = minutes
+                }
             }
         )
     }
@@ -325,7 +368,10 @@ struct EyeProtectionControlSection: View {
                 EyeProtectionSchedule.date(fromMinutes: controller.scheduleEndMinutes)
             },
             set: { newDate in
-                controller.scheduleEndMinutes = EyeProtectionSchedule.minutes(from: newDate)
+                let minutes = EyeProtectionSchedule.minutes(from: newDate)
+                if controller.scheduleEndMinutes != minutes {
+                    controller.scheduleEndMinutes = minutes
+                }
             }
         )
     }

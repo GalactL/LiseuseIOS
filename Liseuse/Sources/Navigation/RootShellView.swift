@@ -78,6 +78,24 @@ struct TabSwipeExclusionRectsPreferenceKey: PreferenceKey {
     }
 }
 
+/// Non-observed storage for per-section horizontal swipe exclusion rects.
+/// Mutating this plain reference type avoids invalidating `RootShellView.body`
+/// when vertical scrolling updates `TabSwipeExclusionRectsPreferenceKey` at 120 Hz.
+@MainActor
+final class TabSwipeExclusionRegistry {
+    private var rectsBySection: [AppSection: [CGRect]] = [:]
+
+    func update(_ rects: [CGRect], for section: AppSection) {
+        if rectsBySection[section] != rects {
+            rectsBySection[section] = rects
+        }
+    }
+
+    func rects(for section: AppSection) -> [CGRect] {
+        rectsBySection[section] ?? []
+    }
+}
+
 extension View {
     /// Marks a horizontally scrollable region (such as filter chips) so drags starting inside it
     /// do not trigger the root horizontal tab swipe.
@@ -122,10 +140,10 @@ struct RootShellView: View {
     @State private var lastSlideEndedAt: TimeInterval? = nil
     @State private var isPostSlideCooldownActive: Bool = false
     @State private var slideCooldownTask: Task<Void, Never>? = nil
-    @State private var swipeExclusionRectsBySection: [AppSection: [CGRect]] = [:]
+    @State private var exclusionRegistry = TabSwipeExclusionRegistry()
 
     // Bottom glass capsule finger-scrubbing & elastic tap bloom state
-    @State private var tabBarScrubProgress: CGFloat? = nil
+    @State private var isTabBarScrubbing: Bool = false
     @State private var bubbleTapPulse: Bool = false
     @State private var tapPulseTask: Task<Void, Never>? = nil
 
@@ -238,12 +256,8 @@ struct RootShellView: View {
         shouldShowFloatingTabBar
     }
 
-    private var activeExclusionRects: [CGRect] {
-        swipeExclusionRectsBySection[activeSelection.wrappedValue] ?? []
-    }
-
     private var isContentInteractionBlocked: Bool {
-        if isPagerDragging || isPagerDecelerating || tabBarScrubProgress != nil {
+        if isPagerDragging || isPagerDecelerating || isTabBarScrubbing {
             return true
         }
         guard isPostSlideCooldownActive else {
@@ -252,7 +266,7 @@ struct RootShellView: View {
         return TabSwipeInvincibilityPolicy.isInteractionBlocked(
             isDragging: isPagerDragging,
             isDecelerating: isPagerDecelerating,
-            isScrubbing: tabBarScrubProgress != nil,
+            isScrubbing: isTabBarScrubbing,
             lastSlideEndedAt: lastSlideEndedAt,
             now: CACurrentMediaTime()
         )
@@ -278,19 +292,20 @@ struct RootShellView: View {
                         isReducedGlass: isReducedGlass,
                         reduceMotion: reduceMotion,
                         pagerLiveProgress: pagerLiveProgress,
-                        tabBarScrubProgress: $tabBarScrubProgress,
                         bubbleTapPulse: bubbleTapPulse,
                         onScrubBegan: {
                             dismissActiveKeyboard()
                             cancelSlideCooldown()
+                            isTabBarScrubbing = true
                             pagerLiveProgress.interactiveProgress = nil
                             isPagerDecelerating = false
                         },
                         onScrubEnded: { targetSection in
+                            isTabBarScrubbing = false
                             beginSlideInvincibilityCooldown()
                             let commitBlock = {
                                 activeSelection.wrappedValue = targetSection
-                                tabBarScrubProgress = nil
+                                pagerLiveProgress.setScrubProgress(nil)
                             }
                             if reduceMotion {
                                 withAnimation(.easeInOut(duration: 0.16)) {
@@ -382,13 +397,18 @@ struct RootShellView: View {
     // MARK: - Persistent Mounted Swipeable Tabs
 
     private var swipeableTabContainer: some View {
-        NativeTabPagerView(
+        let registry = exclusionRegistry
+        let selectionBinding = activeSelection
+
+        return NativeTabPagerView(
             pageCount: sections.count,
             selectedIndex: selectedIndex,
-            scrubProgress: tabBarScrubProgress,
+            isScrubbing: isTabBarScrubbing,
             isSwipeEnabled: isTabSwipeAllowed,
             isContentInteractionBlocked: isContentInteractionBlocked,
-            exclusionRects: activeExclusionRects,
+            exclusionRectsProvider: {
+                registry.rects(for: selectionBinding.wrappedValue)
+            },
             reduceMotion: reduceMotion,
             liveProgress: pagerLiveProgress,
             onCommittedIndexChanged: { index in
@@ -466,11 +486,9 @@ struct RootShellView: View {
         .tint(palette.accentFill)
         .coordinateSpace(RootTabCoordinateSpace.space)
         .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
-            if swipeExclusionRectsBySection[section] != rects {
-                swipeExclusionRectsBySection[section] = rects
-            }
+            exclusionRegistry.update(rects, for: section)
         }
-        .allowsHitTesting(isSelected && !isContentInteractionBlocked)
+        .allowsHitTesting(isSelected)
         .accessibilityHidden(!isSelected)
     }
 
@@ -518,14 +536,14 @@ struct RootShellView: View {
             let stillBlocked = TabSwipeInvincibilityPolicy.isInteractionBlocked(
                 isDragging: isPagerDragging,
                 isDecelerating: isPagerDecelerating,
-                isScrubbing: tabBarScrubProgress != nil,
+                isScrubbing: isTabBarScrubbing,
                 lastSlideEndedAt: lastSlideEndedAt,
                 now: CACurrentMediaTime()
             )
             if !stillBlocked {
                 isPostSlideCooldownActive = false
                 slideCooldownTask = nil
-            } else if !isPagerDragging && !isPagerDecelerating && tabBarScrubProgress == nil {
+            } else if !isPagerDragging && !isPagerDecelerating && !isTabBarScrubbing {
                 let extraRemaining = TabSwipeInvincibilityPolicy.remainingCooldown(
                     lastSlideEndedAt: lastSlideEndedAt,
                     now: CACurrentMediaTime()
@@ -561,12 +579,13 @@ struct RootShellView: View {
     }
 
     private func resetCancelledScrub() {
-        let wasScrubbing = tabBarScrubProgress != nil
+        let wasScrubbing = isTabBarScrubbing || pagerLiveProgress.scrubProgress != nil
+        isTabBarScrubbing = false
         if reduceMotion {
-            tabBarScrubProgress = nil
+            pagerLiveProgress.setScrubProgress(nil)
         } else {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                tabBarScrubProgress = nil
+                pagerLiveProgress.setScrubProgress(nil)
             }
         }
         if wasScrubbing {
@@ -640,8 +659,9 @@ struct RootShellView: View {
 
 // MARK: - Isolated 120 Hz Liquid Glass Floating Tab Bar
 
-/// Dedicated leaf view that directly observes `TabPagerLiveProgress.interactiveProgress`,
-/// isolating 120 Hz horizontal swipe updates from `RootShellView.body` and `NativeTabPagerView`.
+/// Dedicated leaf view that directly observes `TabPagerLiveProgress` (`interactiveProgress`
+/// and `scrubProgress`), isolating 120 Hz horizontal swipe and bottom-bar scrub updates from
+/// `RootShellView.body` and `NativeTabPagerView`.
 @MainActor
 private struct FloatingLiquidGlassTabBar: View {
     let sections: [AppSection]
@@ -652,21 +672,20 @@ private struct FloatingLiquidGlassTabBar: View {
     let isReducedGlass: Bool
     let reduceMotion: Bool
     let pagerLiveProgress: TabPagerLiveProgress
-    @Binding var tabBarScrubProgress: CGFloat?
     let bubbleTapPulse: Bool
     let onScrubBegan: () -> Void
     let onScrubEnded: (AppSection) -> Void
     let onScrubCancelled: () -> Void
     let onDirectTap: (AppSection) -> Void
 
-    @State private var measuredBarWidth: CGFloat = 340
+    @State private var measuredBarWidth: CGFloat = 0
     @State private var lastScrubHapticIndex: Int? = nil
     @State private var lastScrubEndedAt: TimeInterval = 0
     @GestureState private var isTabBarScrubActive: Bool = false
     @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
 
     private var effectiveBubbleProgress: CGFloat {
-        let raw = tabBarScrubProgress ?? pagerLiveProgress.interactiveProgress ?? CGFloat(selectedIndex)
+        let raw = pagerLiveProgress.scrubProgress ?? pagerLiveProgress.interactiveProgress ?? CGFloat(selectedIndex)
         let maxIndex = CGFloat(max(0, sections.count - 1))
         return min(max(raw, 0), maxIndex)
     }
@@ -678,17 +697,10 @@ private struct FloatingLiquidGlassTabBar: View {
     var body: some View {
         let innerPadding: CGFloat = 4
         let slotSpacing: CGFloat = 2
-        let isInteracting = pagerLiveProgress.interactiveProgress != nil || tabBarScrubProgress != nil
+        let isInteracting = pagerLiveProgress.interactiveProgress != nil || pagerLiveProgress.scrubProgress != nil
         let bubbleProgress = effectiveBubbleProgress
         let highlightedIndex = highlightedTabIndex
-        let barWidth = max(measuredBarWidth, 1)
-        let slotWidth = max(
-            0,
-            (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
-                / CGFloat(max(1, sections.count))
-        )
         let bubbleHeight = max(0, LiquidGlassRadii.tabBarHeight - (innerPadding * 2))
-        let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
         let bubbleAnimation: Animation? = {
             if isInteracting {
                 return nil
@@ -699,15 +711,6 @@ private struct FloatingLiquidGlassTabBar: View {
         }()
 
         ZStack(alignment: .leading) {
-            floatingGlassBubble(
-                width: slotWidth,
-                height: bubbleHeight,
-                isInteracting: isInteracting
-            )
-            .offset(x: bubbleOffsetX)
-            .animation(bubbleAnimation, value: bubbleProgress)
-            .allowsHitTesting(false)
-
             HStack(spacing: slotSpacing) {
                 ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                     floatingTabButton(
@@ -721,20 +724,43 @@ private struct FloatingLiquidGlassTabBar: View {
         }
         .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
         .frame(height: LiquidGlassRadii.tabBarHeight)
+        .background {
+            GeometryReader { proxy in
+                let actualBarWidth = max(proxy.size.width, 1)
+                let slotWidth = max(
+                    0,
+                    (actualBarWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
+                        / CGFloat(max(1, sections.count))
+                )
+                let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+
+                ZStack(alignment: .leading) {
+                    floatingGlassBubble(
+                        width: slotWidth,
+                        height: bubbleHeight,
+                        isInteracting: isInteracting
+                    )
+                    .offset(x: bubbleOffsetX)
+                    .animation(bubbleAnimation, value: bubbleProgress)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            }
+            .allowsHitTesting(false)
+        }
         .contentShape(Capsule(style: .continuous))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-            if newWidth > 0 {
+            if newWidth > 0 && abs(measuredBarWidth - newWidth) > 0.5 {
                 measuredBarWidth = newWidth
             }
         }
         .simultaneousGesture(
-            tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
+            tabBarScrubGesture(barWidth: max(measuredBarWidth, 1), innerPadding: innerPadding)
         )
         .liquidGlassCapsule(.nav, palette: palette, interactive: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Navigation principale")
         .onChange(of: isTabBarScrubActive) { _, isActive in
-            if !isActive && tabBarScrubProgress != nil {
+            if !isActive && pagerLiveProgress.scrubProgress != nil {
                 lastScrubHapticIndex = nil
                 onScrubCancelled()
             }
@@ -748,18 +774,12 @@ private struct FloatingLiquidGlassTabBar: View {
     ) -> some View {
         let isElevated = isInteracting || bubbleTapPulse
         let pillShape = Capsule(style: .continuous)
-        let bubbleScale: CGFloat = {
-            if reduceMotion {
-                return 1.0
-            }
-            if bubbleTapPulse {
-                return 1.10
-            }
-            if isInteracting {
-                return 1.06
-            }
-            return 1.0
-        }()
+        let bubbleScaleX: CGFloat = reduceMotion
+            ? 1.0
+            : (bubbleTapPulse ? 1.04 : (isInteracting ? 1.03 : 1.0))
+        let bubbleScaleY: CGFloat = reduceMotion
+            ? 1.0
+            : (bubbleTapPulse ? 1.08 : (isInteracting ? 1.05 : 1.0))
 
         return ZStack {
             if isReducedGlass {
@@ -813,12 +833,12 @@ private struct FloatingLiquidGlassTabBar: View {
             y: (!isReducedGlass && isElevated) ? 2 : 0
         )
         .frame(width: width, height: height)
-        .scaleEffect(bubbleScale)
+        .scaleEffect(x: bubbleScaleX, y: bubbleScaleY)
         .animation(
             reduceMotion
                 ? nil
                 : .spring(response: 0.28, dampingFraction: 0.68),
-            value: bubbleScale
+            value: bubbleScaleY
         )
     }
 
@@ -838,13 +858,13 @@ private struct FloatingLiquidGlassTabBar: View {
                 )
                 let nearest = TabSwipeEngine.nearestIndex(for: progress, tabCount: sections.count)
 
-                if tabBarScrubProgress == nil {
+                if pagerLiveProgress.scrubProgress == nil {
                     onScrubBegan()
                     selectionFeedbackGenerator.prepare()
                     lastScrubHapticIndex = selectedIndex
                 }
 
-                tabBarScrubProgress = progress
+                pagerLiveProgress.setScrubProgress(progress)
 
                 if nearest != lastScrubHapticIndex {
                     selectionFeedbackGenerator.selectionChanged()
@@ -907,5 +927,8 @@ private struct FloatingLiquidGlassTabBar: View {
         .buttonStyle(.plain)
         .accessibilityLabel(section.title)
         .accessibilityAddTraits(isCommittedSelection ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer {
+            Label(section.title, systemImage: section.systemImage)
+        }
     }
 }

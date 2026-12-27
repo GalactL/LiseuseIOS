@@ -216,17 +216,31 @@ enum TabSwipeInvincibilityPolicy: Sendable {
     }
 }
 
-/// Isolated 120 Hz observable channel for live horizontal tab-pager drag progress.
+/// Isolated 120 Hz observable channel for live horizontal tab-pager drag and bottom-bar scrub progress.
 ///
-/// Updating `interactiveProgress` notifies only views that read this property (such as the
-/// floating glass tab pill) without invalidating `RootShellView.body` on every scroll frame.
+/// Updating `interactiveProgress` or `scrubProgress` notifies only views that read these properties
+/// (such as the floating glass tab pill) without invalidating `RootShellView.body` on every frame.
 @MainActor
 @Observable
 final class TabPagerLiveProgress {
     var interactiveProgress: CGFloat?
+    var scrubProgress: CGFloat?
+    @ObservationIgnored var onLiveScrubChanged: ((CGFloat?) -> Void)?
 
-    init(interactiveProgress: CGFloat? = nil) {
+    init(
+        interactiveProgress: CGFloat? = nil,
+        scrubProgress: CGFloat? = nil
+    ) {
         self.interactiveProgress = interactiveProgress
+        self.scrubProgress = scrubProgress
+    }
+
+    func setScrubProgress(_ progress: CGFloat?) {
+        guard scrubProgress != progress else {
+            return
+        }
+        scrubProgress = progress
+        onLiveScrubChanged?(progress)
     }
 }
 

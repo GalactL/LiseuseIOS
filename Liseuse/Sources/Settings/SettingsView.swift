@@ -14,6 +14,7 @@ struct SettingsView: View {
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
     @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
@@ -223,7 +224,8 @@ struct SettingsView: View {
     }
 
     private var backgroundPresetPicker: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+        let columnCount = dynamicTypeSize.isAccessibilitySize ? 2 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount)
 
         return VStack(alignment: .leading, spacing: 10) {
             Text("Couleur de fond")

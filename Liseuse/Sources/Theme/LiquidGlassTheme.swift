@@ -961,13 +961,18 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
             ?? systemReduceTransparency
     }
 
+    private var reducedGlassHeaderBackground: Color {
+        appearanceStore?.backgroundPreset.color(for: palette.mode)
+            ?? palette.reducedTransparencyNavBg
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content
                 .toolbarBackground(
-                    palette.reducedTransparencyNavBg,
+                    reducedGlassHeaderBackground,
                     for: .navigationBar
                 )
                 .toolbarBackgroundVisibility(
@@ -978,7 +983,7 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
             content
                 .toolbarBackground(
                     isReducedGlass
-                        ? AnyShapeStyle(palette.reducedTransparencyNavBg)
+                        ? AnyShapeStyle(reducedGlassHeaderBackground)
                         : AnyShapeStyle(.ultraThinMaterial),
                     for: .navigationBar
                 )
@@ -991,7 +996,7 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
         content
             .toolbarBackground(
                 isReducedGlass
-                    ? AnyShapeStyle(palette.reducedTransparencyNavBg)
+                    ? AnyShapeStyle(reducedGlassHeaderBackground)
                     : AnyShapeStyle(.ultraThinMaterial),
                 for: .navigationBar
             )

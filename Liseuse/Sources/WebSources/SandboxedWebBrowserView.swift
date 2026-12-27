@@ -559,6 +559,7 @@ struct SandboxedWebBrowserView: View {
         .padding(.vertical, 4)
         .background {
             barSurfaceBackground(tint: palette.glassNavTint, reduced: palette.reducedTransparencyNavBg)
+                .ignoresSafeArea(edges: .bottom)
         }
         .overlay(alignment: .top) {
             Rectangle()
