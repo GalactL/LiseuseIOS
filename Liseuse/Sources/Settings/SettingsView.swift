@@ -88,41 +88,40 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
 
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("scroll-top-anchor")
-
-                        VStack(alignment: .leading, spacing: 24) {
-                            appearanceSection
-                            readingSection
-                            publicSourcesSection
-                            authorizedSourcesSection
-                            securitySection
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, tabBarScrollClearance)
-                        .frame(maxWidth: 720)
-                        .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 24) {
+                        appearanceSection
+                        readingSection
+                        publicSourcesSection
+                        authorizedSourcesSection
+                        securitySection
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, tabBarScrollClearance)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
                 }
-                .onChange(of: scrollToTopTrigger) { _, _ in
-                    if reduceMotion {
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.clear)
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
                         scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.28)) {
-                            scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                        }
                     }
                 }
             }
         }
+        .background(Color.clear)
         .navigationTitle(AppSection.reglages.title)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: SettingsNavigationRoute.self) { route in
@@ -130,9 +129,6 @@ struct SettingsView: View {
             case .authorizedSources:
                 AuthorizedSourcesSettingsView(store: webSourcesStore)
             }
-        }
-        .onAppear {
-            webSourcesStore.reload()
         }
         .alert("Action impossible", isPresented: isErrorAlertPresented) {
             Button("OK", role: .cancel) {
@@ -188,9 +184,9 @@ struct SettingsView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.textPrimary)
                         .tint(palette.accentFill)
-                        .accessibilityHint("Active des surfaces plus sobres avec moins d'effets de transparence")
+                        .accessibilityHint("Remplace les surfaces translucides Liquid Glass par des fonds opaques et mats")
 
-                    Text("Allège la transparence et les reflets de verre pour un rendu plus sobre et plus fluide sur les iPhone plus anciens.")
+                    Text("Remplace la transparence et les reflets Liquid Glass par des surfaces opaques mates pour un rendu plus sobre et plus fluide.")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -243,7 +239,11 @@ struct SettingsView: View {
                 if isSelected {
                     let pillShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
                     pillShape
-                        .fill(palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
+                        .fill(
+                            isReducedGlass
+                                ? palette.reducedTransparencyActivePillBg
+                                : (palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
+                        )
                         .overlay(
                             pillShape
                                 .strokeBorder(
@@ -263,7 +263,7 @@ struct SettingsView: View {
                                 )
                         )
                         .shadow(
-                            color: palette.shadowColor.opacity(isReducedGlass ? 0.35 : 0.65),
+                            color: palette.shadowColor.opacity(isReducedGlass ? 0.30 : 0.65),
                             radius: isReducedGlass ? 2 : 4,
                             x: 0,
                             y: isReducedGlass ? 1 : 2
