@@ -161,7 +161,7 @@ struct LiquidGlassPalette: Equatable, Sendable {
         haloBlue: hexColor(0x2F8CFF, opacity: 0.44),
         haloWarm: hexColor(0x8B6FF8, opacity: 0.36),
         haloAccent: hexColor(0x30C5FF, opacity: 0.34),
-        glassTint: srgbColor(255, 255, 255, opacity: 0.14),
+        glassTint: srgbColor(255, 255, 255, opacity: 0.12),
         glassElevatedTint: hexColor(0xFFFFFF, opacity: 0.30),
         glassNavTint: hexColor(0xFAFCFF, opacity: 0.26),
         glassSubtleBg: hexColor(0x1C1C1E, opacity: 0.055),
@@ -210,7 +210,7 @@ struct LiquidGlassPalette: Equatable, Sendable {
         haloBlue: hexColor(0x1D7AFC, opacity: 0.48),
         haloWarm: hexColor(0x6E56F5, opacity: 0.38),
         haloAccent: hexColor(0x00B8E6, opacity: 0.30),
-        glassTint: srgbColor(36, 42, 56, opacity: 0.18),
+        glassTint: srgbColor(36, 42, 56, opacity: 0.16),
         glassElevatedTint: srgbColor(30, 36, 50, opacity: 0.32),
         glassNavTint: srgbColor(24, 30, 44, opacity: 0.28),
         glassSubtleBg: srgbColor(255, 255, 255, opacity: 0.08),
@@ -412,25 +412,24 @@ struct LiquidGlassCanvasBackground: View {
                         endPoint: .bottomTrailing
                     )
                     RadialGradient(
-                        colors: [palette.haloBlue, .clear],
+                        colors: [palette.haloBlue, palette.haloBlue.opacity(0)],
                         center: UnitPoint(x: 0.14, y: -0.02),
                         startRadius: 12,
                         endRadius: 420
                     )
                     RadialGradient(
-                        colors: [palette.haloWarm, .clear],
+                        colors: [palette.haloWarm, palette.haloWarm.opacity(0)],
                         center: UnitPoint(x: 0.92, y: 0.20),
                         startRadius: 12,
                         endRadius: 380
                     )
                     RadialGradient(
-                        colors: [palette.haloAccent, .clear],
+                        colors: [palette.haloAccent, palette.haloAccent.opacity(0)],
                         center: UnitPoint(x: 0.46, y: 0.98),
                         startRadius: 10,
                         endRadius: 360
                     )
                 }
-                .drawingGroup(opaque: true)
             }
         }
         .ignoresSafeArea()
@@ -479,12 +478,17 @@ enum LiquidGlassSurfaceTier: Equatable, Hashable, Sendable {
     case hud
     case sheet
 
-    /// Native iOS 26 `.glassEffect` applies across cards (non-interactive `.regular`) and
-    /// floating chrome roles, switching instantaneously to `.identity` + 100% solid opaque
-    /// matte surfaces when Reduced Glass is enabled.
+    /// Apple's authentic two-layer Liquid Glass hierarchy:
+    /// - Floating chrome roles (`.elevated`, `.nav`, `.floatingBar`, `.pill`, `.hud`, `.sheet`)
+    ///   use native iOS 26 `.glassEffect` (switching to `.identity` + 100% solid matte in Reduced Glass).
+    /// - Scrolling content cards (`.card`) use a crystal-clear translucent glass card surface
+    ///   beneath floating Liquid Glass chrome so atmospheric halos shine through without turning
+    ///   large cards into flat milky blocks.
     var usesNativeLiquidGlass: Bool {
         switch self {
-        case .card, .elevated, .nav, .floatingBar, .pill, .hud, .sheet:
+        case .card:
+            return false
+        case .elevated, .nav, .floatingBar, .pill, .hud, .sheet:
             return true
         }
     }
@@ -576,15 +580,19 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            nativeLiquidGlassBody(content)
-        } else {
+        if tier.usesNativeLiquidGlass {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                nativeLiquidGlassBody(content)
+            } else {
+                fallbackChromeGlassBody(content)
+            }
+            #else
             fallbackChromeGlassBody(content)
+            #endif
+        } else {
+            translucentCardBody(content)
         }
-        #else
-        fallbackChromeGlassBody(content)
-        #endif
     }
 
     #if compiler(>=6.2)
@@ -616,6 +624,54 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
             )
     }
     #endif
+
+    /// Crystal-clear translucent glass card beneath floating Liquid Glass chrome.
+    /// Switches cleanly to a 100% solid opaque matte card in Reduced Glass mode while
+    /// preserving a single structural view tree (and therefore SwiftUI view identity).
+    private func translucentCardBody(_ content: Content) -> some View {
+        content
+            .background {
+                if isReducedGlass {
+                    shape.fill(palette.reducedTransparencyCardBg)
+                } else {
+                    ZStack {
+                        shape.fill(Material.ultraThinMaterial)
+                        shape.fill(palette.glassTint)
+                    }
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                if isReducedGlass {
+                    shape
+                        .strokeBorder(palette.reducedTransparencyBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    ZStack {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.insetHighlightTop,
+                                    palette.glassBorder.opacity(0.45),
+                                    palette.insetHighlightTop.opacity(palette.isDark ? 0.10 : 0.25)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        shape.stroke(palette.glassOuterRim, lineWidth: 0.5)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .shadow(
+                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
+                radius: shadowRadius,
+                x: 0,
+                y: shadowYOffset
+            )
+    }
 
     /// Faithful iOS 18-25 translucent Liquid Glass fallback for floating chrome roles.
     private func fallbackChromeGlassBody(_ content: Content) -> some View {
@@ -652,7 +708,10 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
                         )
                         shape.strokeBorder(
                             LinearGradient(
-                                colors: [palette.insetHighlightTop, .clear],
+                                colors: [
+                                    palette.insetHighlightTop,
+                                    palette.insetHighlightTop.opacity(0)
+                                ],
                                 startPoint: .top,
                                 endPoint: .center
                             ),
@@ -934,7 +993,33 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
             ?? systemReduceTransparency
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .toolbarBackground(
+                    palette.reducedTransparencyNavBg,
+                    for: .navigationBar
+                )
+                .toolbarBackgroundVisibility(
+                    isReducedGlass ? .visible : .hidden,
+                    for: .navigationBar
+                )
+        } else {
+            content
+                .toolbarBackground(
+                    isReducedGlass
+                        ? AnyShapeStyle(palette.reducedTransparencyNavBg)
+                        : AnyShapeStyle(.ultraThinMaterial),
+                    for: .navigationBar
+                )
+                .toolbarBackgroundVisibility(
+                    isReducedGlass ? .visible : .automatic,
+                    for: .navigationBar
+                )
+        }
+        #else
         content
             .toolbarBackground(
                 isReducedGlass
@@ -946,6 +1031,7 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
                 isReducedGlass ? .visible : .automatic,
                 for: .navigationBar
             )
+        #endif
     }
 }
 
@@ -953,7 +1039,33 @@ private struct ReaderSheetScrollHeaderModifier: ViewModifier {
     let opaqueColor: Color
     let isReducedGlass: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .toolbarBackground(
+                    opaqueColor,
+                    for: .navigationBar
+                )
+                .toolbarBackgroundVisibility(
+                    isReducedGlass ? .visible : .hidden,
+                    for: .navigationBar
+                )
+        } else {
+            content
+                .toolbarBackground(
+                    isReducedGlass
+                        ? AnyShapeStyle(opaqueColor)
+                        : AnyShapeStyle(Material.ultraThinMaterial),
+                    for: .navigationBar
+                )
+                .toolbarBackgroundVisibility(
+                    isReducedGlass ? .visible : .automatic,
+                    for: .navigationBar
+                )
+        }
+        #else
         content
             .toolbarBackground(
                 isReducedGlass
@@ -965,6 +1077,7 @@ private struct ReaderSheetScrollHeaderModifier: ViewModifier {
                 isReducedGlass ? .visible : .automatic,
                 for: .navigationBar
             )
+        #endif
     }
 }
 
@@ -1058,8 +1171,10 @@ extension View {
         )
     }
 
-    /// Configures a frosted glass scrolling navigation bar header that switches automatically
-    /// to a solid opaque background when reduced glass or Reduce Transparency is active.
+    /// Configures a scrolling navigation bar header that stays natively transparent on iOS 26+
+    /// in Full Glass mode (letting Liquid Glass toolbar chrome float over canvas and content),
+    /// uses ultra-thin material on iOS 18-25, and switches cleanly to a solid opaque background
+    /// when Reduced Glass or Reduce Transparency is active.
     func liquidGlassScrollHeader(palette: LiquidGlassPalette) -> some View {
         modifier(LiquidGlassScrollHeaderModifier(palette: palette))
     }

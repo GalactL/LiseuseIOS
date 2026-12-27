@@ -635,10 +635,54 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     private func configureHostedNavigationControllers(isSwipeEnabled: Bool) {
         for hostingController in hostingControllers {
+            if hostingController.isViewLoaded {
+                makeViewTransparentIfNeeded(hostingController.view)
+            }
             configureHostedNavigationControllers(
                 in: hostingController,
                 isSwipeEnabled: isSwipeEnabled
             )
+        }
+    }
+
+    private func makeViewTransparentIfNeeded(_ targetView: UIView) {
+        if targetView.backgroundColor != .clear {
+            targetView.backgroundColor = .clear
+        }
+        if targetView.isOpaque {
+            targetView.isOpaque = false
+        }
+    }
+
+    private func isEligibleNavigationWrapperView(_ candidate: UIView) -> Bool {
+        !(candidate is UINavigationBar)
+            && !(candidate is UIToolbar)
+            && !(candidate is UIScrollView)
+            && !(candidate is UIControl)
+            && !(candidate is UIVisualEffectView)
+    }
+
+    private func clearNavigationRootContainers(in navController: UINavigationController) {
+        guard navController.viewControllers.count <= 1 else {
+            return
+        }
+
+        if navController.isViewLoaded {
+            makeViewTransparentIfNeeded(navController.view)
+
+            // Clear UINavigationTransitionView and its immediate UIViewControllerWrapperView
+            // wrappers (max depth 2) without touching bars, scroll views, controls, or glass effects.
+            for subview in navController.view.subviews where isEligibleNavigationWrapperView(subview) {
+                makeViewTransparentIfNeeded(subview)
+                for wrapperSubview in subview.subviews where isEligibleNavigationWrapperView(wrapperSubview) {
+                    makeViewTransparentIfNeeded(wrapperSubview)
+                }
+            }
+        }
+
+        if let rootViewController = navController.viewControllers.first,
+           rootViewController.isViewLoaded {
+            makeViewTransparentIfNeeded(rootViewController.view)
         }
     }
 
@@ -647,14 +691,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         isSwipeEnabled: Bool
     ) {
         if let navController = controller as? UINavigationController {
-            if navController.isViewLoaded {
-                if navController.view.backgroundColor != .clear {
-                    navController.view.backgroundColor = .clear
-                }
-                if navController.view.isOpaque {
-                    navController.view.isOpaque = false
-                }
-            }
+            clearNavigationRootContainers(in: navController)
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 let shouldEnableContentPop = navController.viewControllers.count > 1 || !isSwipeEnabled

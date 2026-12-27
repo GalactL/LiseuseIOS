@@ -659,6 +659,7 @@ private struct FloatingLiquidGlassTabBar: View {
     let onScrubCancelled: () -> Void
     let onDirectTap: (AppSection) -> Void
 
+    @State private var measuredBarWidth: CGFloat = 340
     @State private var lastScrubHapticIndex: Int? = nil
     @State private var lastScrubEndedAt: TimeInterval = 0
     @GestureState private var isTabBarScrubActive: Bool = false
@@ -680,61 +681,56 @@ private struct FloatingLiquidGlassTabBar: View {
         let isInteracting = pagerLiveProgress.interactiveProgress != nil || tabBarScrubProgress != nil
         let bubbleProgress = effectiveBubbleProgress
         let highlightedIndex = highlightedTabIndex
-
-        GeometryReader { proxy in
-            let barWidth = max(proxy.size.width, 1)
-            let slotWidth = max(
-                0,
-                (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
-                    / CGFloat(max(1, sections.count))
-            )
-            let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
-            let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
-            let bubbleAnimation: Animation? = {
-                if isInteracting {
-                    return nil
-                }
-                return reduceMotion
-                    ? Animation.easeInOut(duration: 0.16)
-                    : Animation.spring(response: 0.32, dampingFraction: 0.78)
-            }()
-
-            ZStack(alignment: .leading) {
-                floatingGlassBubble(
-                    width: slotWidth,
-                    height: bubbleHeight,
-                    isInteracting: isInteracting
-                )
-                .offset(x: bubbleOffsetX)
-                .animation(bubbleAnimation, value: bubbleProgress)
-                .allowsHitTesting(false)
-
-                HStack(spacing: slotSpacing) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                        floatingTabButton(
-                            for: section,
-                            isHighlighted: index == highlightedIndex
-                        )
-                    }
-                }
-                .padding(innerPadding)
-                .zIndex(1)
+        let barWidth = max(measuredBarWidth, 1)
+        let slotWidth = max(
+            0,
+            (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
+                / CGFloat(max(1, sections.count))
+        )
+        let bubbleHeight = max(0, LiquidGlassRadii.tabBarHeight - (innerPadding * 2))
+        let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+        let bubbleAnimation: Animation? = {
+            if isInteracting {
+                return nil
             }
-            .contentShape(
-                RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
+            return reduceMotion
+                ? Animation.easeInOut(duration: 0.16)
+                : Animation.spring(response: 0.32, dampingFraction: 0.78)
+        }()
+
+        ZStack(alignment: .leading) {
+            floatingGlassBubble(
+                width: slotWidth,
+                height: bubbleHeight,
+                isInteracting: isInteracting
             )
-            .simultaneousGesture(
-                tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
-            )
+            .offset(x: bubbleOffsetX)
+            .animation(bubbleAnimation, value: bubbleProgress)
+            .allowsHitTesting(false)
+
+            HStack(spacing: slotSpacing) {
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    floatingTabButton(
+                        for: section,
+                        isHighlighted: index == highlightedIndex
+                    )
+                }
+            }
+            .padding(innerPadding)
+            .zIndex(1)
         }
         .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
         .frame(height: LiquidGlassRadii.tabBarHeight)
-        .liquidGlassSurface(
-            .nav,
-            cornerRadius: LiquidGlassRadii.tabBar,
-            palette: palette,
-            interactive: false
+        .contentShape(Capsule(style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0 {
+                measuredBarWidth = newWidth
+            }
+        }
+        .simultaneousGesture(
+            tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
         )
+        .liquidGlassCapsule(.nav, palette: palette, interactive: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Navigation principale")
         .onChange(of: isTabBarScrubActive) { _, isActive in

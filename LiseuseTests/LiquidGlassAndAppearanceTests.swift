@@ -326,7 +326,7 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         assertColor(light.haloBlue, matchesHex: 0x2F8CFF, opacity: 0.44)
         assertColor(light.haloWarm, matchesHex: 0x8B6FF8, opacity: 0.36)
         assertColor(light.haloAccent, matchesHex: 0x30C5FF, opacity: 0.34)
-        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.14)
+        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.12)
         assertColor(light.glassElevatedTint, matchesHex: 0xFFFFFF, opacity: 0.30)
         assertColor(light.glassNavTint, matchesHex: 0xFAFCFF, opacity: 0.26)
         assertColor(light.glassBubbleTint, matchesHex: 0xFFFFFF, opacity: 0.32)
@@ -338,7 +338,7 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         assertColor(dark.haloBlue, matchesHex: 0x1D7AFC, opacity: 0.48)
         assertColor(dark.haloWarm, matchesHex: 0x6E56F5, opacity: 0.38)
         assertColor(dark.haloAccent, matchesHex: 0x00B8E6, opacity: 0.30)
-        assertColor(dark.glassTint, matchesHex: 0x242A38, opacity: 0.18)
+        assertColor(dark.glassTint, matchesHex: 0x242A38, opacity: 0.16)
         assertColor(dark.glassElevatedTint, matchesHex: 0x1E2432, opacity: 0.32)
         assertColor(dark.glassNavTint, matchesHex: 0x181E2C, opacity: 0.28)
         assertColor(dark.glassBubbleTint, matchesHex: 0x0A84FF, opacity: 0.24)
@@ -369,8 +369,9 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
             }
         }
 
-        // Verify native iOS 26 Liquid Glass tier classification (cards are native non-interactive glass)
-        XCTAssertTrue(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
+        // Verify two-layer Apple Liquid Glass tier classification:
+        // floating chrome uses native iOS 26 `.glassEffect`; scrolling cards use translucent glass beneath it.
+        XCTAssertFalse(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
         XCTAssertFalse(LiquidGlassSurfaceTier.card.isInteractiveByDefault)
         XCTAssertTrue(LiquidGlassSurfaceTier.nav.usesNativeLiquidGlass)
         XCTAssertTrue(LiquidGlassSurfaceTier.floatingBar.usesNativeLiquidGlass)
