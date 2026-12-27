@@ -109,42 +109,56 @@ struct ChapterScrubberSegment: Identifiable, Equatable, Hashable, Sendable {
 }
 
 struct ChapterScrubberEngine: Equatable, Sendable {
-    static let defaultFastVelocityThreshold: Double = 450.0
-    static let defaultBreakthroughDistance: Double = 28.0
+    static let defaultNearThumbGrabRadius: Double = 24.0
+    static let defaultBoundaryJitterDeadbandPoints: Double = 0.75
+    static let defaultMinimumHapticInterval: TimeInterval = 0.050
 
     struct ScrubStepResult: Equatable, Sendable {
         let resolvedProgress: Double
         let activeSegmentIndex: Int?
         let activeSegmentTitle: String?
-        let didTriggerMagneticHaptic: Bool
+        let didTriggerChapterTick: Bool
         let isLatchedAtBoundary: Bool
+
+        var didTriggerMagneticHaptic: Bool {
+            didTriggerChapterTick
+        }
     }
 
     private static let boundaryEpsilon: Double = 1e-9
 
     let segments: [ChapterScrubberSegment]
-    let fastVelocityThreshold: Double
-    let breakthroughDistance: Double
+    let nearThumbGrabRadius: Double
+    let boundaryJitterDeadbandPoints: Double
+    let minimumHapticInterval: TimeInterval
+
+    private(set) var startedNearThumb: Bool = false
+    private(set) var initialFingerOffset: Double = 0.0
 
     private var isDragging: Bool = false
     private var lastResolvedProgress: Double = 0.0
-    private var latchedBoundaryFraction: Double? = nil
-    private var latchedSegmentIndex: Int? = nil
-    private var latchDirection: Double = 0.0
-    private var accumulatedBreakthroughDistance: Double = 0.0
+    private var anchorTouchX: Double? = nil
+    private var anchorThumbX: Double? = nil
+    private var lastTickedSegmentIndex: Int? = nil
+    private var lastTickProgress: Double? = nil
+    private var lastHapticTimestamp: TimeInterval? = nil
 
     init(
         segments: [ChapterScrubberSegment],
-        fastVelocityThreshold: Double = ChapterScrubberEngine.defaultFastVelocityThreshold,
-        breakthroughDistance: Double = ChapterScrubberEngine.defaultBreakthroughDistance
+        nearThumbGrabRadius: Double = ChapterScrubberEngine.defaultNearThumbGrabRadius,
+        boundaryJitterDeadbandPoints: Double = ChapterScrubberEngine.defaultBoundaryJitterDeadbandPoints,
+        minimumHapticInterval: TimeInterval = ChapterScrubberEngine.defaultMinimumHapticInterval
     ) {
         self.segments = segments
-        self.fastVelocityThreshold = fastVelocityThreshold.isFinite
-            ? max(0.0, fastVelocityThreshold)
-            : Self.defaultFastVelocityThreshold
-        self.breakthroughDistance = breakthroughDistance.isFinite
-            ? max(0.0, breakthroughDistance)
-            : Self.defaultBreakthroughDistance
+        self.nearThumbGrabRadius = nearThumbGrabRadius.isFinite
+            ? max(0.0, nearThumbGrabRadius)
+            : Self.defaultNearThumbGrabRadius
+        self.boundaryJitterDeadbandPoints = boundaryJitterDeadbandPoints.isFinite
+            ? max(0.0, boundaryJitterDeadbandPoints)
+            : Self.defaultBoundaryJitterDeadbandPoints
+        self.minimumHapticInterval = minimumHapticInterval.isFinite
+            ? max(0.0, minimumHapticInterval)
+            : Self.defaultMinimumHapticInterval
     }
 
     func segment(forProgress progress: Double) -> ChapterScrubberSegment? {
@@ -167,172 +181,204 @@ struct ChapterScrubberEngine: Equatable, Sendable {
         return nil
     }
 
-    mutating func beginDrag(initialProgress: Double) {
+    @discardableResult
+    mutating func beginDrag(
+        initialProgress: Double,
+        touchStartX: Double? = nil,
+        trackWidth: Double? = nil
+    ) -> ScrubStepResult {
         isDragging = true
-        lastResolvedProgress = Self.clampProgress(initialProgress)
-        clearLatch()
+        let clampedInitial = Self.clampProgress(initialProgress)
+        let resolvedInitial: Double
+
+        if let touchStartX,
+           let trackWidth,
+           touchStartX.isFinite,
+           trackWidth.isFinite,
+           trackWidth > 0 {
+            let currentThumbX = clampedInitial * trackWidth
+            let isNearThumb = abs(touchStartX - currentThumbX) <= nearThumbGrabRadius
+            startedNearThumb = isNearThumb
+
+            if isNearThumb {
+                initialFingerOffset = currentThumbX - touchStartX
+                anchorTouchX = min(max(touchStartX, 0.0), trackWidth)
+                anchorThumbX = currentThumbX
+                resolvedInitial = clampedInitial
+            } else {
+                initialFingerOffset = 0.0
+                anchorTouchX = nil
+                anchorThumbX = nil
+                resolvedInitial = Self.clampProgress(touchStartX / trackWidth)
+            }
+        } else {
+            startedNearThumb = false
+            initialFingerOffset = 0.0
+            anchorTouchX = nil
+            anchorThumbX = nil
+            resolvedInitial = clampedInitial
+        }
+
+        lastResolvedProgress = resolvedInitial
+        let active = segment(forProgress: resolvedInitial)
+        lastTickedSegmentIndex = active?.index
+        lastTickProgress = nil
+        lastHapticTimestamp = nil
+
+        return ScrubStepResult(
+            resolvedProgress: resolvedInitial,
+            activeSegmentIndex: active?.index,
+            activeSegmentTitle: active?.title,
+            didTriggerChapterTick: false,
+            isLatchedAtBoundary: false
+        )
+    }
+
+    func resolvedProgress(forTouchX touchX: Double, trackWidth: Double) -> Double {
+        guard trackWidth.isFinite, trackWidth > 0, touchX.isFinite else {
+            return lastResolvedProgress
+        }
+
+        guard startedNearThumb,
+              let anchorTouchX,
+              let anchorThumbX else {
+            return Self.clampProgress(touchX / trackWidth)
+        }
+
+        if touchX <= 0.0 {
+            if anchorTouchX <= Self.boundaryEpsilon && abs(touchX) <= Self.boundaryEpsilon {
+                return Self.clampProgress(anchorThumbX / trackWidth)
+            }
+            return 0.0
+        }
+
+        if touchX >= trackWidth {
+            if trackWidth - anchorTouchX <= Self.boundaryEpsilon
+                && abs(touchX - trackWidth) <= Self.boundaryEpsilon {
+                return Self.clampProgress(anchorThumbX / trackWidth)
+            }
+            return 1.0
+        }
+
+        let mappedX: Double
+        if touchX <= anchorTouchX {
+            if anchorTouchX <= Self.boundaryEpsilon {
+                mappedX = anchorThumbX
+            } else {
+                // Linearly blends initialFingerOffset -> 0 as finger approaches 0.
+                let t = touchX / anchorTouchX
+                mappedX = anchorThumbX * t
+            }
+        } else {
+            let remainingToEnd = trackWidth - anchorTouchX
+            if remainingToEnd <= Self.boundaryEpsilon {
+                mappedX = anchorThumbX
+            } else {
+                // Linearly blends initialFingerOffset -> 0 as finger approaches trackWidth.
+                let t = (touchX - anchorTouchX) / remainingToEnd
+                mappedX = anchorThumbX + (trackWidth - anchorThumbX) * t
+            }
+        }
+
+        return Self.clampProgress(mappedX / trackWidth)
+    }
+
+    mutating func updateDrag(
+        touchX: Double,
+        deltaPoints: Double,
+        velocityPointsPerSecond: Double,
+        trackWidth: Double,
+        timestamp: TimeInterval? = nil
+    ) -> ScrubStepResult {
+        let mappedProgress = resolvedProgress(forTouchX: touchX, trackWidth: trackWidth)
+        return updateDrag(
+            rawProgress: mappedProgress,
+            deltaPoints: deltaPoints,
+            velocityPointsPerSecond: velocityPointsPerSecond,
+            trackWidth: trackWidth,
+            timestamp: timestamp
+        )
     }
 
     mutating func updateDrag(
         rawProgress: Double,
         deltaPoints: Double,
         velocityPointsPerSecond: Double,
-        trackWidth: Double
+        trackWidth: Double,
+        timestamp: TimeInterval? = nil
     ) -> ScrubStepResult {
-        _ = trackWidth
-        let clamped = Self.clampProgress(rawProgress)
-        let safeDelta = deltaPoints.isFinite ? deltaPoints : 0.0
-        let safeVelocity = velocityPointsPerSecond.isFinite ? velocityPointsPerSecond : 0.0
+        _ = deltaPoints
+        _ = velocityPointsPerSecond
 
+        let clamped = Self.clampProgress(rawProgress)
         if !isDragging {
             isDragging = true
         }
 
-        // Single or zero segment: continuous scrubber without magnetic stops.
-        guard segments.count >= 2 else {
-            clearLatch()
-            lastResolvedProgress = clamped
-            let active = segment(forProgress: clamped)
-            return ScrubStepResult(
-                resolvedProgress: clamped,
-                activeSegmentIndex: active?.index,
-                activeSegmentTitle: active?.title,
-                didTriggerMagneticHaptic: false,
-                isLatchedAtBoundary: false
-            )
-        }
-
-        // Fast scrub traverses smoothly across chapters without magnetic latching.
-        if abs(safeVelocity) >= fastVelocityThreshold {
-            clearLatch()
-            lastResolvedProgress = clamped
-            let active = segment(forProgress: clamped)
-            return ScrubStepResult(
-                resolvedProgress: clamped,
-                activeSegmentIndex: active?.index,
-                activeSegmentTitle: active?.title,
-                didTriggerMagneticHaptic: false,
-                isLatchedAtBoundary: false
-            )
-        }
-
-        // Handle active magnetic latch at a chapter boundary.
-        if let latchedFraction = latchedBoundaryFraction {
-            let signedDelta = safeDelta * latchDirection
-
-            let reversedPastBoundary =
-                (latchDirection > 0 && clamped < latchedFraction - Self.boundaryEpsilon) ||
-                (latchDirection < 0 && clamped > latchedFraction + Self.boundaryEpsilon)
-
-            if reversedPastBoundary {
-                clearLatch()
-                lastResolvedProgress = clamped
-                let active = segment(forProgress: clamped)
-                return ScrubStepResult(
-                    resolvedProgress: clamped,
-                    activeSegmentIndex: active?.index,
-                    activeSegmentTitle: active?.title,
-                    didTriggerMagneticHaptic: false,
-                    isLatchedAtBoundary: false
-                )
-            }
-
-            if signedDelta < 0 {
-                accumulatedBreakthroughDistance = max(0.0, accumulatedBreakthroughDistance + signedDelta)
-            } else {
-                accumulatedBreakthroughDistance += signedDelta
-            }
-
-            if abs(accumulatedBreakthroughDistance) >= breakthroughDistance {
-                clearLatch()
-                lastResolvedProgress = clamped
-                let active = segment(forProgress: clamped)
-                return ScrubStepResult(
-                    resolvedProgress: clamped,
-                    activeSegmentIndex: active?.index,
-                    activeSegmentTitle: active?.title,
-                    didTriggerMagneticHaptic: false,
-                    isLatchedAtBoundary: false
-                )
-            }
-
-            let latchedSegment = latchedSegmentIndex.flatMap { index in
-                segments.first(where: { $0.index == index })
-            } ?? segment(forProgress: latchedFraction)
-
-            return ScrubStepResult(
-                resolvedProgress: latchedFraction,
-                activeSegmentIndex: latchedSegment?.index,
-                activeSegmentTitle: latchedSegment?.title,
-                didTriggerMagneticHaptic: false,
-                isLatchedAtBoundary: true
-            )
-        }
-
-        // Not currently latched: check whether movement crossed an internal chapter boundary.
-        if clamped > lastResolvedProgress + Self.boundaryEpsilon {
-            if let crossed = segments.first(where: { seg in
-                seg.index > 0
-                    && lastResolvedProgress < seg.startFraction - Self.boundaryEpsilon
-                    && clamped >= seg.startFraction - Self.boundaryEpsilon
-            }) {
-                latchedBoundaryFraction = crossed.startFraction
-                latchedSegmentIndex = crossed.index
-                latchDirection = 1.0
-                accumulatedBreakthroughDistance = 0.0
-                lastResolvedProgress = crossed.startFraction
-
-                return ScrubStepResult(
-                    resolvedProgress: crossed.startFraction,
-                    activeSegmentIndex: crossed.index,
-                    activeSegmentTitle: crossed.title,
-                    didTriggerMagneticHaptic: true,
-                    isLatchedAtBoundary: true
-                )
-            }
-        } else if clamped < lastResolvedProgress - Self.boundaryEpsilon {
-            if let crossed = segments.last(where: { seg in
-                seg.index > 0
-                    && lastResolvedProgress > seg.startFraction + Self.boundaryEpsilon
-                    && clamped <= seg.startFraction + Self.boundaryEpsilon
-            }) {
-                latchedBoundaryFraction = crossed.startFraction
-                latchedSegmentIndex = crossed.index
-                latchDirection = -1.0
-                accumulatedBreakthroughDistance = 0.0
-                lastResolvedProgress = crossed.startFraction
-
-                return ScrubStepResult(
-                    resolvedProgress: crossed.startFraction,
-                    activeSegmentIndex: crossed.index,
-                    activeSegmentTitle: crossed.title,
-                    didTriggerMagneticHaptic: true,
-                    isLatchedAtBoundary: true
-                )
-            }
-        }
-
         lastResolvedProgress = clamped
         let active = segment(forProgress: clamped)
+        let newIndex = active?.index
+
+        guard segments.count >= 2 else {
+            return ScrubStepResult(
+                resolvedProgress: clamped,
+                activeSegmentIndex: newIndex,
+                activeSegmentTitle: active?.title,
+                didTriggerChapterTick: false,
+                isLatchedAtBoundary: false
+            )
+        }
+
+        var didTriggerTick = false
+        if let newIndex, newIndex != lastTickedSegmentIndex {
+            let passesDeadband: Bool
+            if let lastTickProgress, trackWidth.isFinite, trackWidth > 0 {
+                let distancePoints = abs(clamped - lastTickProgress) * trackWidth
+                let effectiveDeadband = min(
+                    boundaryJitterDeadbandPoints,
+                    max(0.0, (trackWidth / Double(segments.count)) * 0.25)
+                )
+                passesDeadband = distancePoints >= effectiveDeadband
+            } else {
+                passesDeadband = true
+            }
+
+            let passesCooldown: Bool
+            if let timestamp, timestamp.isFinite,
+               let lastHapticTimestamp,
+               timestamp >= lastHapticTimestamp {
+                passesCooldown = (timestamp - lastHapticTimestamp) >= minimumHapticInterval
+            } else {
+                passesCooldown = true
+            }
+
+            if passesDeadband && passesCooldown {
+                didTriggerTick = true
+                lastTickedSegmentIndex = newIndex
+                lastTickProgress = clamped
+                if let timestamp, timestamp.isFinite {
+                    lastHapticTimestamp = timestamp
+                }
+            }
+        }
+
         return ScrubStepResult(
             resolvedProgress: clamped,
-            activeSegmentIndex: active?.index,
+            activeSegmentIndex: newIndex,
             activeSegmentTitle: active?.title,
-            didTriggerMagneticHaptic: false,
+            didTriggerChapterTick: didTriggerTick,
             isLatchedAtBoundary: false
         )
     }
 
     mutating func endDrag() {
         isDragging = false
-        clearLatch()
-    }
-
-    private mutating func clearLatch() {
-        latchedBoundaryFraction = nil
-        latchedSegmentIndex = nil
-        latchDirection = 0.0
-        accumulatedBreakthroughDistance = 0.0
+        startedNearThumb = false
+        initialFingerOffset = 0.0
+        anchorTouchX = nil
+        anchorThumbX = nil
+        lastTickProgress = nil
+        lastHapticTimestamp = nil
     }
 
     private static func clampProgress(_ value: Double) -> Double {

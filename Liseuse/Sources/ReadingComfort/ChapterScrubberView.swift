@@ -20,6 +20,7 @@ struct ChapterScrubberView: View {
     @State private var activeScrubTitle: String? = nil
     @State private var lastDragX: CGFloat? = nil
     @State private var lastDragTimestamp: Date? = nil
+    @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -96,8 +97,8 @@ struct ChapterScrubberView: View {
             let thumbCenterX = (Self.thumbDiameter / 2) + (usableWidth * CGFloat(displayedProgress))
 
             ZStack(alignment: .leading) {
-                trackLayer(width: usableWidth)
-                    .frame(height: Self.trackHeight)
+                trackCanvas()
+                    .frame(width: usableWidth, height: Self.trackHeight)
                     .offset(x: Self.thumbDiameter / 2)
 
                 Circle()
@@ -187,56 +188,87 @@ struct ChapterScrubberView: View {
         }
     }
 
-    @ViewBuilder
-    private func trackLayer(width: CGFloat) -> some View {
-        if segments.count >= 2 {
-            ZStack(alignment: .leading) {
-                if let firstStart = segments.first?.startFraction, firstStart > 0.0001 {
-                    let leadWidth = max(2, width * CGFloat(firstStart) - Self.segmentGap)
-                    segmentTrackBar(
+    private func trackCanvas() -> some View {
+        let currentProgress = displayedProgress
+        let currentSegments = segments
+        let bgColor = trackColor
+        let fillColor = accentColor
+
+        return Canvas { context, size in
+            let trackWidth = max(size.width, 1)
+            let trackHeight = size.height
+            let baseCornerRadius = trackHeight / 2
+
+            if currentSegments.count >= 2 {
+                if let firstStart = currentSegments.first?.startFraction, firstStart > 0.0001 {
+                    let rawLead = trackWidth * CGFloat(firstStart)
+                    let effectiveGap = min(Self.segmentGap, max(0.5, rawLead * 0.25))
+                    let leadWidth = max(1, rawLead - effectiveGap)
+                    Self.drawSegmentCapsule(
+                        in: context,
+                        xOffset: 0,
+                        barWidth: leadWidth,
+                        trackHeight: trackHeight,
                         startFraction: 0.0,
                         endFraction: firstStart,
-                        xOffset: 0,
-                        barWidth: leadWidth
+                        displayedProgress: currentProgress,
+                        trackColor: bgColor,
+                        accentColor: fillColor
                     )
                 }
 
-                ForEach(segments) { segment in
-                    let isLast = segment.index == segments.count - 1
-                    let startX = width * CGFloat(segment.startFraction)
-                    let rawSpan = width * CGFloat(max(0.0, segment.endFraction - segment.startFraction))
-                    let barWidth = max(2, isLast ? rawSpan : rawSpan - Self.segmentGap)
-                    segmentTrackBar(
+                let lastIndex = currentSegments.count - 1
+                for segment in currentSegments {
+                    let isLast = segment.index == lastIndex
+                    let startX = trackWidth * CGFloat(segment.startFraction)
+                    let rawSpan = trackWidth * CGFloat(max(0.0, segment.endFraction - segment.startFraction))
+                    let effectiveGap = isLast ? 0 : min(Self.segmentGap, max(0.5, rawSpan * 0.25))
+                    let barWidth = max(1, rawSpan - effectiveGap)
+
+                    Self.drawSegmentCapsule(
+                        in: context,
+                        xOffset: startX,
+                        barWidth: barWidth,
+                        trackHeight: trackHeight,
                         startFraction: segment.startFraction,
                         endFraction: segment.endFraction,
-                        xOffset: startX,
-                        barWidth: barWidth
+                        displayedProgress: currentProgress,
+                        trackColor: bgColor,
+                        accentColor: fillColor
                     )
                 }
-            }
-            .frame(width: width, height: Self.trackHeight, alignment: .leading)
-        } else {
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(trackColor)
-                    .frame(width: width, height: Self.trackHeight)
+            } else {
+                let bgRect = CGRect(x: 0, y: 0, width: trackWidth, height: trackHeight)
+                let bgPath = Path(roundedRect: bgRect, cornerRadius: baseCornerRadius, style: .continuous)
+                context.fill(bgPath, with: .color(bgColor))
 
-                Capsule(style: .continuous)
-                    .fill(accentColor)
-                    .frame(
-                        width: max(0, width * CGFloat(displayedProgress)),
-                        height: Self.trackHeight
-                    )
+                if currentProgress > 0.0001 {
+                    let fillWidth = max(0, min(trackWidth, trackWidth * CGFloat(currentProgress)))
+                    let fillRect = CGRect(x: 0, y: 0, width: fillWidth, height: trackHeight)
+                    let fillRadius = min(baseCornerRadius, fillWidth / 2)
+                    let fillPath = Path(roundedRect: fillRect, cornerRadius: fillRadius, style: .continuous)
+                    context.fill(fillPath, with: .color(fillColor))
+                }
             }
         }
     }
 
-    private func segmentTrackBar(
+    private static func drawSegmentCapsule(
+        in context: GraphicsContext,
+        xOffset: CGFloat,
+        barWidth: CGFloat,
+        trackHeight: CGFloat,
         startFraction: Double,
         endFraction: Double,
-        xOffset: CGFloat,
-        barWidth: CGFloat
-    ) -> some View {
+        displayedProgress: Double,
+        trackColor: Color,
+        accentColor: Color
+    ) {
+        let cornerRadius = min(trackHeight / 2, barWidth / 2)
+        let bgRect = CGRect(x: xOffset, y: 0, width: barWidth, height: trackHeight)
+        let bgPath = Path(roundedRect: bgRect, cornerRadius: cornerRadius, style: .continuous)
+        context.fill(bgPath, with: .color(trackColor))
+
         let span = max(endFraction - startFraction, 1e-6)
         let localFillFraction: Double
         if displayedProgress <= startFraction {
@@ -247,21 +279,14 @@ struct ChapterScrubberView: View {
             localFillFraction = (displayedProgress - startFraction) / span
         }
 
-        return ZStack(alignment: .leading) {
-            Capsule(style: .continuous)
-                .fill(trackColor)
-                .frame(width: barWidth, height: Self.trackHeight)
-
-            if localFillFraction > 0.0001 {
-                Capsule(style: .continuous)
-                    .fill(accentColor)
-                    .frame(
-                        width: max(2, barWidth * CGFloat(localFillFraction)),
-                        height: Self.trackHeight
-                    )
-            }
+        if localFillFraction > 0.0001 {
+            let minFillWidth = min(2, barWidth)
+            let fillWidth = min(barWidth, max(minFillWidth, barWidth * CGFloat(localFillFraction)))
+            let fillRadius = min(trackHeight / 2, fillWidth / 2)
+            let fillRect = CGRect(x: xOffset, y: 0, width: fillWidth, height: trackHeight)
+            let fillPath = Path(roundedRect: fillRect, cornerRadius: fillRadius, style: .continuous)
+            context.fill(fillPath, with: .color(accentColor))
         }
-        .offset(x: xOffset)
     }
 
     private func handleDragChanged(
@@ -269,23 +294,27 @@ struct ChapterScrubberView: View {
         usableWidth: CGFloat
     ) {
         let adjustedX = value.location.x - (Self.thumbDiameter / 2)
-        let rawProgress = Self.clampProgress(Double(adjustedX / usableWidth))
+        let timestamp = value.time.timeIntervalSinceReferenceDate
 
         if !isScrubbing {
             isScrubbing = true
-            let currentThumbX = usableWidth * CGFloat(clampedExternalProgress)
-            let startedNearThumb = abs(adjustedX - currentThumbX) <= 24.0
-            let initial = startedNearThumb ? clampedExternalProgress : rawProgress
+            selectionFeedback.prepare()
 
-            engine.beginDrag(initialProgress: initial)
-            scrubProgress = initial
-            let activeSegment = engine.segment(forProgress: initial)
-            activeScrubTitle = activeSegment?.title
+            let initial = engine.beginDrag(
+                initialProgress: clampedExternalProgress,
+                touchStartX: Double(adjustedX),
+                trackWidth: Double(usableWidth)
+            )
+            scrubProgress = initial.resolvedProgress
+            activeScrubTitle = initial.activeSegmentTitle
             lastDragX = value.location.x
             lastDragTimestamp = value.time
 
-            if !startedNearThumb {
-                onScrubChanged(initial, activeSegment)
+            if !engine.startedNearThumb {
+                let activeSegment = initial.activeSegmentIndex.flatMap { idx in
+                    segments.first(where: { $0.index == idx })
+                } ?? engine.segment(forProgress: initial.resolvedProgress)
+                onScrubChanged(initial.resolvedProgress, activeSegment)
             }
             return
         }
@@ -301,15 +330,16 @@ struct ChapterScrubberView: View {
         lastDragTimestamp = value.time
 
         let step = engine.updateDrag(
-            rawProgress: rawProgress,
+            touchX: Double(adjustedX),
             deltaPoints: deltaPoints,
             velocityPointsPerSecond: resolvedVelocity,
-            trackWidth: Double(usableWidth)
+            trackWidth: Double(usableWidth),
+            timestamp: timestamp
         )
 
-        if step.didTriggerMagneticHaptic {
-            let generator = UIImpactFeedbackGenerator(style: .medium)
-            generator.impactOccurred()
+        if step.didTriggerChapterTick {
+            selectionFeedback.selectionChanged()
+            selectionFeedback.prepare()
         }
 
         scrubProgress = step.resolvedProgress
