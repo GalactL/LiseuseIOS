@@ -1,4 +1,5 @@
 import PDFKit
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -6,6 +7,9 @@ import UIKit
 /// pagination, slide/curl transitions, iPad landscape two-page spread, pinch-to-zoom with
 /// programmatic reset, double-tap HUD toggle, and smart white-margin auto-crop.
 struct PDFPageCanvasView: UIViewRepresentable {
+    nonisolated static let curlTransitionDuration: TimeInterval = 0.18
+    nonisolated static let slideTransitionDuration: TimeInterval = 0.17
+
     let state: PDFReaderState
     let document: PDFDocument?
     let currentPageIndex: Int
@@ -262,7 +266,7 @@ extension PDFPageCanvasView {
         private weak var croppedDocument: PDFDocument?
 
         private var singleTapRecognizer: UITapGestureRecognizer?
-        private var doubleTapRecognizer: UITapGestureRecognizer?
+        private let tapResolver = FastReaderTapResolver()
         private var hadSelectionAtSingleTapTouchDown: Bool = false
 
         private var currentSpreadMode: PDFSpreadMode?
@@ -315,11 +319,13 @@ extension PDFPageCanvasView {
         }
 
         private func handleDefineTerm(_ term: String) {
+            tapResolver.cancel()
             state.onUserActivity?()
             onRequestDictionaryLookup?(term)
         }
 
         func tearDown() {
+            tapResolver.cancel()
             highlightClearTask?.cancel()
             highlightClearTask = nil
             lastAppliedHighlightID = nil
@@ -334,12 +340,8 @@ extension PDFPageCanvasView {
                 if let singleTapRecognizer {
                     pdfView.removeGestureRecognizer(singleTapRecognizer)
                 }
-                if let doubleTapRecognizer {
-                    pdfView.removeGestureRecognizer(doubleTapRecognizer)
-                }
             }
             singleTapRecognizer = nil
-            doubleTapRecognizer = nil
             currentSpreadMode = nil
             pdfView = nil
             containerView = nil
@@ -368,6 +370,7 @@ extension PDFPageCanvasView {
             let autoCropChanged = currentAutoCropEnabled != autoCropMargins
 
             if documentChanged {
+                tapResolver.cancel()
                 lastAppliedZoomResetTrigger = zoomResetTrigger
                 lastPreviousPageTrigger = previousPageTrigger
                 highlightClearTask?.cancel()
@@ -406,6 +409,7 @@ extension PDFPageCanvasView {
             }
 
             if spreadChanged {
+                tapResolver.cancel()
                 currentSpreadMode = spreadMode
                 isApplyingProgrammaticChange = true
                 applySpreadMode(spreadMode, to: pdfView)
@@ -465,6 +469,7 @@ extension PDFPageCanvasView {
                 lastPreviousPageTrigger = previousPageTrigger
                 Task { @MainActor [weak self] in
                     guard let self, let pdfView = self.pdfView else { return }
+                    self.tapResolver.cancel()
                     if pdfView.currentSelection != nil {
                         pdfView.clearSelection()
                         self.state.onUserActivity?()
@@ -582,14 +587,6 @@ extension PDFPageCanvasView {
         // MARK: - Gestures
 
         private func installGestureRecognizers(on pdfView: PDFView) {
-            let doubleTap = UITapGestureRecognizer(
-                target: self,
-                action: #selector(handleDoubleTap(_:))
-            )
-            doubleTap.numberOfTapsRequired = 2
-            doubleTap.cancelsTouchesInView = false
-            doubleTap.delegate = self
-
             let singleTap = UITapGestureRecognizer(
                 target: self,
                 action: #selector(handleSingleTap(_:))
@@ -597,12 +594,9 @@ extension PDFPageCanvasView {
             singleTap.numberOfTapsRequired = 1
             singleTap.cancelsTouchesInView = false
             singleTap.delegate = self
-            singleTap.require(toFail: doubleTap)
 
-            pdfView.addGestureRecognizer(doubleTap)
             pdfView.addGestureRecognizer(singleTap)
 
-            self.doubleTapRecognizer = doubleTap
             self.singleTapRecognizer = singleTap
         }
 
@@ -614,6 +608,7 @@ extension PDFPageCanvasView {
             let hadSelection = hadSelectionAtSingleTapTouchDown
             hadSelectionAtSingleTapTouchDown = false
             if hadSelection || pdfView.currentSelection != nil {
+                tapResolver.cancel()
                 pdfView.clearSelection()
                 state.onUserActivity?()
                 return
@@ -623,28 +618,61 @@ extension PDFPageCanvasView {
 
             let location = recognizer.location(in: pdfView)
             let containerWidth = pdfView.bounds.width
-            let zone = PDFTouchZone.resolve(tapX: location.x, containerWidth: containerWidth)
-            let step = navigationStep(for: zone)
 
-            state.handleTap(
-                at: location.x,
+            tapResolver.registerTap(
+                at: location,
                 containerWidth: containerWidth,
-                step: step
-            )
-        }
+                isZoomed: state.isZoomed
+            ) { [weak self] action in
+                guard let self, let pdfView = self.pdfView else {
+                    return
+                }
 
-        @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-            guard recognizer.state == .ended else {
-                return
+                switch action {
+                case .toggleHUD:
+                    self.state.handleDoubleTap()
+
+                case .previousPage:
+                    if pdfView.currentSelection != nil {
+                        pdfView.clearSelection()
+                        self.state.onUserActivity?()
+                        return
+                    }
+                    guard !self.state.isZoomed else {
+                        return
+                    }
+                    if self.state.isHUDVisible {
+                        self.state.isHUDVisible = false
+                    }
+                    let step = self.navigationStep(for: .previousPage)
+                    self.state.previousPage(step: step)
+
+                case .nextPage:
+                    if pdfView.currentSelection != nil {
+                        pdfView.clearSelection()
+                        self.state.onUserActivity?()
+                        return
+                    }
+                    guard !self.state.isZoomed else {
+                        return
+                    }
+                    if self.state.isHUDVisible {
+                        self.state.isHUDVisible = false
+                    }
+                    let step = self.navigationStep(for: .nextPage)
+                    self.state.nextPage(step: step)
+
+                case .none:
+                    break
+                }
             }
-            state.handleDoubleTap()
         }
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldReceive touch: UITouch
         ) -> Bool {
-            if gestureRecognizer === singleTapRecognizer && touch.tapCount == 1 {
+            if gestureRecognizer === singleTapRecognizer {
                 hadSelectionAtSingleTapTouchDown = (pdfView?.currentSelection != nil)
             }
             return true
@@ -654,17 +682,13 @@ extension PDFPageCanvasView {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            if (gestureRecognizer === singleTapRecognizer && otherGestureRecognizer === doubleTapRecognizer)
-                || (gestureRecognizer === doubleTapRecognizer && otherGestureRecognizer === singleTapRecognizer) {
-                return false
-            }
             if otherGestureRecognizer is UIPanGestureRecognizer
                 || otherGestureRecognizer is UIPinchGestureRecognizer
                 || otherGestureRecognizer is UILongPressGestureRecognizer {
                 return false
             }
             if let otherTap = otherGestureRecognizer as? UITapGestureRecognizer {
-                if gestureRecognizer === doubleTapRecognizer && otherTap.numberOfTapsRequired >= 2 {
+                if gestureRecognizer === singleTapRecognizer && otherTap.numberOfTapsRequired >= 2 {
                     return false
                 }
                 return true
@@ -676,9 +700,9 @@ extension PDFPageCanvasView {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            if gestureRecognizer === doubleTapRecognizer,
+            if gestureRecognizer === singleTapRecognizer,
                let otherTap = otherGestureRecognizer as? UITapGestureRecognizer,
-               otherTap !== doubleTapRecognizer,
+               otherTap !== singleTapRecognizer,
                otherTap.numberOfTapsRequired >= 2 {
                 return true
             }
@@ -725,6 +749,7 @@ extension PDFPageCanvasView {
                 return
             }
 
+            tapResolver.cancel()
             state.onUserActivity?()
 
             if state.currentPageIndex != newIndex {
@@ -745,6 +770,7 @@ extension PDFPageCanvasView {
             guard let pdfView else {
                 return
             }
+            tapResolver.cancel()
             syncZoomState(for: pdfView)
         }
 
@@ -781,7 +807,7 @@ extension PDFPageCanvasView {
                     : .transitionCurlDown
                 UIView.transition(
                     with: pdfView,
-                    duration: 0.34,
+                    duration: PDFPageCanvasView.curlTransitionDuration,
                     options: [curlOption, .curveEaseInOut, .allowUserInteraction],
                     animations: {
                         pdfView.go(to: targetPage)
@@ -803,14 +829,16 @@ extension PDFPageCanvasView {
                 return
             }
 
-            if style == .slide && !reduceMotion && currentSpreadMode == .singlePage && pageDelta == 1 {
-                if isForward && pdfView.canGoToNextPage {
-                    pdfView.goToNextPage(nil)
-                } else if !isForward && pdfView.canGoToPreviousPage {
-                    pdfView.goToPreviousPage(nil)
-                } else {
-                    pdfView.go(to: targetPage)
-                }
+            if style == .slide && !reduceMotion && currentIndex != nil
+                && ((currentSpreadMode == .singlePage && pageDelta == 1)
+                    || (currentSpreadMode == .twoUp && pageDelta <= 2)) {
+                let slideTransition = CATransition()
+                slideTransition.type = .push
+                slideTransition.subtype = isForward ? .fromRight : .fromLeft
+                slideTransition.duration = PDFPageCanvasView.slideTransitionDuration
+                slideTransition.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                pdfView.layer.add(slideTransition, forKey: "liseuse.pdf.slide")
+                pdfView.go(to: targetPage)
             } else {
                 pdfView.go(to: targetPage)
             }

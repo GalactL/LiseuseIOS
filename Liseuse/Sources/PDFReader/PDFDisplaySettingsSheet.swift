@@ -6,11 +6,13 @@ import UIKit
 struct PDFDisplaySettingsSheet: View {
     let state: PDFReaderState
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -32,6 +34,11 @@ struct PDFDisplaySettingsSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var showsTwoUpToggle: Bool {
@@ -91,19 +98,25 @@ struct PDFDisplaySettingsSheet: View {
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
-            .toolbarColorScheme(theme == .nuit ? .dark : .light, for: .navigationBar)
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(theme.backgroundColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
+            .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .foregroundStyle(glass.accentText)
                 }
             }
         }
         .tint(glass.accentFill)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .preferredColorScheme(glass.colorScheme)
     }
 
     // MARK: - Sections

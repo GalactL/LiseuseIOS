@@ -25,9 +25,11 @@ struct PDFReaderView: View {
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
+    @State private var leftEdgeTapResolver = FastReaderTapResolver()
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
@@ -35,6 +37,7 @@ struct PDFReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     init(book: Book, store: LibraryStore) {
         self.store = store
@@ -79,6 +82,11 @@ struct PDFReaderView: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var zoomResetBottomPadding: CGFloat {
@@ -214,7 +222,7 @@ struct PDFReaderView: View {
         .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
         .statusBarHidden(!readerState.isHUDVisible)
         .persistentSystemOverlays(readerState.isHUDVisible ? .automatic : .hidden)
-        .preferredColorScheme(theme == .nuit ? .dark : .light)
+        .preferredColorScheme(glass.colorScheme)
         .bookActionsHost(
             presentedBook: $actionMenuBook,
             store: store,
@@ -226,6 +234,7 @@ struct PDFReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
+                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 searchCacheGeneration &+= 1
@@ -236,94 +245,102 @@ struct PDFReaderView: View {
             }
         )
         .sheet(isPresented: $isDisplaySettingsPresented) {
-            PDFDisplaySettingsSheet(state: readerState)
-                .environment(activeReadingPrefs)
-                .environment(activeOrientationLock)
-                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            applyingAppearanceEnvironment {
+                PDFDisplaySettingsSheet(state: readerState)
+                    .environment(activeReadingPrefs)
+                    .environment(activeOrientationLock)
+                    .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(item: $dictionaryLookupRequest) { request in
-            OfflineDictionarySheet(
-                term: request.term,
-                theme: readerState.theme
-            )
+            applyingAppearanceEnvironment {
+                OfflineDictionarySheet(
+                    term: request.term,
+                    theme: readerState.theme
+                )
+            }
         }
         .sheet(item: $activeNavigationTab) { tab in
-            ReaderNavigationSheet(
-                theme: readerState.theme,
-                bookFormat: .pdf,
-                initialTab: tab,
-                outlineItems: readerState.outlineItems,
-                bookmarks: store.bookmarks(for: readerState.bookID),
-                currentPDFPageIndex: readerState.currentPageIndex,
-                currentEPUBChapterIndex: nil,
-                onSelectOutline: { destination in
-                    if case .pdfPage(let pageIndex) = destination {
+            applyingAppearanceEnvironment {
+                ReaderNavigationSheet(
+                    theme: readerState.theme,
+                    bookFormat: .pdf,
+                    initialTab: tab,
+                    outlineItems: readerState.outlineItems,
+                    bookmarks: store.bookmarks(for: readerState.bookID),
+                    currentPDFPageIndex: readerState.currentPageIndex,
+                    currentEPUBChapterIndex: nil,
+                    onSelectOutline: { destination in
+                        if case .pdfPage(let pageIndex) = destination {
+                            sessionTracker.registerActivity()
+                            readerState.isHUDVisible = false
+                            readerState.goToPage(pageIndex, persist: true)
+                        }
+                    },
+                    onSelectBookmark: { bookmark in
                         sessionTracker.registerActivity()
                         readerState.isHUDVisible = false
-                        readerState.goToPage(pageIndex, persist: true)
-                    }
-                },
-                onSelectBookmark: { bookmark in
-                    sessionTracker.registerActivity()
-                    readerState.isHUDVisible = false
-                    readerState.goToPage(bookmark.pageIndex, persist: true)
-                },
-                onDeleteBookmark: { bookmarkID in
-                    sessionTracker.registerActivity()
-                    store.deleteBookmark(id: bookmarkID)
-                },
-                appliesEyeProtectionOverlay: false
-            )
-            .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+                        readerState.goToPage(bookmark.pageIndex, persist: true)
+                    },
+                    onDeleteBookmark: { bookmarkID in
+                        sessionTracker.registerActivity()
+                        store.deleteBookmark(id: bookmarkID)
+                    },
+                    appliesEyeProtectionOverlay: false
+                )
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+            }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isSearchPresented) {
-            BookSearchSheet(
-                theme: readerState.theme,
-                performSearch: { query in
-                    sessionTracker.registerActivity()
-                    let gen = searchCacheGeneration
-                    let totalPages = readerState.pageCount
-                    let state = readerState
-                    let cacheBox = PDFPageTextCacheBox(pages: pdfPageTextCache)
-                    let found = try await BookSearchEngine.searchPDF(
-                        pageCount: totalPages,
-                        query: query,
-                        pageTextProvider: { pageIndex in
-                            await MainActor.run {
-                                if let cached = cacheBox.pages[pageIndex] {
-                                    return cached
-                                }
-                                guard let text = state.document?.page(at: pageIndex)?.string else {
-                                    return nil
-                                }
-                                cacheBox.pages[pageIndex] = text
-                                return text
-                            }
-                        }
-                    )
-                    if !isDismissing && scenePhase == .active && searchCacheGeneration == gen {
-                        pdfPageTextCache = cacheBox.pages
-                    }
-                    return found
-                },
-                onSelectResult: { result in
-                    if case .pdf(let pageIndex, let matchLocation, let matchLength) = result.target {
+            applyingAppearanceEnvironment {
+                BookSearchSheet(
+                    theme: readerState.theme,
+                    performSearch: { query in
                         sessionTracker.registerActivity()
-                        readerState.jumpToSearchResult(
-                            pageIndex: pageIndex,
-                            matchRangeLocation: matchLocation,
-                            matchRangeLength: matchLength,
-                            query: result.matchedText
+                        let gen = searchCacheGeneration
+                        let totalPages = readerState.pageCount
+                        let state = readerState
+                        let cacheBox = PDFPageTextCacheBox(pages: pdfPageTextCache)
+                        let found = try await BookSearchEngine.searchPDF(
+                            pageCount: totalPages,
+                            query: query,
+                            pageTextProvider: { pageIndex in
+                                await MainActor.run {
+                                    if let cached = cacheBox.pages[pageIndex] {
+                                        return cached
+                                    }
+                                    guard let text = state.document?.page(at: pageIndex)?.string else {
+                                        return nil
+                                    }
+                                    cacheBox.pages[pageIndex] = text
+                                    return text
+                                }
+                            }
                         )
-                    }
-                },
-                appliesEyeProtectionOverlay: false
-            )
-            .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+                        if !isDismissing && scenePhase == .active && searchCacheGeneration == gen {
+                            pdfPageTextCache = cacheBox.pages
+                        }
+                        return found
+                    },
+                    onSelectResult: { result in
+                        if case .pdf(let pageIndex, let matchLocation, let matchLength) = result.target {
+                            sessionTracker.registerActivity()
+                            readerState.jumpToSearchResult(
+                                pageIndex: pageIndex,
+                                matchRangeLocation: matchLocation,
+                                matchRangeLength: matchLength,
+                                query: result.matchedText
+                            )
+                        }
+                    },
+                    appliesEyeProtectionOverlay: false
+                )
+                .eyeProtectionOverlay(eyeProtection, isDarkSurface: theme == .nuit)
+            }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -342,6 +359,7 @@ struct PDFReaderView: View {
         }
         .onDisappear {
             isDismissing = true
+            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             searchCacheGeneration &+= 1
@@ -352,14 +370,21 @@ struct PDFReaderView: View {
                 readerState.closeSession()
             }
         }
+        .onChange(of: readerState.isZoomed) { _, isZoomed in
+            if isZoomed {
+                leftEdgeTapResolver.cancel()
+            }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
+                leftEdgeTapResolver.cancel()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
                 }
             case .background:
+                leftEdgeTapResolver.cancel()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
@@ -377,6 +402,16 @@ struct PDFReaderView: View {
         }
     }
 
+    @ViewBuilder
+    private func applyingAppearanceEnvironment<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if let appearanceStore {
+            content()
+                .environment(appearanceStore)
+        } else {
+            content()
+        }
+    }
+
     // MARK: - Left-Edge Brightness Gesture
 
     private func leftEdgeBrightnessStrip(
@@ -387,11 +422,8 @@ struct PDFReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    readerState.handleDoubleTap()
-                }
-                .onTapGesture(count: 1) {
-                    previousPageTrigger &+= 1
+                .onTapGesture {
+                    handleLeftEdgeTap(containerWidth: containerSize.width)
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -415,10 +447,34 @@ struct PDFReaderView: View {
         }
     }
 
+    private func handleLeftEdgeTap(containerWidth: CGFloat) {
+        guard containerWidth.isFinite, containerWidth > 0 else {
+            return
+        }
+        leftEdgeTapResolver.registerTap(
+            at: CGPoint(x: 1, y: 0),
+            containerWidth: containerWidth,
+            isZoomed: readerState.isZoomed
+        ) { action in
+            switch action {
+            case .previousPage:
+                guard !readerState.isZoomed else {
+                    return
+                }
+                previousPageTrigger &+= 1
+            case .toggleHUD:
+                readerState.handleDoubleTap()
+            case .nextPage, .none:
+                break
+            }
+        }
+    }
+
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
+        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -570,6 +626,23 @@ struct PDFReaderView: View {
                             RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                                 .fill(glass.accentButtonBg)
                         )
+                        .overlay {
+                            if !isReducedGlass {
+                                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                                Color.white.opacity(0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.9
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
 
@@ -581,7 +654,7 @@ struct PDFReaderView: View {
                         .padding(.vertical, 11)
                         .background(
                             RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
-                                .fill(glass.cardTint)
+                                .fill(isReducedGlass ? glass.reducedTransparencyBg : glass.cardTint)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
@@ -661,6 +734,23 @@ struct PDFReaderView: View {
                             Capsule(style: .continuous)
                                 .fill(glass.accentButtonBg)
                         )
+                        .overlay {
+                            if !isReducedGlass {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                                Color.white.opacity(0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.9
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Voir les marque-pages")
@@ -690,6 +780,7 @@ struct PDFReaderView: View {
 
     private func closeReader() {
         isDismissing = true
+        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         searchCacheGeneration &+= 1

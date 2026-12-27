@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import Liseuse
@@ -566,6 +567,150 @@ final class EPUBReaderStateTests: XCTestCase {
         XCTAssertTrue(handledPrev)
         XCTAssertFalse(state.isHUDVisible)
         XCTAssertEqual(state.currentChapterIndex, 0)
+
+        state.closeSession()
+    }
+
+    // MARK: - 7. Fast Tap Integration & Snappy Transitions
+
+    @MainActor
+    private final class DeterministicTapScheduler {
+        struct ScheduledEntry {
+            let fireAt: TimeInterval
+            var isCancelled: Bool
+            var hasFired: Bool
+            let action: @MainActor () -> Void
+        }
+
+        var now: TimeInterval = 50.0
+        private var entries: [ScheduledEntry] = []
+
+        func schedule(
+            delay: TimeInterval,
+            action: @escaping @MainActor () -> Void
+        ) -> FastReaderTapResolver.CancelToken {
+            let index = entries.count
+            entries.append(
+                ScheduledEntry(
+                    fireAt: now + delay,
+                    isCancelled: false,
+                    hasFired: false,
+                    action: action
+                )
+            )
+            return { [weak self] in
+                guard let self, self.entries.indices.contains(index) else {
+                    return
+                }
+                self.entries[index].isCancelled = true
+            }
+        }
+
+        func advance(by seconds: TimeInterval) {
+            now += seconds
+            var index = 0
+            while index < entries.count {
+                if !entries[index].isCancelled
+                    && !entries[index].hasFired
+                    && entries[index].fireAt <= now + 1e-9 {
+                    entries[index].hasFired = true
+                    entries[index].action()
+                }
+                index += 1
+            }
+        }
+    }
+
+    @MainActor
+    func testFastTapConstantsAndSnappyEPUBTransitionDuration() {
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
+        XCTAssertEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16, accuracy: 0.0001)
+        XCTAssertGreaterThanOrEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.16)
+        XCTAssertLessThanOrEqual(EPUBPageWebView.pageTurnTransitionDuration, 0.18)
+    }
+
+    @MainActor
+    func testFastTapResolverWithEPUBReaderStateLeftEdgeDoubleTapAndSingleTap() throws {
+        let epubData = EPUBTestFixture.makeEPUB(title: "Tap Rapide EPUB", chapterCount: 4)
+        let state = EPUBReaderState(
+            bookID: UUID(),
+            bookTitle: "Tap Rapide EPUB",
+            chapterCount: 4,
+            openSession: { id in try DecryptedEPUBSession(bookID: id, data: epubData) },
+            persistBookState: { _, _, _, _, _, _ in },
+            persistPreferences: { _, _, _, _, _ in }
+        )
+
+        state.open()
+        state.goToChapter(1, progressFraction: 0.0)
+        XCTAssertFalse(state.isHUDVisible)
+
+        let scheduler = DeterministicTapScheduler()
+        let resolver = FastReaderTapResolver(
+            nowProvider: { scheduler.now },
+            scheduleProvider: { delay, action in
+                scheduler.schedule(delay: delay, action: action)
+            }
+        )
+
+        let dispatchTap: @MainActor (CGPoint) -> Void = { point in
+            resolver.registerTap(
+                at: point,
+                containerWidth: 400,
+                isZoomed: false
+            ) { action in
+                switch action {
+                case .toggleHUD:
+                    state.handleDoubleTap()
+                case .previousPage:
+                    state.handleEdgeTap(zone: .previousPage)
+                case .nextPage:
+                    state.handleEdgeTap(zone: .nextPage)
+                case .none:
+                    break
+                }
+            }
+        }
+
+        // Left-edge double-tap (x = 1) toggles HUD cleanly without turning a page
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.10)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertFalse(state.isHUDVisible)
+
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+
+        scheduler.advance(by: 0.25)
+        XCTAssertTrue(state.isHUDVisible)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+
+        // Left-edge single tap turns previous chapter after 150 ms and hides HUD
+        dispatchTap(CGPoint(x: 1, y: 0))
+        scheduler.advance(by: 0.14)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+        scheduler.advance(by: 0.01)
+        XCTAssertEqual(state.currentChapterIndex, 0)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Right-edge single tap turns next chapter after 150 ms
+        dispatchTap(CGPoint(x: 360, y: 200))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+
+        // Center single tap is a strict no-op
+        dispatchTap(CGPoint(x: 200, y: 200))
+        scheduler.advance(by: 0.15)
+        XCTAssertEqual(state.currentChapterIndex, 1)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Cancelling pending tap (e.g., brightness drag / swipe / pinch) drops it
+        dispatchTap(CGPoint(x: 1, y: 0))
+        resolver.cancel()
+        scheduler.advance(by: 0.25)
+        XCTAssertEqual(state.currentChapterIndex, 1)
 
         state.closeSession()
     }

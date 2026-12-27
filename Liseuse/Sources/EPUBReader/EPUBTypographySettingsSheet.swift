@@ -7,6 +7,8 @@ struct EPUBTypographySettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
@@ -31,6 +33,11 @@ struct EPUBTypographySettingsSheet: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var showsTwoColumnsToggle: Bool {
@@ -117,7 +124,12 @@ struct EPUBTypographySettingsSheet: View {
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+            .toolbarBackground(
+                isReducedGlass
+                    ? AnyShapeStyle(theme.backgroundColor)
+                    : AnyShapeStyle(Material.ultraThinMaterial),
+                for: .navigationBar
+            )
             .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -235,10 +247,27 @@ struct EPUBTypographySettingsSheet: View {
                 RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
                     .fill(isSelected ? glass.accentButtonBg : glass.segmentedTrackBg)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
-                    .strokeBorder(isSelected ? glass.accentButtonBg : glass.hairline, lineWidth: 1)
-            )
+            .overlay {
+                if isSelected && !isReducedGlass {
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                    Color.white.opacity(0.08)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                        .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: LiquidGlassRadii.innerRow, style: .continuous)
+                        .strokeBorder(isSelected ? glass.accentButtonBg : glass.hairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Police \(family.displayName)")

@@ -24,6 +24,7 @@ struct EPUBReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
+    @State private var leftEdgeTapResolver = FastReaderTapResolver()
     @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
@@ -31,6 +32,9 @@ struct EPUBReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
@@ -80,6 +84,11 @@ struct EPUBReaderView: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     var body: some View {
@@ -184,9 +193,9 @@ struct EPUBReaderView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .animation(.easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
-                .animation(.easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
-                .animation(.easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
         }
         .statusBarHidden(!readerState.isHUDVisible)
@@ -203,6 +212,7 @@ struct EPUBReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
+                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
                 dismissBookmarkToast()
                 dismissPinchPill()
@@ -213,89 +223,97 @@ struct EPUBReaderView: View {
             }
         )
         .sheet(item: $dictionaryLookupRequest) { request in
-            OfflineDictionarySheet(term: request.term, theme: readerState.theme)
+            applyingAppearanceEnvironment {
+                OfflineDictionarySheet(term: request.term, theme: readerState.theme)
+            }
         }
         .sheet(isPresented: $isTypographySettingsPresented) {
-            applyingEyeProtection {
-                EPUBTypographySettingsSheet(state: readerState)
-                    .environment(activeReadingPrefs)
-                    .environment(activeOrientationLock)
+            applyingAppearanceEnvironment {
+                applyingEyeProtection {
+                    EPUBTypographySettingsSheet(state: readerState)
+                        .environment(activeReadingPrefs)
+                        .environment(activeOrientationLock)
+                }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(item: $activeNavigationTab) { tab in
-            applyingEyeProtection {
-                ReaderNavigationSheet(
-                    theme: readerState.theme,
-                    bookFormat: .epub,
-                    initialTab: tab,
-                    outlineItems: readerState.outlineItems,
-                    bookmarks: store.bookmarks(for: readerState.bookID),
-                    currentPDFPageIndex: nil,
-                    currentEPUBChapterIndex: readerState.currentChapterIndex,
-                    onSelectOutline: { destination in
-                        if case .epubChapter(let chapterIndex, let fragment) = destination {
+            applyingAppearanceEnvironment {
+                applyingEyeProtection {
+                    ReaderNavigationSheet(
+                        theme: readerState.theme,
+                        bookFormat: .epub,
+                        initialTab: tab,
+                        outlineItems: readerState.outlineItems,
+                        bookmarks: store.bookmarks(for: readerState.bookID),
+                        currentPDFPageIndex: nil,
+                        currentEPUBChapterIndex: readerState.currentChapterIndex,
+                        onSelectOutline: { destination in
+                            if case .epubChapter(let chapterIndex, let fragment) = destination {
+                                sessionTracker.registerActivity()
+                                readerState.isHUDVisible = false
+                                readerState.goToOutlineDestination(
+                                    chapterIndex: chapterIndex,
+                                    fragment: fragment
+                                )
+                            }
+                        },
+                        onSelectBookmark: { bookmark in
                             sessionTracker.registerActivity()
                             readerState.isHUDVisible = false
-                            readerState.goToOutlineDestination(
-                                chapterIndex: chapterIndex,
-                                fragment: fragment
+                            readerState.goToChapter(
+                                bookmark.pageIndex,
+                                progressFraction: bookmark.chapterProgressFraction ?? 0.0,
+                                startAtEnd: false,
+                                persist: true
                             )
-                        }
-                    },
-                    onSelectBookmark: { bookmark in
-                        sessionTracker.registerActivity()
-                        readerState.isHUDVisible = false
-                        readerState.goToChapter(
-                            bookmark.pageIndex,
-                            progressFraction: bookmark.chapterProgressFraction ?? 0.0,
-                            startAtEnd: false,
-                            persist: true
-                        )
-                    },
-                    onDeleteBookmark: { bookmarkID in
-                        sessionTracker.registerActivity()
-                        store.deleteBookmark(id: bookmarkID)
-                    },
-                    appliesEyeProtectionOverlay: false
-                )
+                        },
+                        onDeleteBookmark: { bookmarkID in
+                            sessionTracker.registerActivity()
+                            store.deleteBookmark(id: bookmarkID)
+                        },
+                        appliesEyeProtectionOverlay: false
+                    )
+                }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $isSearchPresented) {
-            applyingEyeProtection {
-                BookSearchSheet(
-                    theme: readerState.theme,
-                    performSearch: { query in
-                        sessionTracker.registerActivity()
-                        guard let session = readerState.session, !session.isClosed else {
-                            return []
-                        }
-                        let cachedTexts = epubSearchTextCache
-                        let outcome = try await BookSearchEngine.searchEPUB(
-                            session: session,
-                            query: query,
-                            cachedChapterTexts: cachedTexts
-                        )
-                        if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
-                            epubSearchTextCache = outcome.chapterTexts
-                        }
-                        return outcome.results
-                    },
-                    onSelectResult: { result in
-                        if case .epub(let chapterIndex, let occurrenceIndex, let matchedQuery) = result.target {
+            applyingAppearanceEnvironment {
+                applyingEyeProtection {
+                    BookSearchSheet(
+                        theme: readerState.theme,
+                        performSearch: { query in
                             sessionTracker.registerActivity()
-                            readerState.jumpToSearchResult(
-                                chapterIndex: chapterIndex,
-                                occurrenceIndexInChapter: occurrenceIndex,
-                                query: matchedQuery
+                            guard let session = readerState.session, !session.isClosed else {
+                                return []
+                            }
+                            let cachedTexts = epubSearchTextCache
+                            let outcome = try await BookSearchEngine.searchEPUB(
+                                session: session,
+                                query: query,
+                                cachedChapterTexts: cachedTexts
                             )
-                        }
-                    },
-                    appliesEyeProtectionOverlay: false
-                )
+                            if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
+                                epubSearchTextCache = outcome.chapterTexts
+                            }
+                            return outcome.results
+                        },
+                        onSelectResult: { result in
+                            if case .epub(let chapterIndex, let occurrenceIndex, let matchedQuery) = result.target {
+                                sessionTracker.registerActivity()
+                                readerState.jumpToSearchResult(
+                                    chapterIndex: chapterIndex,
+                                    occurrenceIndexInChapter: occurrenceIndex,
+                                    query: matchedQuery
+                                )
+                            }
+                        },
+                        appliesEyeProtectionOverlay: false
+                    )
+                }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -332,6 +350,7 @@ struct EPUBReaderView: View {
         }
         .onDisappear {
             isDismissing = true
+            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
             dismissBookmarkToast()
             dismissPinchPill()
@@ -345,11 +364,13 @@ struct EPUBReaderView: View {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
+                leftEdgeTapResolver.cancel()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
                 }
             case .background:
+                leftEdgeTapResolver.cancel()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
@@ -363,6 +384,16 @@ struct EPUBReaderView: View {
             @unknown default:
                 break
             }
+        }
+    }
+
+    @ViewBuilder
+    private func applyingAppearanceEnvironment<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if let appearanceStore {
+            content()
+                .environment(appearanceStore)
+        } else {
+            content()
         }
     }
 
@@ -383,11 +414,8 @@ struct EPUBReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    readerState.handleDoubleTap()
-                }
-                .onTapGesture(count: 1) {
-                    previousPageTrigger &+= 1
+                .onTapGesture {
+                    handleLeftEdgeTap(containerWidth: containerSize.width)
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -408,10 +436,31 @@ struct EPUBReaderView: View {
         }
     }
 
+    private func handleLeftEdgeTap(containerWidth: CGFloat) {
+        guard containerWidth.isFinite, containerWidth > 0 else {
+            return
+        }
+        leftEdgeTapResolver.registerTap(
+            at: CGPoint(x: 1, y: 0),
+            containerWidth: containerWidth,
+            isZoomed: false
+        ) { action in
+            switch action {
+            case .previousPage:
+                previousPageTrigger &+= 1
+            case .toggleHUD:
+                readerState.handleDoubleTap()
+            case .nextPage, .none:
+                break
+            }
+        }
+    }
+
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
+        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -570,6 +619,23 @@ struct EPUBReaderView: View {
                             Capsule(style: .continuous)
                                 .fill(glass.accentButtonBg)
                         )
+                        .overlay {
+                            if !isReducedGlass {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                                Color.white.opacity(0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.9
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
 
@@ -581,7 +647,7 @@ struct EPUBReaderView: View {
                         .padding(.vertical, 12)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(glass.cardTint)
+                                .fill(isReducedGlass ? glass.reducedTransparencyBg : glass.cardTint)
                         )
                         .overlay(
                             Capsule(style: .continuous)
@@ -672,6 +738,23 @@ struct EPUBReaderView: View {
                             Capsule(style: .continuous)
                                 .fill(glass.accentButtonBg)
                         )
+                        .overlay {
+                            if !isReducedGlass {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                                Color.white.opacity(0.08)
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.9
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Voir les marque-pages")
@@ -701,6 +784,7 @@ struct EPUBReaderView: View {
 
     private func closeReader() {
         isDismissing = true
+        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
         dismissBookmarkToast()
         dismissPinchPill()

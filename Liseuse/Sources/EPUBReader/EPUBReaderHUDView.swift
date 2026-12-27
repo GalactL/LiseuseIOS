@@ -16,6 +16,7 @@ struct EPUBReaderHUDView: View {
 
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         state: EPUBReaderState,
@@ -113,7 +114,7 @@ struct EPUBReaderHUDView: View {
         .opacity(state.isHUDVisible ? 1.0 : 0.0)
         .allowsHitTesting(state.isHUDVisible)
         .accessibilityHidden(!state.isHUDVisible)
-        .animation(.easeInOut(duration: 0.2), value: state.isHUDVisible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isHUDVisible)
     }
 
     // MARK: - Top Bar

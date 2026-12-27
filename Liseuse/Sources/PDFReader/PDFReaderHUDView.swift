@@ -16,6 +16,8 @@ struct PDFReaderHUDView: View {
 
     @State private var scrubbedPageIndex: Int? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
 
     init(
         state: PDFReaderState,
@@ -43,6 +45,11 @@ struct PDFReaderHUDView: View {
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(state.theme)
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var metrics: PDFReadingMetrics {
@@ -281,28 +288,7 @@ struct PDFReaderHUDView: View {
         return Button {
             state.toggleAutoCropMargins()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "crop")
-                    .font(.caption.weight(.semibold))
-                Text("Recadrage")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isActive ? glass.accentButtonText : glass.textPrimary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(minHeight: 34)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isActive ? glass.accentButtonBg : glass.cardTint)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isActive ? glass.border.opacity(0.35) : glass.hairline,
-                        lineWidth: 1
-                    )
-            )
+            autoCropPillLabel(isActive: isActive)
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -310,5 +296,64 @@ struct PDFReaderHUDView: View {
         .accessibilityValue(isActive ? "Activé" : "Désactivé")
         .accessibilityHint("Réduit automatiquement les marges blanches des pages")
         .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func autoCropPillLabel(isActive: Bool) -> some View {
+        let content = HStack(spacing: 5) {
+            Image(systemName: "crop")
+                .font(.caption.weight(.semibold))
+            Text("Recadrage")
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(isActive ? glass.accentButtonText : glass.textPrimary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(minHeight: 34)
+
+        if isActive {
+            content
+                .background {
+                    ZStack {
+                        Capsule(style: .continuous)
+                            .fill(glass.accentButtonBg)
+                        if !isReducedGlass {
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(glass.isDark ? 0.16 : 0.24),
+                                            .clear
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .center
+                                    )
+                                )
+                        }
+                    }
+                }
+                .clipShape(Capsule(style: .continuous))
+                .overlay {
+                    if !isReducedGlass {
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(glass.isDark ? 0.34 : 0.48),
+                                        Color.white.opacity(0.08)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.9
+                            )
+                            .allowsHitTesting(false)
+                    }
+                }
+        } else {
+            content
+                .readerGlassCapsule(.hud, palette: glass)
+        }
     }
 }
