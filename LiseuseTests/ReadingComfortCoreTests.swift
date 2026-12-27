@@ -824,6 +824,108 @@ final class ReadingComfortCoreTests: XCTestCase {
         XCTAssertTrue(midExcerpt?.hasPrefix("…") == true)
     }
 
+    // MARK: - 6. ReaderJumpHistory (PDF & EPUB Jump-Back Pill Model)
+
+    func testReaderJumpHistoryPDFRecordNoOpChainedConsumeAutoClearAndManualClear() {
+        var history = ReaderJumpHistory()
+        XCTAssertNil(history.returnPoint)
+        XCTAssertEqual(ReaderJumpHistory.maxSequentialStepsBeforeAutoClear, 2)
+
+        // No-op jump to same PDF page is ignored
+        history.recordJump(from: .pdf(pageIndex: 41), to: .pdf(pageIndex: 41))
+        XCTAssertNil(history.returnPoint)
+
+        // Real jump records pre-jump anchor with French labels
+        history.recordJump(from: .pdf(pageIndex: 41), to: .pdf(pageIndex: 80))
+        XCTAssertEqual(history.returnPoint?.origin, .pdf(pageIndex: 41))
+        XCTAssertEqual(history.returnPoint?.sequentialStepsSinceJump, 0)
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir à p. 42")
+        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir à la page 42")
+
+        // 1 sequential page turn keeps anchor; chained jump preserves original anchor and resets step count
+        history.recordSequentialPageTurn()
+        XCTAssertEqual(history.returnPoint?.sequentialStepsSinceJump, 1)
+
+        history.recordJump(from: .pdf(pageIndex: 81), to: .pdf(pageIndex: 120))
+        XCTAssertEqual(history.returnPoint?.origin, .pdf(pageIndex: 41))
+        XCTAssertEqual(history.returnPoint?.sequentialStepsSinceJump, 0)
+
+        // 2 sequential page turns auto-clear the return point
+        history.recordSequentialPageTurn()
+        XCTAssertNotNil(history.returnPoint)
+        XCTAssertEqual(history.returnPoint?.sequentialStepsSinceJump, 1)
+
+        history.recordSequentialPageTurn()
+        XCTAssertNil(history.returnPoint)
+
+        // Consume returns origin once and clears
+        history.recordJump(from: .pdf(pageIndex: 12), to: .pdf(pageIndex: 3))
+        XCTAssertEqual(history.consumeReturnPoint(), .pdf(pageIndex: 12))
+        XCTAssertNil(history.returnPoint)
+        XCTAssertNil(history.consumeReturnPoint())
+
+        // Jumping back to original anchor clears redundant return point
+        history.recordJump(from: .pdf(pageIndex: 5), to: .pdf(pageIndex: 25))
+        XCTAssertEqual(history.returnPoint?.origin, .pdf(pageIndex: 5))
+        history.recordJump(from: .pdf(pageIndex: 25), to: .pdf(pageIndex: 5))
+        XCTAssertNil(history.returnPoint)
+
+        // Manual clear
+        history.recordJump(from: .pdf(pageIndex: 0), to: .pdf(pageIndex: 9))
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir à p. 1")
+        history.clear()
+        XCTAssertNil(history.returnPoint)
+    }
+
+    func testReaderJumpHistoryEPUBRecordNoOpThresholdChainedAndLabels() {
+        var history = ReaderJumpHistory()
+
+        // Same chapter with delta < 0.05 is ignored as no-op
+        history.recordJump(
+            from: .epub(chapterIndex: 2, chapterProgressFraction: 0.40),
+            to: .epub(chapterIndex: 2, chapterProgressFraction: 0.44)
+        )
+        XCTAssertNil(history.returnPoint)
+
+        // Same chapter with delta >= 0.05 is recorded
+        history.recordJump(
+            from: .epub(chapterIndex: 2, chapterProgressFraction: 0.40),
+            to: .epub(chapterIndex: 2, chapterProgressFraction: 0.85)
+        )
+        XCTAssertEqual(
+            history.returnPoint?.origin,
+            .epub(chapterIndex: 2, chapterProgressFraction: 0.40)
+        )
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir au Ch. 3")
+        XCTAssertEqual(history.returnPoint?.accessibilityLabel, "Revenir au chapitre 3")
+
+        // Chained jump to another chapter preserves original chapter 2 @ 0.40 anchor
+        history.recordJump(
+            from: .epub(chapterIndex: 2, chapterProgressFraction: 0.85),
+            to: .epub(chapterIndex: 7, chapterProgressFraction: 0.0)
+        )
+        XCTAssertEqual(
+            history.returnPoint?.origin,
+            .epub(chapterIndex: 2, chapterProgressFraction: 0.40)
+        )
+
+        // Consume yields exact original chapter + fraction
+        let consumed = history.consumeReturnPoint()
+        XCTAssertEqual(consumed, .epub(chapterIndex: 2, chapterProgressFraction: 0.40))
+        XCTAssertNil(history.returnPoint)
+
+        // Cross-chapter jump with out-of-range/negative values is sanitized safely
+        history.recordJump(
+            from: .epub(chapterIndex: -1, chapterProgressFraction: 1.5),
+            to: .epub(chapterIndex: 4, chapterProgressFraction: 0.0)
+        )
+        XCTAssertEqual(
+            history.returnPoint?.origin,
+            .epub(chapterIndex: 0, chapterProgressFraction: 1.0)
+        )
+        XCTAssertEqual(history.returnPoint?.buttonLabel, "Revenir au Ch. 1")
+    }
+
     // MARK: - Helpers
 
     private func makeEPUBWithCustomChapters(

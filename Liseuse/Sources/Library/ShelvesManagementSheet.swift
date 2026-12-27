@@ -143,6 +143,7 @@ struct ShelvesManagementSheet: View {
                     .listRowSeparatorTint(palette.hairline)
                 }
                 .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("Étagères")
             .navigationBarTitleDisplayMode(.inline)

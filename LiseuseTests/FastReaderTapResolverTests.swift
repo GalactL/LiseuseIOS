@@ -84,58 +84,120 @@ final class FastReaderTapResolverTests: XCTestCase {
     }
 
     func testConstantsMatchSpecification() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.28, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
     }
 
-    func testSingleTapResolvesLeftRightCenterAndZoomedAfter150ms() {
+    func testCenterSingleTapTogglesHUDImmediatelyWhetherZoomedOrNot() {
+        for isZoomed in [false, true] {
+            let scheduler = ManualClockScheduler()
+            let resolver = makeResolver(scheduler: scheduler)
+            var actions: [ReaderTapAction] = []
+
+            resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: isZoomed) {
+                actions.append($0)
+            }
+
+            // 0 ms latency: toggled immediately with no pending timer scheduled
+            XCTAssertEqual(actions, [.toggleHUD])
+            XCTAssertFalse(resolver.hasPendingTap)
+            XCTAssertTrue(scheduler.entries.isEmpty)
+        }
+    }
+
+    func testRapidCenterDoubleTapTogglesOnceAndAbsorbsSecondTapWithoutFlicker() {
+        for isZoomed in [false, true] {
+            let scheduler = ManualClockScheduler()
+            let resolver = makeResolver(scheduler: scheduler)
+            var actions: [ReaderTapAction] = []
+
+            resolver.registerTap(at: CGPoint(x: 200, y: 220), containerWidth: 400, isZoomed: isZoomed) {
+                actions.append($0)
+            }
+            XCTAssertEqual(actions, [.toggleHUD])
+            XCTAssertFalse(resolver.hasPendingTap)
+
+            // 2nd tap within 280 ms and 44 pt is absorbed
+            scheduler.now += 0.14
+            resolver.registerTap(at: CGPoint(x: 212, y: 210), containerWidth: 400, isZoomed: isZoomed) {
+                actions.append($0)
+            }
+            XCTAssertEqual(actions, [.toggleHUD])
+            XCTAssertFalse(resolver.hasPendingTap)
+            XCTAssertTrue(scheduler.entries.isEmpty)
+
+            // No delayed callback fires later either
+            scheduler.advance(by: 0.40)
+            XCTAssertEqual(actions, [.toggleHUD])
+        }
+    }
+
+    func testCenterTapsMoreThan280msApartToggleHUDTwice() {
         let scheduler = ManualClockScheduler()
         let resolver = makeResolver(scheduler: scheduler)
         var actions: [ReaderTapAction] = []
 
-        // Left zone -> .previousPage after 150 ms
+        resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: false) {
+            actions.append($0)
+        }
+        XCTAssertEqual(actions, [.toggleHUD])
+
+        scheduler.now += 0.29
+        resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: false) {
+            actions.append($0)
+        }
+        XCTAssertEqual(actions, [.toggleHUD, .toggleHUD])
+        XCTAssertFalse(resolver.hasPendingTap)
+    }
+
+    func testSingleTapResolvesLeftRightAndZoomedEdgesAfter280ms() {
+        let scheduler = ManualClockScheduler()
+        let resolver = makeResolver(scheduler: scheduler)
+        var actions: [ReaderTapAction] = []
+
+        // Left zone -> .previousPage after 280 ms
         resolver.registerTap(at: CGPoint(x: 40, y: 200), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
         XCTAssertTrue(actions.isEmpty)
         XCTAssertTrue(resolver.hasPendingTap)
-        XCTAssertEqual(scheduler.entries.last?.delay ?? -1, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(scheduler.entries.last?.delay ?? -1, 0.28, accuracy: 0.0001)
 
-        scheduler.advance(by: 0.14)
+        scheduler.advance(by: 0.27)
         XCTAssertTrue(actions.isEmpty)
 
         scheduler.advance(by: 0.01)
         XCTAssertEqual(actions, [.previousPage])
         XCTAssertFalse(resolver.hasPendingTap)
 
-        // Right zone -> .nextPage after 150 ms
+        // Right zone -> .nextPage after 280 ms
         resolver.registerTap(at: CGPoint(x: 360, y: 200), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.previousPage, .nextPage])
 
-        // Center zone -> .none after 150 ms
-        resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: false) {
-            actions.append($0)
-        }
-        scheduler.advance(by: 0.15)
-        XCTAssertEqual(actions, [.previousPage, .nextPage, .none])
-
-        // Zoomed left edge -> .none after 150 ms
+        // Zoomed left edge -> .none after 280 ms
         resolver.registerTap(at: CGPoint(x: 30, y: 200), containerWidth: 400, isZoomed: true) {
             actions.append($0)
         }
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
+        XCTAssertEqual(actions, [.previousPage, .nextPage, .none])
+
+        // Zoomed right edge -> .none after 280 ms
+        resolver.registerTap(at: CGPoint(x: 370, y: 200), containerWidth: 400, isZoomed: true) {
+            actions.append($0)
+        }
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.previousPage, .nextPage, .none, .none])
     }
 
-    func testDoubleTapCancelsSingleTapAndTogglesHUDAnywhere() {
+    func testDoubleTapCancelsEdgeSingleTapAndTogglesHUDAnywhere() {
         let testPoints: [(CGPoint, Bool)] = [
             (CGPoint(x: 35, y: 220), false),   // left zone
-            (CGPoint(x: 200, y: 220), false),  // center zone
             (CGPoint(x: 365, y: 220), false),  // right zone
-            (CGPoint(x: 35, y: 220), true)     // zoomed
+            (CGPoint(x: 35, y: 220), true),    // zoomed left edge
+            (CGPoint(x: 365, y: 220), true)    // zoomed right edge
         ]
 
         for (firstPoint, isZoomed) in testPoints {
@@ -148,7 +210,7 @@ final class FastReaderTapResolverTests: XCTestCase {
             }
             XCTAssertTrue(resolver.hasPendingTap)
 
-            scheduler.now += 0.10
+            scheduler.now += 0.20
             let secondPoint = CGPoint(x: firstPoint.x + 12, y: firstPoint.y - 8)
             resolver.registerTap(at: secondPoint, containerWidth: 400, isZoomed: isZoomed) {
                 actions.append($0)
@@ -159,7 +221,7 @@ final class FastReaderTapResolverTests: XCTestCase {
             XCTAssertTrue(scheduler.entries[0].isCancelled)
 
             // Even if an old timer callback fires spuriously, it must not emit a stale page turn.
-            scheduler.advance(by: 0.30)
+            scheduler.advance(by: 0.40)
             scheduler.forceFireAllIncludingCancelled()
             XCTAssertEqual(actions, [.toggleHUD])
         }
@@ -174,8 +236,8 @@ final class FastReaderTapResolverTests: XCTestCase {
             actions.append($0)
         }
 
-        // Exact 0.15 s elapsed and exact 44 pt Euclidean distance
-        scheduler.now += 0.15
+        // Exact 0.28 s elapsed and exact 44 pt Euclidean distance
+        scheduler.now += 0.28
         resolver.registerTap(at: CGPoint(x: 94, y: 100), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
@@ -194,8 +256,8 @@ final class FastReaderTapResolverTests: XCTestCase {
             actions.append($0)
         }
 
-        // Second tap 50 pt away (45+ > 44 pt) on right edge within 80 ms
-        scheduler.now += 0.08
+        // Second tap 320 pt away (> 44 pt) on right edge within 120 ms
+        scheduler.now += 0.12
         resolver.registerTap(at: CGPoint(x: 360, y: 200), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
@@ -205,8 +267,8 @@ final class FastReaderTapResolverTests: XCTestCase {
         XCTAssertTrue(scheduler.entries[0].isCancelled)
         XCTAssertTrue(resolver.hasPendingTap)
 
-        // Advancing 150 ms resolves second tap as .nextPage
-        scheduler.advance(by: 0.15)
+        // Advancing 280 ms resolves second tap as .nextPage
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.previousPage, .nextPage])
         XCTAssertFalse(resolver.hasPendingTap)
     }
@@ -220,14 +282,14 @@ final class FastReaderTapResolverTests: XCTestCase {
             actions.append($0)
         }
 
-        scheduler.now += 0.05
+        scheduler.now += 0.08
         // Distance = 45 pt > 44 pt, still in left zone
         resolver.registerTap(at: CGPoint(x: 65, y: 100), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
 
         XCTAssertEqual(actions, [.previousPage])
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.previousPage, .previousPage])
     }
 
@@ -240,8 +302,8 @@ final class FastReaderTapResolverTests: XCTestCase {
             actions.append($0)
         }
 
-        // Advance clock past 150 ms without firing timers yet (simulating delayed runloop)
-        scheduler.now += 0.16
+        // Advance clock past 280 ms without firing timers yet (simulating delayed runloop)
+        scheduler.now += 0.29
         resolver.registerTap(at: CGPoint(x: 360, y: 200), containerWidth: 400, isZoomed: false) {
             actions.append($0)
         }
@@ -249,11 +311,11 @@ final class FastReaderTapResolverTests: XCTestCase {
         XCTAssertEqual(actions, [.nextPage])
         XCTAssertTrue(resolver.hasPendingTap)
 
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.nextPage, .nextPage])
     }
 
-    func testCancelClearsPendingTapAndPreventsDoubleTapChain() {
+    func testCancelClearsPendingTapAndImmediateToggleAbsorptionState() {
         let scheduler = ManualClockScheduler()
         let resolver = makeResolver(scheduler: scheduler)
         var actions: [ReaderTapAction] = []
@@ -277,7 +339,20 @@ final class FastReaderTapResolverTests: XCTestCase {
             actions.append($0)
         }
         XCTAssertTrue(actions.isEmpty)
-        scheduler.advance(by: 0.15)
+        scheduler.advance(by: 0.28)
         XCTAssertEqual(actions, [.nextPage])
+
+        // Cancelling after an immediate center tap clears absorption state too
+        resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: false) {
+            actions.append($0)
+        }
+        XCTAssertEqual(actions, [.nextPage, .toggleHUD])
+
+        resolver.cancel()
+        scheduler.now += 0.08
+        resolver.registerTap(at: CGPoint(x: 200, y: 200), containerWidth: 400, isZoomed: false) {
+            actions.append($0)
+        }
+        XCTAssertEqual(actions, [.nextPage, .toggleHUD, .toggleHUD])
     }
 }

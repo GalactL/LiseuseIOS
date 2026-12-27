@@ -45,11 +45,13 @@ extension PDFTouchZone {
         containerWidth: CGFloat,
         isZoomed: Bool
     ) -> ReaderTapAction {
-        guard !isZoomed else { return .none }
         switch resolve(tapX: tapX, containerWidth: containerWidth) {
-        case .previousPage: return .previousPage
-        case .nextPage: return .nextPage
-        case .toggleHUD: return .none
+        case .toggleHUD:
+            return .toggleHUD
+        case .previousPage:
+            return isZoomed ? .none : .previousPage
+        case .nextPage:
+            return isZoomed ? .none : .nextPage
         }
     }
 

@@ -567,6 +567,7 @@ struct LibraryView: View {
                     .padding(.bottom, tabBarScrollClearance)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
@@ -714,6 +715,14 @@ struct LibraryView: View {
     private var filterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                sortMenuChip
+
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(width: 1, height: 22)
+                    .padding(.horizontal, 4)
+                    .accessibilityHidden(true)
+
                 ForEach(LibraryStatusFilter.allCases) { filter in
                     let isSelected = store.selectedFilter == filter
                     filterChip(title: filter.title, isSelected: isSelected) {
@@ -744,6 +753,61 @@ struct LibraryView: View {
             .padding(.vertical, 2)
         }
         .tabSwipeExclusionZone()
+    }
+
+    private var sortMenuChip: some View {
+        let isCustomSort = store.sortOption != .recentlyRead
+
+        return Menu {
+            ForEach(LibrarySortOption.allCases) { option in
+                Button {
+                    store.sortOption = option
+                } label: {
+                    if store.sortOption == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Label(option.title, systemImage: option.systemImage)
+                    }
+                }
+            }
+        } label: {
+            sortMenuChipLabel(isCustomSort: isCustomSort)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Trier la bibliothèque")
+        .accessibilityValue(store.sortOption.title)
+        .accessibilityHint("Choisir l'ordre de tri des livres")
+    }
+
+    @ViewBuilder
+    private func sortMenuChipLabel(isCustomSort: Bool) -> some View {
+        let label = HStack(spacing: 6) {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.caption.weight(.semibold))
+            Text(store.sortOption.shortTitle)
+                .font(.subheadline.weight(isCustomSort ? .semibold : .medium))
+        }
+        .foregroundStyle(isCustomSort ? palette.accentButtonText : palette.textPrimary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+
+        if isCustomSort {
+            label
+                .background(
+                    Capsule()
+                        .fill(palette.accentButtonBg)
+                )
+                .liquidGlassAccentCapsuleRim(palette: palette)
+                .shadow(
+                    color: palette.accentButtonBg.opacity(0.28),
+                    radius: 8,
+                    x: 0,
+                    y: 3
+                )
+        } else {
+            label
+                .liquidGlassCapsule(.card, palette: palette)
+        }
     }
 
     @ViewBuilder

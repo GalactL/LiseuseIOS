@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import Liseuse
 
@@ -316,5 +318,482 @@ final class TabSwipeEngineTests: XCTestCase {
                 settingsDepth: 0
             )
         )
+    }
+
+    // MARK: - Slide Invincibility Policy
+
+    func testInvincibilityCooldownConstantIs240Milliseconds() {
+        XCTAssertEqual(TabSwipeInvincibilityPolicy.cooldownDuration, 0.24, accuracy: 0.0001)
+    }
+
+    func testInvincibilityBlocksDuringActiveDragDecelerationAndScrub() {
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: true,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: true,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: true,
+                lastSlideEndedAt: nil,
+                now: 10.0
+            )
+        )
+        // Active gesture blocks even if timestamp is non-finite or stale
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: true,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 1.0,
+                now: .nan
+            )
+        )
+    }
+
+    func testInvincibilityBlocksInsideCooldownAndUnblocksAtAndAfter240ms() {
+        let endedAt: TimeInterval = 100.0
+
+        // Inside 240 ms cooldown window: 0 ms, 120 ms, 239 ms
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.0
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.12
+            )
+        )
+        XCTAssertTrue(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.239
+            )
+        )
+
+        // At and after 240 ms: 240 ms, 300 ms
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.24
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.30
+            )
+        )
+    }
+
+    func testInvincibilityAllowsStationaryTapsWithZeroDelay() {
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: nil,
+                now: 42.0
+            )
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: nil, now: 42.0),
+            0.0,
+            accuracy: 0.0001
+        )
+    }
+
+    func testInvincibilityHandlesNonFiniteAndClockRewindSafely() {
+        // Clock rewind (now < lastSlideEndedAt) fails open so UI never locks up
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 50.0,
+                now: 49.9
+            )
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: 50.0, now: 49.9),
+            0.0,
+            accuracy: 0.0001
+        )
+
+        // Non-finite timestamps or non-positive cooldown fail open
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: .nan,
+                now: 10.0
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: .nan
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: .infinity,
+                now: .infinity
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: 0.0
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: -0.5
+            )
+        )
+        XCTAssertFalse(
+            TabSwipeInvincibilityPolicy.isInteractionBlocked(
+                isDragging: false,
+                isDecelerating: false,
+                isScrubbing: false,
+                lastSlideEndedAt: 10.0,
+                now: 10.05,
+                cooldown: .nan
+            )
+        )
+    }
+
+    func testInvincibilityRemainingCooldownAccuracy() {
+        let endedAt: TimeInterval = 25.0
+
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt),
+            0.24,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.10),
+            0.14,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.239),
+            0.001,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 0.24),
+            0.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(lastSlideEndedAt: endedAt, now: endedAt + 1.0),
+            0.0,
+            accuracy: 0.0001
+        )
+        // Custom cooldown override
+        XCTAssertEqual(
+            TabSwipeInvincibilityPolicy.remainingCooldown(
+                lastSlideEndedAt: endedAt,
+                now: endedAt + 0.15,
+                cooldown: 0.50
+            ),
+            0.35,
+            accuracy: 0.0001
+        )
+    }
+
+    // MARK: - Native UIKit Tab Pager
+
+    @MainActor
+    func testTabPagerScrollViewTouchesShouldCancelControls() {
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+
+        XCTAssertTrue(scrollView.touchesShouldCancel(in: UIButton()))
+        XCTAssertTrue(scrollView.touchesShouldCancel(in: UISwitch()))
+        XCTAssertFalse(scrollView.touchesShouldCancel(in: UISlider()))
+    }
+
+    @MainActor
+    func testTabPagerScrollViewAllowsMidPageRecoveryInsideExclusionRect() {
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        scrollView.contentSize = CGSize(width: 1600, height: 800)
+        scrollView.isSwipeEnabled = true
+        scrollView.exclusionRects = [CGRect(x: -10, y: -10, width: 420, height: 820)]
+
+        // Settled on an exact page boundary: touch inside exclusion rect is rejected.
+        scrollView.contentOffset = CGPoint(x: 0, y: 0)
+        XCTAssertFalse(scrollView.isMidPageTransition)
+        XCTAssertFalse(scrollView.gestureRecognizerShouldBegin(scrollView.panGestureRecognizer))
+
+        // Mid-page offset: bypasses exclusion rects so halted deceleration can recover cleanly.
+        scrollView.contentOffset = CGPoint(x: 160, y: 0)
+        XCTAssertTrue(scrollView.isMidPageTransition)
+        XCTAssertTrue(scrollView.gestureRecognizerShouldBegin(scrollView.panGestureRecognizer))
+
+        // When swiping is disabled, gesture remains rejected.
+        scrollView.isSwipeEnabled = false
+        XCTAssertFalse(scrollView.gestureRecognizerShouldBegin(scrollView.panGestureRecognizer))
+    }
+
+    @MainActor
+    func testTabPagerViewControllerStuckInteractionRecoveryUnlocksAndSnaps() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var committedIndices: [Int] = []
+        var progressEvents: [CGFloat?] = []
+        var stateEvents: [(Bool, Bool)] = []
+
+        controller.update(
+            selectedIndex: 0,
+            scrubProgress: nil,
+            isSwipeEnabled: true,
+            isContentInteractionBlocked: false,
+            exclusionRects: [],
+            reduceMotion: true,
+            onInteractiveProgressChanged: { progressEvents.append($0) },
+            onCommittedIndexChanged: { committedIndices.append($0) },
+            onInteractionStateChanged: { stateEvents.append(($0, $1)) },
+            pageContent: { _ in EmptyView() }
+        )
+
+        // Simulate a flick that entered deceleration and was halted mid-page without delegate end callbacks.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 310, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        controller.recoverStuckUserInteractionIfNeeded()
+
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertEqual(committedIndices.last, 1)
+        XCTAssertFalse(progressEvents.isEmpty)
+        if let lastProgress = progressEvents.last {
+            XCTAssertNil(lastProgress)
+        }
+        XCTAssertEqual(stateEvents.last?.0, false)
+        XCTAssertEqual(stateEvents.last?.1, false)
+    }
+
+    @MainActor
+    func testTabPagerViewControllerScrubHandoffAndResizeRealignment() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var progressEvents: [CGFloat?] = []
+        var stateEvents: [(Bool, Bool)] = []
+
+        func applyUpdate(
+            selectedIndex: Int,
+            scrubProgress: CGFloat?,
+            reduceMotion: Bool = true
+        ) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: scrubProgress,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: reduceMotion,
+                onInteractiveProgressChanged: { progressEvents.append($0) },
+                onCommittedIndexChanged: { _ in },
+                onInteractionStateChanged: { stateEvents.append(($0, $1)) },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0, scrubProgress: nil)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 0, accuracy: 0.001)
+
+        // 1. Tab-bar scrub handoff during active deceleration cancels deceleration and tracks scrub.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 180, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        applyUpdate(selectedIndex: 0, scrubProgress: 2.5)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 1000, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
+        XCTAssertEqual(stateEvents.last?.0, false)
+        XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertFalse(progressEvents.isEmpty)
+        if let lastProgress = progressEvents.last {
+            XCTAssertNil(lastProgress)
+        }
+
+        // Settling scrub aligns contentOffset.x to exact multiple of pageWidth (3 * 400 = 1200).
+        applyUpdate(selectedIndex: 3, scrubProgress: nil)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 1200, accuracy: 0.001)
+
+        // 2. Direct tab tap during active deceleration preempts deceleration cleanly.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 950, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        applyUpdate(selectedIndex: 1, scrubProgress: nil)
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 400, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
+        XCTAssertEqual(stateEvents.last?.0, false)
+        XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertFalse(progressEvents.isEmpty)
+        if let lastProgress = progressEvents.last {
+            XCTAssertNil(lastProgress)
+        }
+
+        // 3. Resize / rotation realignment cancels active deceleration and snaps to exact pageWidth multiple.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 520, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        let rotatedWidth: CGFloat = 844
+        controller.view.frame = CGRect(x: 0, y: 0, width: rotatedWidth, height: 390)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+
+        XCTAssertEqual(controller.scrollView.contentOffset.x, 1 * rotatedWidth, accuracy: 0.001)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        flushMainQueue()
+        XCTAssertEqual(stateEvents.last?.0, false)
+        XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertFalse(progressEvents.isEmpty)
+        if let lastProgress = progressEvents.last {
+            XCTAssertNil(lastProgress)
+        }
+    }
+
+    @MainActor
+    func testTabPagerViewControllerDeferredResetDoesNotClobberNewDrag() {
+        let controller = TabPagerViewController(pageCount: 4, initialSelectedIndex: 0) { _ in
+            EmptyView()
+        }
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        controller.view.layoutIfNeeded()
+
+        var progressEvents: [CGFloat?] = []
+        var stateEvents: [(Bool, Bool)] = []
+
+        func applyUpdate(selectedIndex: Int, scrubProgress: CGFloat?) {
+            controller.update(
+                selectedIndex: selectedIndex,
+                scrubProgress: scrubProgress,
+                isSwipeEnabled: true,
+                isContentInteractionBlocked: false,
+                exclusionRects: [],
+                reduceMotion: true,
+                onInteractiveProgressChanged: { progressEvents.append($0) },
+                onCommittedIndexChanged: { _ in },
+                onInteractionStateChanged: { stateEvents.append(($0, $1)) },
+                pageContent: { _ in EmptyView() }
+            )
+        }
+
+        applyUpdate(selectedIndex: 0, scrubProgress: nil)
+
+        // Enter active deceleration, then trigger a scrub handoff that queues a deferred reset.
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        controller.scrollView.contentOffset = CGPoint(x: 180, y: 0)
+        controller.scrollViewDidEndDragging(controller.scrollView, willDecelerate: true)
+        progressEvents.removeAll()
+        stateEvents.removeAll()
+
+        applyUpdate(selectedIndex: 0, scrubProgress: 1.5)
+        XCTAssertTrue(stateEvents.isEmpty)
+        XCTAssertTrue(progressEvents.isEmpty)
+
+        // Before the main queue drains, start a new drag (bumping interactionEpoch).
+        controller.scrollViewWillBeginDragging(controller.scrollView)
+        XCTAssertEqual(stateEvents.count, 1)
+        XCTAssertEqual(stateEvents.last?.0, true)
+        XCTAssertEqual(stateEvents.last?.1, false)
+
+        // Pumping the main queue must drop the stale deferred reset so active drag state stays intact.
+        flushMainQueue()
+        XCTAssertEqual(stateEvents.count, 1)
+        XCTAssertEqual(stateEvents.last?.0, true)
+        XCTAssertEqual(stateEvents.last?.1, false)
+        XCTAssertTrue(progressEvents.isEmpty)
+    }
+
+    @MainActor
+    private func flushMainQueue() {
+        let drained = expectation(description: "Drain main queue")
+        DispatchQueue.main.async {
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 1.0)
     }
 }

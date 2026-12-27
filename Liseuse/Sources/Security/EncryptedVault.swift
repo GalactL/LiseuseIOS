@@ -605,7 +605,8 @@ final class EncryptedVault: @unchecked Sendable {
             return DecryptedPDFSession(
                 bookID: bookID,
                 document: document,
-                storageMode: .inMemory
+                storageMode: .inMemory,
+                inMemoryData: plaintext
             )
         }
 

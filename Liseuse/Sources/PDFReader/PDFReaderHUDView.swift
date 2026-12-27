@@ -216,7 +216,7 @@ struct PDFReaderHUDView: View {
                     }
                     let targetPage = pageIndex(forProgress: finalProgress)
                     scrubbedPageIndex = nil
-                    state.goToPage(targetPage, persist: true)
+                    state.commitScrub(toPageIndex: targetPage)
                 }
             )
 

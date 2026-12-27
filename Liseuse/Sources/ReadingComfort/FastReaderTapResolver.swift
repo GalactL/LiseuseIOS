@@ -4,7 +4,7 @@ import QuartzCore
 
 enum FastReaderTapConstants {
     /// Maximum interval (in seconds) between two taps to recognize a double-tap.
-    static let doubleTapWindow: TimeInterval = 0.15
+    static let doubleTapWindow: TimeInterval = 0.28
 
     /// Maximum Euclidean distance (in points) between two taps to recognize a double-tap.
     static let maxDoubleTapDistance: CGFloat = 44
@@ -12,17 +12,16 @@ enum FastReaderTapConstants {
 
 /// Deterministic `@MainActor` tap disambiguator for EPUB and PDF readers.
 ///
-/// Resolves single-tap page turns after `doubleTapWindow` (`150 ms`) instead of waiting
-/// for UIKit's default ~300–350 ms `require(toFail:)` delay, while recognizing double-taps
-/// anywhere within `maxDoubleTapDistance` (`44 pt`) to toggle the reader HUD immediately.
-///
-/// Behavior of `onAction`:
-/// - Double-tap within `doubleTapWindow` and `maxDoubleTapDistance`: immediately invokes
-///   `onAction(.toggleHUD)` and cancels the pending single-tap timer.
-/// - Single-tap after `doubleTapWindow` (or flushed when a second tap lands farther than
-///   `maxDoubleTapDistance` or after `doubleTapWindow`): invokes `onAction` with the
-///   resolved `PDFTouchZone.resolveSingleTapAction(...)` value (`.previousPage`,
-///   `.nextPage`, or `.none`).
+/// Supports dual HUD triggering:
+/// - **Center single-tap (`0.25 ... 0.75`)**: immediately toggles the reader HUD with
+///   0 ms latency (whether zoomed or not), while absorbing a rapid 2nd tap within
+///   `doubleTapWindow` (`280 ms`) and `maxDoubleTapDistance` (`44 pt`) so double-tapping
+///   the center never flickers open-then-closed.
+/// - **Double-tap anywhere**: within `doubleTapWindow` (`280 ms`) and `maxDoubleTapDistance`
+///   (`44 pt`), cancels any pending edge page turn and immediately invokes `onAction(.toggleHUD)`.
+/// - **Edge single-tap**: after `doubleTapWindow` (or flushed when a second tap lands farther
+///   than `maxDoubleTapDistance` or after `doubleTapWindow`), invokes `onAction` with
+///   `.previousPage`, `.nextPage`, or `.none` (when zoomed).
 @MainActor
 final class FastReaderTapResolver {
     typealias NowProvider = @MainActor () -> TimeInterval
@@ -44,6 +43,7 @@ final class FastReaderTapResolver {
     private let nowProvider: NowProvider
     private let scheduleProvider: ScheduleProvider
     private var pendingTap: PendingTap?
+    private var lastImmediateToggleTap: (point: CGPoint, timestamp: TimeInterval)?
     private var nextTapID: UInt64 = 0
 
     var hasPendingTap: Bool {
@@ -92,6 +92,7 @@ final class FastReaderTapResolver {
 
             previous.cancelTimer?()
             pendingTap = nil
+            lastImmediateToggleTap = nil
 
             if isWithinTimeWindow && isWithinSpatialRadius {
                 onAction(.toggleHUD)
@@ -99,17 +100,37 @@ final class FastReaderTapResolver {
             }
 
             // Flush the superseded first tap as a resolved single-tap action before
-            // arming the newly arrived tap.
+            // handling the newly arrived tap.
             previous.onAction(previous.singleTapAction)
+        } else if let immediate = lastImmediateToggleTap {
+            let elapsed = now - immediate.timestamp
+            let distance = hypot(point.x - immediate.point.x, point.y - immediate.point.y)
+            let isWithinTimeWindow = elapsed.isFinite && elapsed >= 0 && elapsed <= doubleTapWindow + 1e-9
+            let isWithinSpatialRadius = distance.isFinite && distance <= maxDoubleTapDistance + 1e-9
+
+            lastImmediateToggleTap = nil
+
+            if isWithinTimeWindow && isWithinSpatialRadius {
+                // Absorb the rapid 2nd tap on the center zone so double-tapping the center
+                // toggles the HUD once without flickering open-then-closed.
+                return
+            }
         }
 
-        nextTapID &+= 1
-        let tapID = nextTapID
         let singleTapAction = PDFTouchZone.resolveSingleTapAction(
             tapX: point.x,
             containerWidth: containerWidth,
             isZoomed: isZoomed
         )
+
+        if singleTapAction == .toggleHUD {
+            lastImmediateToggleTap = (point: point, timestamp: now)
+            onAction(.toggleHUD)
+            return
+        }
+
+        nextTapID &+= 1
+        let tapID = nextTapID
 
         pendingTap = PendingTap(
             id: tapID,
@@ -132,6 +153,7 @@ final class FastReaderTapResolver {
     /// Cancels any pending scheduled tap and resets internal disambiguation state.
     /// Call on swipe, pinch, brightness drag, text selection dismissal, and view tear-down.
     func cancel() {
+        lastImmediateToggleTap = nil
         guard let current = pendingTap else {
             return
         }

@@ -1,4 +1,23 @@
+import Foundation
 import SwiftUI
+
+struct StatisticsBookMetadataSnapshot: Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let author: String?
+    let format: BookFormat
+
+    static func make(from books: [Book]) -> [StatisticsBookMetadataSnapshot] {
+        books.map {
+            StatisticsBookMetadataSnapshot(
+                id: $0.id,
+                title: $0.title,
+                author: $0.author,
+                format: $0.format
+            )
+        }
+    }
+}
 
 /// Local-only reading statistics tab rendered in Liseuse's iOS Liquid Glass style.
 /// All metrics are computed on-device from `LibraryStore.readingSessions`.
@@ -9,9 +28,11 @@ struct StatisticsView: View {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
+    @State private var cachedSummary: ReadingStatisticsSummary? = nil
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -31,15 +52,25 @@ struct StatisticsView: View {
         appearanceStore.palette
     }
 
-    private var summary: ReadingStatisticsSummary {
-        ReadingStatisticsCalculator.summarize(
+    private var bookMetadataSnapshots: [StatisticsBookMetadataSnapshot] {
+        StatisticsBookMetadataSnapshot.make(from: store.books)
+    }
+
+    private func refreshSummary() {
+        let updatedSummary = ReadingStatisticsCalculator.summarize(
             sessions: store.readingSessions,
             books: store.books
         )
+        if updatedSummary != cachedSummary {
+            cachedSummary = updatedSummary
+        }
     }
 
     var body: some View {
-        let currentSummary = summary
+        let currentSummary = cachedSummary ?? ReadingStatisticsCalculator.summarize(
+            sessions: store.readingSessions,
+            books: store.books
+        )
 
         ZStack {
             LiquidGlassCanvasBackground(palette: palette)
@@ -55,11 +86,26 @@ struct StatisticsView: View {
         .fullScreenCover(item: $bookToOpen) { book in
             readerDestination(for: book)
         }
-        .onChange(of: store.books) { _, updatedBooks in
+        .onAppear {
+            refreshSummary()
+        }
+        .onChange(of: store.readingSessions) { _, _ in
+            refreshSummary()
+        }
+        .onChange(of: bookMetadataSnapshots) { _, updatedSnapshots in
             if let openBook = bookToOpen,
-               !updatedBooks.contains(where: { $0.id == openBook.id }) {
+               !updatedSnapshots.contains(where: { $0.id == openBook.id }) {
                 bookToOpen = nil
             }
+            refreshSummary()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshSummary()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshSummary()
         }
     }
 

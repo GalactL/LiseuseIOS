@@ -101,7 +101,9 @@ struct LiseuseApp: App {
         #endif
     }
 
+    @MainActor
     private func purgeActiveVaultEphemeralFiles() {
+        BookCoverImageCache.shared.removeAll()
         #if DEBUG
         if let screenshotVaultRootDirectory {
             EncryptedVault.purgeEphemeralFiles(in: screenshotVaultRootDirectory)

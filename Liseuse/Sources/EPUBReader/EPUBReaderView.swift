@@ -101,6 +101,13 @@ struct EPUBReaderView: View {
         #endif
     }
 
+    private var jumpBackBottomPadding: CGFloat {
+        if readerState.isHUDVisible {
+            return 116
+        }
+        return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 28
+    }
+
     var body: some View {
         applyingEyeProtection {
             GeometryReader { geometry in
@@ -200,6 +207,17 @@ struct EPUBReaderView: View {
                     )
                     .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
 
+                    if let jumpReturnPoint = readerState.jumpReturnPoint,
+                       readerState.session != nil,
+                       bookmarkFeedbackMessage == nil {
+                        VStack {
+                            Spacer(minLength: 0)
+                            jumpBackPill(jumpReturnPoint)
+                                .padding(.bottom, jumpBackBottomPadding)
+                        }
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+
                     if let feedbackMessage = bookmarkFeedbackMessage {
                         VStack {
                             Spacer(minLength: 0)
@@ -217,6 +235,8 @@ struct EPUBReaderView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.jumpReturnPoint)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
         }
@@ -285,9 +305,14 @@ struct EPUBReaderView: View {
                         onSelectBookmark: { bookmark in
                             sessionTracker.registerActivity()
                             readerState.isHUDVisible = false
+                            let targetProgress = bookmark.chapterProgressFraction ?? 0.0
+                            readerState.recordJumpReturnPoint(
+                                toChapterIndex: bookmark.pageIndex,
+                                progressFraction: targetProgress
+                            )
                             readerState.goToChapter(
                                 bookmark.pageIndex,
-                                progressFraction: bookmark.chapterProgressFraction ?? 0.0,
+                                progressFraction: targetProgress,
                                 startAtEnd: false,
                                 persist: true
                             )
@@ -572,6 +597,55 @@ struct EPUBReaderView: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Luminosité \(percentage) pour cent")
+    }
+
+    // MARK: - Jump-Back Pill
+
+    private func jumpBackPill(_ returnPoint: ReaderJumpReturnPoint) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                sessionTracker.registerActivity()
+                readerState.returnToPreviousJumpPosition()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(glass.accentText)
+                        .accessibilityHidden(true)
+
+                    Text(returnPoint.buttonLabel)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(glass.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(returnPoint.accessibilityLabel)
+
+            Divider()
+                .frame(height: 16)
+                .overlay(glass.hairline)
+                .accessibilityHidden(true)
+
+            Button {
+                sessionTracker.registerActivity()
+                readerState.dismissJumpReturnPoint()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(glass.textSecondary)
+                    .frame(width: 34, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Ignorer le retour")
+        }
+        .padding(.trailing, 4)
+        .readerGlassCapsule(.hud, palette: glass)
     }
 
     // MARK: - Pinch Font-Size Indicator Pill

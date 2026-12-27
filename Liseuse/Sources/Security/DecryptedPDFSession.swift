@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PDFKit
 
@@ -12,6 +13,7 @@ final class DecryptedPDFSession {
 
     private let lock = NSLock()
     private var _document: PDFDocument?
+    private var _inMemoryData: Data?
     private var _ephemeralFileURL: URL?
     private var _isClosed = false
 
@@ -37,12 +39,34 @@ final class DecryptedPDFSession {
         bookID: UUID,
         document: PDFDocument,
         storageMode: StorageMode,
-        ephemeralFileURL: URL? = nil
+        ephemeralFileURL: URL? = nil,
+        inMemoryData: Data? = nil
     ) {
         self.bookID = bookID
         self.storageMode = storageMode
         self._document = document
         self._ephemeralFileURL = ephemeralFileURL
+        self._inMemoryData = (storageMode == .inMemory) ? inMemoryData : nil
+    }
+
+    func makeIsolatedCGPDFDocument() -> CGPDFDocument? {
+        let data: Data?
+        lock.lock()
+        if !_isClosed,
+           storageMode == .inMemory,
+           let storedData = _inMemoryData,
+           !storedData.isEmpty {
+            data = storedData
+        } else {
+            data = nil
+        }
+        lock.unlock()
+
+        guard let data,
+              let provider = CGDataProvider(data: data as CFData) else {
+            return nil
+        }
+        return CGPDFDocument(provider)
     }
 
     func close() {
@@ -54,8 +78,9 @@ final class DecryptedPDFSession {
             return
         }
         _isClosed = true
-        // Release PDFDocument before removing any backing ephemeral file so PDFKit drops its handle first.
+        // Release PDFDocument and decrypted bytes before removing any backing ephemeral file so PDFKit drops its handle first.
         _document = nil
+        _inMemoryData = nil
         fileToRemove = _ephemeralFileURL
         _ephemeralFileURL = nil
         lock.unlock()
