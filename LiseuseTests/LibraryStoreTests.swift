@@ -1738,18 +1738,16 @@ final class LibraryStoreTests: XCTestCase {
         // Strictly O(1) miss before async load
         XCTAssertNil(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224))
 
-        let loadedCompact = try XCTUnwrap(
-            await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 224)
-        )
+        let loadedCompactResult = await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 224)
+        let loadedCompact = try XCTUnwrap(loadedCompactResult)
         let cachedCompact = try XCTUnwrap(
             store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224)
         )
         XCTAssertTrue(loadedCompact === cachedCompact)
 
         // Different pixel size caches independently without clobbering compact entry
-        let loadedGrid = try XCTUnwrap(
-            await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 570)
-        )
+        let loadedGridResult = await store.loadDownsampledThumbnail(for: book.id, targetPixelSize: 570)
+        let loadedGrid = try XCTUnwrap(loadedGridResult)
         XCTAssertTrue(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 570) === loadedGrid)
         XCTAssertTrue(store.cachedDownsampledThumbnail(for: book.id, targetPixelSize: 224) === cachedCompact)
 
