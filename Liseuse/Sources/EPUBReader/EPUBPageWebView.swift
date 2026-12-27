@@ -1513,7 +1513,8 @@ extension EPUBPageWebView {
             let payload: [String: Any] = [
                 "page": clampedPage,
                 "stride": stride,
-                "animated": useAnimation
+                "animated": useAnimation,
+                "duration": EPUBPageWebView.pageTurnTransitionDuration
             ]
             guard let jsonPayload = Self.encodeJSONLiteral(payload) else {
                 return
@@ -1524,7 +1525,7 @@ extension EPUBPageWebView {
               var body = document.body;
               if (!body) { return false; }
               body.style.transition = params.animated
-                ? 'transform 0.16s cubic-bezier(0.22, 1, 0.36, 1)'
+                ? 'transform ' + params.duration + 's cubic-bezier(0.22, 1, 0.36, 1)'
                 : 'none';
               body.style.transform = 'translate3d(' + (-params.page * params.stride) + 'px, 0px, 0px)';
               return true;

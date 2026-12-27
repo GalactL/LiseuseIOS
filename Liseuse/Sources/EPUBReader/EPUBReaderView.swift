@@ -414,8 +414,11 @@ struct EPUBReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    handleLeftEdgeTap(containerWidth: containerSize.width)
+                .onTapGesture(coordinateSpace: .local) { location in
+                    handleLeftEdgeTap(
+                        at: location,
+                        containerWidth: containerSize.width
+                    )
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
@@ -436,12 +439,16 @@ struct EPUBReaderView: View {
         }
     }
 
-    private func handleLeftEdgeTap(containerWidth: CGFloat) {
+    private func handleLeftEdgeTap(at location: CGPoint, containerWidth: CGFloat) {
         guard containerWidth.isFinite, containerWidth > 0 else {
             return
         }
+        let resolvedLocation = CGPoint(
+            x: min(max(location.x, 1), PDFBrightnessGesture.leftEdgeWidth),
+            y: location.y
+        )
         leftEdgeTapResolver.registerTap(
-            at: CGPoint(x: 1, y: 0),
+            at: resolvedLocation,
             containerWidth: containerWidth,
             isZoomed: false
         ) { action in

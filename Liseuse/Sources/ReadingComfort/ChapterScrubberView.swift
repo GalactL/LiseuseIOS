@@ -21,7 +21,19 @@ struct ChapterScrubberView: View {
     @State private var lastDragX: CGFloat? = nil
     @State private var lastDragTimestamp: Date? = nil
 
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
+    }
+
+    private var tooltipPalette: LiquidGlassPalette {
+        colorScheme == .dark ? .dark : .light
+    }
 
     private static let thumbDiameter: CGFloat = 20
     private static let trackHeight: CGFloat = 6
@@ -135,10 +147,23 @@ struct ChapterScrubberView: View {
                     .truncationMode(.tail)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.thinMaterial, in: Capsule(style: .continuous))
+                    .background {
+                        if isReducedGlass {
+                            Capsule(style: .continuous)
+                                .fill(tooltipPalette.reducedTransparencyCardBg)
+                        } else {
+                            Capsule(style: .continuous)
+                                .fill(.thinMaterial)
+                        }
+                    }
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(secondaryTextColor.opacity(0.24), lineWidth: 0.75)
+                            .strokeBorder(
+                                isReducedGlass
+                                    ? tooltipPalette.reducedTransparencyBorder
+                                    : secondaryTextColor.opacity(0.24),
+                                lineWidth: isReducedGlass ? 1 : 0.75
+                            )
                     }
                     .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
                     .offset(y: -36)

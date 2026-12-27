@@ -717,7 +717,7 @@ extension PDFPageCanvasView {
                 object: pdfView,
                 queue: .main
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
                     self?.handlePageChanged()
                 }
             }
@@ -727,7 +727,7 @@ extension PDFPageCanvasView {
                 object: pdfView,
                 queue: .main
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
                     self?.handleScaleChanged()
                 }
             }
@@ -749,10 +749,10 @@ extension PDFPageCanvasView {
                 return
             }
 
-            tapResolver.cancel()
             state.onUserActivity?()
 
             if state.currentPageIndex != newIndex {
+                tapResolver.cancel()
                 state.goToPage(newIndex)
             }
 
@@ -770,8 +770,14 @@ extension PDFPageCanvasView {
             guard let pdfView else {
                 return
             }
-            tapResolver.cancel()
+            let previouslyZoomed = wasZoomed
+            let previousRatio = state.zoomScaleRatio
             syncZoomState(for: pdfView)
+            let didChangeUserZoom = (previouslyZoomed || wasZoomed)
+                && (previouslyZoomed != wasZoomed || abs(state.zoomScaleRatio - previousRatio) > 0.005)
+            if !isApplyingProgrammaticChange && didChangeUserZoom {
+                tapResolver.cancel()
+            }
         }
 
         private func handleLayoutSizeChange() {
@@ -919,6 +925,9 @@ extension PDFPageCanvasView {
             pdfView.maxScaleFactor = max(fitScale * 4.0, 4.0)
 
             if force || !state.isZoomed || pdfView.scaleFactor < fitScale {
+                let wasProgrammatic = isApplyingProgrammaticChange
+                isApplyingProgrammaticChange = true
+                defer { isApplyingProgrammaticChange = wasProgrammatic }
                 pdfView.scaleFactor = fitScale
                 pdfView.autoScales = true
                 wasZoomed = false
@@ -982,13 +991,17 @@ extension PDFPageCanvasView {
             let rawRatio = Double(pdfView.scaleFactor / fitScale)
             let ratio = rawRatio.isFinite ? max(1.0, rawRatio) : 1.0
             let zoomed = ratio > 1.05
-            if wasZoomed && !zoomed {
+            let wasPreviouslyZoomed = wasZoomed
+            wasZoomed = zoomed
+            if wasPreviouslyZoomed && !zoomed {
                 // Returning from zoom to fit scale: snap cleanly and re-enable autoScales
                 // so horizontal page-turn swipes and edge taps work immediately.
+                let wasProgrammatic = isApplyingProgrammaticChange
+                isApplyingProgrammaticChange = true
+                defer { isApplyingProgrammaticChange = wasProgrammatic }
                 pdfView.scaleFactor = fitScale
                 pdfView.autoScales = true
             }
-            wasZoomed = zoomed
 
             let resolvedRatio = zoomed ? ratio : 1.0
             if (!zoomed && state.zoomScaleRatio != 1.0)
