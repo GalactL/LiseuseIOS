@@ -25,9 +25,9 @@ enum FastReaderTapConstants {
 ///   `.nextPage`, or `.none`).
 @MainActor
 final class FastReaderTapResolver {
-    typealias NowProvider = () -> TimeInterval
-    typealias CancelToken = () -> Void
-    typealias ScheduleProvider = (TimeInterval, @escaping @MainActor () -> Void) -> CancelToken
+    typealias NowProvider = @MainActor () -> TimeInterval
+    typealias CancelToken = @MainActor () -> Void
+    typealias ScheduleProvider = @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> CancelToken
 
     private struct PendingTap {
         let id: UInt64
@@ -54,7 +54,7 @@ final class FastReaderTapResolver {
         doubleTapWindow: TimeInterval = FastReaderTapConstants.doubleTapWindow,
         maxDoubleTapDistance: CGFloat = FastReaderTapConstants.maxDoubleTapDistance,
         nowProvider: @escaping NowProvider = { CACurrentMediaTime() },
-        scheduleProvider: @escaping ScheduleProvider = FastReaderTapResolver.defaultSchedule
+        scheduleProvider: ScheduleProvider? = nil
     ) {
         self.doubleTapWindow = doubleTapWindow.isFinite
             ? max(0, doubleTapWindow)
@@ -63,7 +63,9 @@ final class FastReaderTapResolver {
             ? max(0, maxDoubleTapDistance)
             : FastReaderTapConstants.maxDoubleTapDistance
         self.nowProvider = nowProvider
-        self.scheduleProvider = scheduleProvider
+        self.scheduleProvider = scheduleProvider ?? { delay, action in
+            Self.defaultSchedule(delay: delay, action: action)
+        }
     }
 
     /// Registers a completed tap at `point` inside a reader view of width `containerWidth`.
@@ -145,7 +147,7 @@ final class FastReaderTapResolver {
         current.onAction(current.singleTapAction)
     }
 
-    private static func defaultSchedule(
+    nonisolated private static func defaultSchedule(
         delay: TimeInterval,
         action: @escaping @MainActor () -> Void
     ) -> CancelToken {

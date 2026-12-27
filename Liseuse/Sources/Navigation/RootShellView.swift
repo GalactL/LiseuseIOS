@@ -245,6 +245,14 @@ struct RootShellView: View {
         GeometryReader { proxy in
             let containerWidth = max(proxy.size.width, 1)
             let pageProgress = swipeDragProgress ?? CGFloat(selectedIndex)
+            let pageAnimation: Animation? = {
+                if swipeDragProgress != nil {
+                    return nil
+                }
+                return reduceMotion
+                    ? Animation.easeInOut(duration: 0.18)
+                    : Animation.interactiveSpring(response: 0.34, dampingFraction: 0.86)
+            }()
 
             HStack(spacing: 0) {
                 ForEach(sections) { section in
@@ -257,14 +265,7 @@ struct RootShellView: View {
                 alignment: .leading
             )
             .offset(x: -pageProgress * containerWidth)
-            .animation(
-                swipeDragProgress != nil
-                    ? nil
-                    : (reduceMotion
-                        ? .easeInOut(duration: 0.18)
-                        : .interactiveSpring(response: 0.34, dampingFraction: 0.86)),
-                value: selectedIndex
-            )
+            .animation(pageAnimation, value: selectedIndex)
             .simultaneousGesture(tabSwipeGesture(containerWidth: containerWidth))
         }
         .coordinateSpace(RootTabCoordinateSpace.space)
@@ -426,6 +427,14 @@ struct RootShellView: View {
             )
             let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
             let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+            let bubbleAnimation: Animation? = {
+                if isInteracting {
+                    return nil
+                }
+                return reduceMotion
+                    ? Animation.easeInOut(duration: 0.16)
+                    : Animation.spring(response: 0.32, dampingFraction: 0.78)
+            }()
 
             ZStack(alignment: .leading) {
                 floatingGlassBubble(
@@ -434,14 +443,7 @@ struct RootShellView: View {
                     isInteracting: isInteracting
                 )
                 .offset(x: bubbleOffsetX)
-                .animation(
-                    isInteracting
-                        ? nil
-                        : (reduceMotion
-                            ? .easeInOut(duration: 0.16)
-                            : .spring(response: 0.32, dampingFraction: 0.78)),
-                    value: bubbleProgress
-                )
+                .animation(bubbleAnimation, value: bubbleProgress)
                 .allowsHitTesting(false)
 
                 HStack(spacing: slotSpacing) {

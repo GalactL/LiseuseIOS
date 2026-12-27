@@ -184,6 +184,7 @@ struct SettingsView: View {
                     hairlineColor: palette.hairline,
                     showsHeader: true
                 )
+                .tabSwipeExclusionZone()
             }
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
@@ -267,6 +268,7 @@ struct SettingsView: View {
                 hairlineColor: palette.hairline,
                 showsHeader: false
             )
+            .tabSwipeExclusionZone()
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }

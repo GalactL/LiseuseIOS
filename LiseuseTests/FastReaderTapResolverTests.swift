@@ -5,6 +5,7 @@ import XCTest
 
 @MainActor
 final class FastReaderTapResolverTests: XCTestCase {
+    @MainActor
     private final class ManualClockScheduler {
         struct Entry {
             let id: Int

@@ -33,6 +33,11 @@ struct BookDetailsSheet: View {
         appearanceStore?.palette ?? .light
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: reduceTransparency)
+            ?? reduceTransparency
+    }
+
     private var readerPalette: ReaderGlassPalette? {
         readerTheme.map { ReaderGlassPalette.forTheme($0) }
     }
@@ -223,7 +228,7 @@ struct BookDetailsSheet: View {
     @ViewBuilder
     private var drawerBackground: some View {
         if let readerPalette {
-            if reduceTransparency {
+            if isReducedGlass {
                 readerPalette.reducedTransparencyBg
                     .ignoresSafeArea()
             } else {
@@ -234,7 +239,7 @@ struct BookDetailsSheet: View {
                 .ignoresSafeArea()
             }
         } else {
-            if reduceTransparency {
+            if isReducedGlass {
                 appPalette.reducedTransparencyCardBg
                     .ignoresSafeArea()
             } else {
