@@ -30,9 +30,17 @@ struct ReaderNavigationSheet: View {
     let onDeleteBookmark: (UUID) -> Void
     let appliesEyeProtectionOverlay: Bool
 
+    private static let bookmarkDateStyle = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        .locale(Locale(identifier: "fr_FR"))
+
+    private let flattenedOutline: [ReaderOutlineItem]
+    private let activeOutlineItemID: String?
+
     @State private var selectedTab: ReaderNavigationTab
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
 
     init(
@@ -59,22 +67,36 @@ struct ReaderNavigationSheet: View {
         self.onSelectBookmark = onSelectBookmark
         self.onDeleteBookmark = onDeleteBookmark
         self.appliesEyeProtectionOverlay = appliesEyeProtectionOverlay
+
+        let flattened = ReaderOutlineItem.flatten(outlineItems)
+        self.flattenedOutline = flattened
+        self.activeOutlineItemID = Self.computeActiveOutlineItemID(
+            in: flattened,
+            bookFormat: bookFormat,
+            currentPDFPageIndex: currentPDFPageIndex,
+            currentEPUBChapterIndex: currentEPUBChapterIndex
+        )
     }
 
     private var glass: ReaderGlassPalette {
         ReaderGlassPalette.forTheme(theme)
     }
 
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
+    }
+
     private var activeRowTintColor: Color {
         glass.accentFill.opacity(glass.isDark ? 0.18 : 0.11)
     }
 
-    private var flattenedOutline: [ReaderOutlineItem] {
-        ReaderOutlineItem.flatten(outlineItems)
-    }
-
-    private var activeOutlineItemID: String? {
-        let items = flattenedOutline
+    private static func computeActiveOutlineItemID(
+        in items: [ReaderOutlineItem],
+        bookFormat: BookFormat,
+        currentPDFPageIndex: Int?,
+        currentEPUBChapterIndex: Int?
+    ) -> String? {
         guard !items.isEmpty else {
             return nil
         }
@@ -146,7 +168,10 @@ struct ReaderNavigationSheet: View {
                 }
                 .navigationTitle("Navigation")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(theme.backgroundColor, for: .navigationBar)
+                .readerSheetScrollHeader(
+                    opaqueColor: theme.backgroundColor,
+                    isReducedGlass: isReducedGlass
+                )
                 .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -205,6 +230,7 @@ struct ReaderNavigationSheet: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
+                .scrollIndicators(.hidden)
                 .task(id: activeID) {
                     guard activeID != nil else {
                         return
@@ -369,6 +395,7 @@ struct ReaderNavigationSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .background(theme.backgroundColor)
         }
     }
@@ -419,9 +446,9 @@ struct ReaderNavigationSheet: View {
         case .epub:
             if let title = bookmark.chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                !title.isEmpty {
-                return "Chapitre \(bookmark.pageIndex + 1) · \(title)"
+                return title
             }
-            return "Chapitre \(bookmark.pageIndex + 1)"
+            return "Section \(bookmark.pageIndex + 1)"
         }
     }
 
@@ -436,10 +463,7 @@ struct ReaderNavigationSheet: View {
     }
 
     private func formattedBookmarkDate(_ date: Date) -> String {
-        date.formatted(
-            Date.FormatStyle(date: .abbreviated, time: .shortened)
-                .locale(Locale(identifier: "fr_FR"))
-        )
+        date.formatted(Self.bookmarkDateStyle)
     }
 
     // MARK: - Empty State

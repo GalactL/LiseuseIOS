@@ -41,8 +41,11 @@ final class PDFReaderState {
 
     let marginCropper = PDFMarginCropper()
     @ObservationIgnored var onUserActivity: (@MainActor () -> Void)? = nil
+    @ObservationIgnored var onDirectLeftEdgeTap: (@MainActor () -> Bool)? = nil
 
     private let openSessionClosure: @MainActor (UUID) throws -> DecryptedPDFSession
+    private let openSessionAsyncClosure: (@MainActor (UUID) async throws -> DecryptedPDFSession)?
+    private let flushPendingSavesClosure: (@MainActor () -> Void)?
     private let persistBookStateClosure: @MainActor (
         _ bookID: UUID,
         _ pageIndex: Int,
@@ -59,8 +62,16 @@ final class PDFReaderState {
     private let nowProvider: @MainActor () -> Date
     @ObservationIgnored private var hasOpenedSession: Bool = false
     @ObservationIgnored private var isClosedByUser: Bool = false
+    @ObservationIgnored private var hasUnpersistedStateChanges: Bool = false
     @ObservationIgnored private var lastPersistedPageIndex: Int
     @ObservationIgnored private var pendingScrubOriginPageIndex: Int? = nil
+    @ObservationIgnored private var cachedSortedOutlineChapterPageIndices: [Int] = []
+    @ObservationIgnored internal private(set) var sessionLifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var openSessionTask: Task<Void, Never>? = nil
+
+    internal var isOpenTaskInFlight: Bool {
+        openSessionTask != nil
+    }
 
     var document: PDFDocument? {
         session?.document
@@ -92,7 +103,7 @@ final class PDFReaderState {
     convenience init(
         book: Book,
         store: LibraryStore,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let initialTheme = book.preferredTheme ?? store.readerPreferences.theme
         self.init(
@@ -110,6 +121,15 @@ final class PDFReaderState {
                     throw VaultError.ioFailure
                 }
                 return try store.openPDFSession(for: bookID)
+            },
+            openSessionAsync: { [weak store] bookID in
+                guard let store else {
+                    throw VaultError.ioFailure
+                }
+                return try await store.openPDFSessionAsync(for: bookID)
+            },
+            flushPendingSaves: { [weak store] in
+                store?.flushPendingReadingStateSaves()
             },
             persistBookState: { [weak store] bookID, pageIndex, theme, autoCropMargins, openedAt, didAdvancePosition in
                 store?.savePDFReadingState(
@@ -144,6 +164,8 @@ final class PDFReaderState {
         prefersTwoUpInLandscape: Bool = true,
         brightness: Double = 0.5,
         openSession: @escaping @MainActor (UUID) throws -> DecryptedPDFSession,
+        openSessionAsync: (@MainActor (UUID) async throws -> DecryptedPDFSession)? = nil,
+        flushPendingSaves: (@MainActor () -> Void)? = nil,
         persistBookState: @escaping @MainActor (
             _ bookID: UUID,
             _ pageIndex: Int,
@@ -157,7 +179,7 @@ final class PDFReaderState {
             _ transitionStyle: PageTransitionStyle,
             _ twoUpInLandscape: Bool
         ) -> Void,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         let safePageCount = max(0, pageCount)
         let clampedInitialPage = Self.clampedPageIndex(initialPageIndex, pageCount: safePageCount)
@@ -173,9 +195,11 @@ final class PDFReaderState {
         self.prefersTwoUpInLandscape = prefersTwoUpInLandscape
         self.brightness = brightness.isFinite ? min(max(brightness, 0.0), 1.0) : 0.5
         self.openSessionClosure = openSession
+        self.openSessionAsyncClosure = openSessionAsync
+        self.flushPendingSavesClosure = flushPendingSaves
         self.persistBookStateClosure = persistBookState
         self.persistPreferencesClosure = persistPreferences
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? { Date() }
     }
 
     func syncMetadata(from book: Book) {
@@ -197,6 +221,10 @@ final class PDFReaderState {
 
     func open() {
         isClosedByUser = false
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        sessionLifecycleGeneration &+= 1
+
         if let existingSession = session, !existingSession.isClosed, existingSession.document != nil {
             return
         }
@@ -212,41 +240,75 @@ final class PDFReaderState {
                 throw VaultError.emptyPDFPages
             }
 
-            session = openedSession
-            pageCount = max(1, pdfDocument.pageCount)
-            currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
-            lastPersistedPageIndex = currentPageIndex
-            outlineItems = PDFOutlineExtractor.extract(from: pdfDocument)
-            hasOpenedSession = true
-            errorMessage = nil
-            persistCurrentBookState(didAdvancePosition: false)
+            let extractedOutline = PDFOutlineExtractor.extract(from: pdfDocument)
+            finishOpeningSession(
+                openedSession,
+                pageCount: pdfDocument.pageCount,
+                outlineItems: extractedOutline,
+                persistInitialOpen: true
+            )
         } catch {
-            session = nil
-            outlineItems = []
-            errorMessage = Self.localizedMessage(for: error)
-            VaultLogger.error("Failed to open decrypted PDF session", code: "pdf_open")
+            handleOpenFailure(error, code: "pdf_open")
         }
+    }
+
+    /// Offloads vault decryption, `PDFDocument` opening, and `PDFOutlineExtractor` traversal
+    /// off `@MainActor` so opening or resuming large PDFs never stalls the UI thread.
+    func openAsync() {
+        isClosedByUser = false
+        if let existingSession = session, !existingSession.isClosed, existingSession.document != nil {
+            return
+        }
+        startAsyncOpen(persistInitialOpen: true, failureCode: "pdf_open")
     }
 
     func closeSession() {
         isClosedByUser = true
-        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) {
+        sessionLifecycleGeneration &+= 1
+        openSessionTask?.cancel()
+        openSessionTask = nil
+
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
             persistCurrentBookState(didAdvancePosition: false)
         }
+        flushPendingSavesClosure?()
         session?.close()
         session = nil
         outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
         pendingSearchHighlight = nil
         pendingScrubOriginPageIndex = nil
         jumpHistory.clear()
         hasOpenedSession = false
+        hasUnpersistedStateChanges = false
         marginCropper.clearCache()
+    }
+
+    func handleScenePhaseBackground() {
+        sessionLifecycleGeneration &+= 1
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        isZoomed = false
+        zoomScaleRatio = 1.0
+
+        if !didDeleteCurrentBook && (hasOpenedSession || session != nil) && hasUnpersistedStateChanges {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
+        flushPendingSavesClosure?()
+        session?.close()
+        session = nil
+        outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
     }
 
     func handleScenePhaseActive() {
         guard !isClosedByUser, session == nil || session?.isClosed == true else {
             return
         }
+
+        openSessionTask?.cancel()
+        openSessionTask = nil
+        sessionLifecycleGeneration &+= 1
 
         do {
             let reopenedSession = try openSessionClosure(bookID)
@@ -259,18 +321,138 @@ final class PDFReaderState {
                 throw VaultError.emptyPDFPages
             }
 
-            session = reopenedSession
-            pageCount = max(1, pdfDocument.pageCount)
-            currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
-            outlineItems = PDFOutlineExtractor.extract(from: pdfDocument)
-            hasOpenedSession = true
-            errorMessage = nil
+            let extractedOutline = PDFOutlineExtractor.extract(from: pdfDocument)
+            finishOpeningSession(
+                reopenedSession,
+                pageCount: pdfDocument.pageCount,
+                outlineItems: extractedOutline,
+                persistInitialOpen: false
+            )
         } catch {
-            session = nil
-            outlineItems = []
-            errorMessage = Self.localizedMessage(for: error)
-            VaultLogger.error("Failed to reopen decrypted PDF session on foreground", code: "pdf_reopen")
+            handleOpenFailure(error, code: "pdf_reopen")
         }
+    }
+
+    func handleScenePhaseActiveAsync() {
+        guard !isClosedByUser, session == nil || session?.isClosed == true else {
+            return
+        }
+        startAsyncOpen(persistInitialOpen: false, failureCode: "pdf_reopen")
+    }
+
+    internal func waitForOpenCompletion() async {
+        await openSessionTask?.value
+    }
+
+    private func startAsyncOpen(persistInitialOpen: Bool, failureCode: String) {
+        openSessionTask?.cancel()
+        sessionLifecycleGeneration &+= 1
+        let generation = sessionLifecycleGeneration
+        let targetBookID = bookID
+        let asyncOpener = openSessionAsyncClosure
+
+        openSessionTask = Task { @MainActor [weak self] in
+            guard let self else {
+                return
+            }
+
+            var pendingSession: DecryptedPDFSession? = nil
+            do {
+                let openedSession: DecryptedPDFSession
+                if let asyncOpener {
+                    openedSession = try await asyncOpener(targetBookID)
+                } else {
+                    openedSession = try self.openSessionClosure(targetBookID)
+                }
+                pendingSession = openedSession
+
+                guard !Task.isCancelled,
+                      !self.isClosedByUser,
+                      self.sessionLifecycleGeneration == generation else {
+                    openedSession.close()
+                    pendingSession = nil
+                    return
+                }
+
+                let extractTask = Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else {
+                        throw CancellationError()
+                    }
+                    guard !openedSession.isClosed, let pdfDocument = openedSession.document else {
+                        throw VaultError.corruptedPDF
+                    }
+                    guard pdfDocument.pageCount > 0 else {
+                        throw VaultError.emptyPDFPages
+                    }
+                    let outline = PDFOutlineExtractor.extract(from: pdfDocument)
+                    return (pdfDocument.pageCount, outline)
+                }
+
+                let (resolvedPageCount, extractedOutline) = try await withTaskCancellationHandler {
+                    try await extractTask.value
+                } onCancel: {
+                    extractTask.cancel()
+                }
+
+                guard !Task.isCancelled,
+                      !self.isClosedByUser,
+                      self.sessionLifecycleGeneration == generation else {
+                    openedSession.close()
+                    pendingSession = nil
+                    return
+                }
+
+                pendingSession = nil
+                self.finishOpeningSession(
+                    openedSession,
+                    pageCount: resolvedPageCount,
+                    outlineItems: extractedOutline,
+                    persistInitialOpen: persistInitialOpen
+                )
+            } catch {
+                pendingSession?.close()
+                pendingSession = nil
+                guard !Task.isCancelled,
+                      !self.isClosedByUser,
+                      self.sessionLifecycleGeneration == generation else {
+                    return
+                }
+                self.handleOpenFailure(error, code: failureCode)
+            }
+
+            if self.sessionLifecycleGeneration == generation {
+                self.openSessionTask = nil
+            }
+        }
+    }
+
+    private func finishOpeningSession(
+        _ openedSession: DecryptedPDFSession,
+        pageCount resolvedPageCount: Int,
+        outlineItems extractedOutline: [ReaderOutlineItem],
+        persistInitialOpen: Bool
+    ) {
+        session = openedSession
+        pageCount = max(1, resolvedPageCount)
+        currentPageIndex = Self.clampedPageIndex(currentPageIndex, pageCount: pageCount)
+        if persistInitialOpen {
+            lastPersistedPageIndex = currentPageIndex
+        }
+        outlineItems = extractedOutline
+        rebuildCachedOutlineChapterPageIndices()
+        hasOpenedSession = true
+        errorMessage = nil
+        if persistInitialOpen {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
+    }
+
+    private func handleOpenFailure(_ error: Error, code: String) {
+        session = nil
+        outlineItems = []
+        cachedSortedOutlineChapterPageIndices = []
+        errorMessage = Self.localizedMessage(for: error)
+        VaultLogger.error("Failed to open decrypted PDF session", code: code)
     }
 
     // MARK: - Navigation & Touch Interactions
@@ -334,6 +516,7 @@ final class PDFReaderState {
 
         if didChangeCurrentPage {
             currentPageIndex = clamped
+            hasUnpersistedStateChanges = true
         }
 
         if persist && (didChangeCurrentPage || didAdvanceFromPersisted) {
@@ -375,6 +558,13 @@ final class PDFReaderState {
         BookSearchEngine.makePDFExcerpt(from: document?.page(at: currentPageIndex)?.string)
     }
 
+    private func rebuildCachedOutlineChapterPageIndices() {
+        cachedSortedOutlineChapterPageIndices = ReadingETACalculator.sortedPDFChapterPageIndices(
+            from: outlineItems,
+            pageCount: pageCount
+        )
+    }
+
     func readingETAEstimate(
         book: Book,
         readingSessions: [ReadingSession]
@@ -383,6 +573,7 @@ final class PDFReaderState {
             currentPageIndex: currentPageIndex,
             pageCount: pageCount,
             outlineItems: outlineItems,
+            sortedChapterPageIndices: cachedSortedOutlineChapterPageIndices,
             recentSessions: readingSessions,
             book: book
         )
@@ -464,6 +655,9 @@ final class PDFReaderState {
 
     func setTheme(_ newTheme: ReadingTheme) {
         onUserActivity?()
+        if theme != newTheme {
+            hasUnpersistedStateChanges = true
+        }
         theme = newTheme
         persistCurrentBookState(didAdvancePosition: false)
         persistCurrentPreferences()
@@ -472,6 +666,7 @@ final class PDFReaderState {
     func toggleAutoCropMargins() {
         onUserActivity?()
         autoCropMargins.toggle()
+        hasUnpersistedStateChanges = true
         persistCurrentBookState(didAdvancePosition: false)
     }
 
@@ -488,7 +683,10 @@ final class PDFReaderState {
     }
 
     func persistReadingState() {
-        persistCurrentBookState(didAdvancePosition: false)
+        if hasUnpersistedStateChanges {
+            persistCurrentBookState(didAdvancePosition: false)
+        }
+        flushPendingSavesClosure?()
     }
 
     // MARK: - Private Helpers
@@ -505,6 +703,7 @@ final class PDFReaderState {
             nowProvider(),
             didAdvancePosition
         )
+        hasUnpersistedStateChanges = false
     }
 
     private func persistCurrentPreferences() {

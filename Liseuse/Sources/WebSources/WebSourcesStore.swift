@@ -35,22 +35,38 @@ final class WebSourcesStore {
 
     @ObservationIgnored private var vault: EncryptedVault?
     private let vaultFactory: () throws -> EncryptedVault
+    private let beforeCatalogAccess: (@MainActor () -> Void)?
+    private let sharedVaultProvider: (@MainActor () -> EncryptedVault?)?
     private let downloader: SecureBookDownloader
     private let connector: any WebSourceConnector
     private let importBookHandler: @MainActor (_ data: Data, _ fileExtension: String?, _ suggestedTitle: String?) -> Book?
     private let importFailureMessageProvider: (@MainActor () -> String?)?
     @ObservationIgnored var onOpenImportedBook: (@MainActor (Book) -> Void)?
 
+    internal var currentVault: EncryptedVault? {
+        vault
+    }
+
     convenience init(
         libraryStore: LibraryStore,
-        vaultFactory: @escaping () throws -> EncryptedVault = { try EncryptedVault() },
+        vaultFactory: (() throws -> EncryptedVault)? = nil,
         downloader: SecureBookDownloader = SecureBookDownloader(),
         connector: any WebSourceConnector = InternetArchiveConnector(),
         loadImmediately: Bool = false,
         onOpenImportedBook: (@MainActor (Book) -> Void)? = nil
     ) {
+        let resolvedVaultFactory: () throws -> EncryptedVault = vaultFactory ?? { try EncryptedVault() }
+        let resolvedSharedVaultProvider: (@MainActor () -> EncryptedVault?)?
+        if vaultFactory == nil {
+            resolvedSharedVaultProvider = { @MainActor [weak libraryStore] in
+                libraryStore?.sharedVault
+            }
+        } else {
+            resolvedSharedVaultProvider = nil
+        }
+
         self.init(
-            vaultFactory: vaultFactory,
+            vaultFactory: resolvedVaultFactory,
             downloader: downloader,
             connector: connector,
             loadImmediately: loadImmediately,
@@ -77,7 +93,11 @@ final class WebSourcesStore {
                 libraryStore.errorMessage = nil
                 return message
             },
-            onOpenImportedBook: onOpenImportedBook
+            onOpenImportedBook: onOpenImportedBook,
+            beforeCatalogAccess: { @MainActor [weak libraryStore] in
+                libraryStore?.flushPendingReadingStateSaves()
+            },
+            sharedVaultProvider: resolvedSharedVaultProvider
         )
     }
 
@@ -88,9 +108,13 @@ final class WebSourcesStore {
         loadImmediately: Bool = false,
         importBookHandler: @escaping @MainActor (_ data: Data, _ fileExtension: String?, _ suggestedTitle: String?) -> Book?,
         importFailureMessageProvider: (@MainActor () -> String?)? = nil,
-        onOpenImportedBook: (@MainActor (Book) -> Void)? = nil
+        onOpenImportedBook: (@MainActor (Book) -> Void)? = nil,
+        beforeCatalogAccess: (@MainActor () -> Void)? = nil,
+        sharedVaultProvider: (@MainActor () -> EncryptedVault?)? = nil
     ) {
         self.vaultFactory = vaultFactory
+        self.beforeCatalogAccess = beforeCatalogAccess
+        self.sharedVaultProvider = sharedVaultProvider
         self.downloader = downloader
         self.connector = connector
         self.importBookHandler = importBookHandler
@@ -532,7 +556,16 @@ final class WebSourcesStore {
     }
 
     private func ensureVault(forSettings: Bool = false) -> EncryptedVault? {
-        if let vault {
+        beforeCatalogAccess?()
+
+        if let sharedVaultProvider {
+            if let sharedVault = sharedVaultProvider() {
+                vault = sharedVault
+                isKeyMismatch = false
+                return sharedVault
+            }
+            vault = nil
+        } else if let vault {
             return vault
         }
 

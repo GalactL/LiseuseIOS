@@ -37,11 +37,11 @@ final class ChapterScrubberEngineTests: XCTestCase {
         XCTAssertEqual(segments[0].targetChapterIndex, 0)
         XCTAssertNil(segments[0].targetPageIndex)
 
-        XCTAssertEqual(segments[1].title, "Chapitre 2")
+        XCTAssertEqual(segments[1].title, "Section 2")
         XCTAssertEqual(segments[1].startFraction, 0.25, accuracy: 0.0001)
         XCTAssertEqual(segments[1].endFraction, 0.50, accuracy: 0.0001)
 
-        XCTAssertEqual(segments[2].title, "Chapitre 3")
+        XCTAssertEqual(segments[2].title, "Section 3")
         XCTAssertEqual(segments[2].startFraction, 0.50, accuracy: 0.0001)
         XCTAssertEqual(segments[2].endFraction, 0.75, accuracy: 0.0001)
 
@@ -105,6 +105,7 @@ final class ChapterScrubberEngineTests: XCTestCase {
         XCTAssertEqual(step.resolvedProgress, 0.65, accuracy: 0.0001)
         XCTAssertNil(step.activeSegmentIndex)
         XCTAssertNil(step.activeSegmentTitle)
+        XCTAssertFalse(step.didTriggerChapterTick)
         XCTAssertFalse(step.didTriggerMagneticHaptic)
         XCTAssertFalse(step.isLatchedAtBoundary)
 
@@ -120,223 +121,310 @@ final class ChapterScrubberEngineTests: XCTestCase {
         XCTAssertEqual(singleStep.resolvedProgress, 0.5, accuracy: 0.0001)
         XCTAssertEqual(singleStep.activeSegmentIndex, 0)
         XCTAssertEqual(singleStep.activeSegmentTitle, "Chapitre 1")
+        XCTAssertFalse(singleStep.didTriggerChapterTick)
         XCTAssertFalse(singleStep.didTriggerMagneticHaptic)
         XCTAssertFalse(singleStep.isLatchedAtBoundary)
     }
 
-    // MARK: - Normal-Speed Magnetic Snap & Breakthrough
+    // MARK: - Continuous 1:1 Monotonic Chapter-by-Chapter Tracking
 
-    func testNormalSpeedMagneticSnapHapticAndBreakthroughDistance() {
-        var engine = ChapterScrubberEngine(
-            segments: makeEPUBSegments(count: 4),
-            fastVelocityThreshold: 450.0,
-            breakthroughDistance: 28.0
+    func testSlowSequentialDragAcross45ChaptersVisitsEveryChapterWithoutSkips() {
+        let segments = makeEPUBSegments(count: 45)
+        var engine = ChapterScrubberEngine(segments: segments)
+        let trackWidth = 300.0
+
+        let initial = engine.beginDrag(
+            initialProgress: 0.0,
+            touchStartX: 0.0,
+            trackWidth: trackWidth
         )
+        XCTAssertEqual(initial.resolvedProgress, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(initial.activeSegmentIndex, 0)
+        XCTAssertFalse(initial.isLatchedAtBoundary)
 
-        engine.beginDrag(initialProgress: 0.10)
+        var visitedChapters: [Int] = [0]
+        var previousProgress = 0.0
+        var tickCount = 0
+        var timestamp: TimeInterval = 0.0
 
-        // Move inside Chapter 1: no snap
-        let step1 = engine.updateDrag(
-            rawProgress: 0.20,
-            deltaPoints: 30,
-            velocityPointsPerSecond: 120,
-            trackWidth: 300
-        )
-        XCTAssertEqual(step1.resolvedProgress, 0.20, accuracy: 0.0001)
-        XCTAssertEqual(step1.activeSegmentIndex, 0)
-        XCTAssertEqual(step1.activeSegmentTitle, "Chapitre 1")
-        XCTAssertFalse(step1.didTriggerMagneticHaptic)
-        XCTAssertFalse(step1.isLatchedAtBoundary)
+        // 1 pt steps across 300 pt track at 15 ms/pt (~100 ms per chapter, slow scrub)
+        for point in 1...300 {
+            timestamp += 0.015
+            let step = engine.updateDrag(
+                touchX: Double(point),
+                deltaPoints: 1.0,
+                velocityPointsPerSecond: 1.0 / 0.015,
+                trackWidth: trackWidth,
+                timestamp: timestamp
+            )
 
-        // Cross Chapter 2 boundary (0.25) slowly -> snaps & fires magnetic haptic once
-        let snapStep = engine.updateDrag(
-            rawProgress: 0.28,
-            deltaPoints: 24,
-            velocityPointsPerSecond: 140,
-            trackWidth: 300
-        )
-        XCTAssertEqual(snapStep.resolvedProgress, 0.25, accuracy: 0.0001)
-        XCTAssertEqual(snapStep.activeSegmentIndex, 1)
-        XCTAssertEqual(snapStep.activeSegmentTitle, "Chapitre 2")
-        XCTAssertTrue(snapStep.didTriggerMagneticHaptic)
-        XCTAssertTrue(snapStep.isLatchedAtBoundary)
+            XCTAssertGreaterThanOrEqual(step.resolvedProgress, previousProgress)
+            XCTAssertEqual(step.resolvedProgress, Double(point) / trackWidth, accuracy: 1e-9)
+            XCTAssertFalse(step.isLatchedAtBoundary)
 
-        // Subsequent push below breakthroughDistance (14 < 28) stays latched without repeating haptic
-        let holdStep = engine.updateDrag(
-            rawProgress: 0.30,
-            deltaPoints: 14,
-            velocityPointsPerSecond: 100,
-            trackWidth: 300
-        )
-        XCTAssertEqual(holdStep.resolvedProgress, 0.25, accuracy: 0.0001)
-        XCTAssertEqual(holdStep.activeSegmentIndex, 1)
-        XCTAssertEqual(holdStep.activeSegmentTitle, "Chapitre 2")
-        XCTAssertFalse(holdStep.didTriggerMagneticHaptic)
-        XCTAssertTrue(holdStep.isLatchedAtBoundary)
+            if let idx = step.activeSegmentIndex, visitedChapters.last != idx {
+                visitedChapters.append(idx)
+            }
+            if step.didTriggerChapterTick {
+                tickCount += 1
+            }
 
-        // Pushing another 16 pt (14 + 16 = 30 >= 28) breaks through cleanly
-        let breakthroughStep = engine.updateDrag(
-            rawProgress: 0.34,
-            deltaPoints: 16,
-            velocityPointsPerSecond: 110,
-            trackWidth: 300
-        )
-        XCTAssertEqual(breakthroughStep.resolvedProgress, 0.34, accuracy: 0.0001)
-        XCTAssertEqual(breakthroughStep.activeSegmentIndex, 1)
-        XCTAssertEqual(breakthroughStep.activeSegmentTitle, "Chapitre 2")
-        XCTAssertFalse(breakthroughStep.didTriggerMagneticHaptic)
-        XCTAssertFalse(breakthroughStep.isLatchedAtBoundary)
+            previousProgress = step.resolvedProgress
+        }
 
-        // Continuing to next boundary (0.50) latches again with haptic
-        let nextSnap = engine.updateDrag(
-            rawProgress: 0.52,
-            deltaPoints: 54,
-            velocityPointsPerSecond: 150,
-            trackWidth: 300
-        )
-        XCTAssertEqual(nextSnap.resolvedProgress, 0.50, accuracy: 0.0001)
-        XCTAssertEqual(nextSnap.activeSegmentIndex, 2)
-        XCTAssertEqual(nextSnap.activeSegmentTitle, "Chapitre 3")
-        XCTAssertTrue(nextSnap.didTriggerMagneticHaptic)
-        XCTAssertTrue(nextSnap.isLatchedAtBoundary)
+        XCTAssertEqual(previousProgress, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(visitedChapters, Array(0..<45))
+        XCTAssertEqual(tickCount, 44)
     }
 
-    func testReverseAwayFromLatchedBoundaryUnlatchesFreely() {
-        var engine = ChapterScrubberEngine(
-            segments: makeEPUBSegments(count: 4),
-            fastVelocityThreshold: 450.0,
-            breakthroughDistance: 28.0
-        )
+    func testBackwardScrubbingAcross45ChaptersVisitsEveryChapterSequentially() {
+        let segments = makeEPUBSegments(count: 45)
+        var engine = ChapterScrubberEngine(segments: segments)
+        let trackWidth = 300.0
 
-        engine.beginDrag(initialProgress: 0.20)
-        let latched = engine.updateDrag(
-            rawProgress: 0.27,
-            deltaPoints: 21,
-            velocityPointsPerSecond: 120,
-            trackWidth: 300
+        let initial = engine.beginDrag(
+            initialProgress: 1.0,
+            touchStartX: trackWidth,
+            trackWidth: trackWidth
         )
-        XCTAssertTrue(latched.isLatchedAtBoundary)
-        XCTAssertEqual(latched.resolvedProgress, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(initial.resolvedProgress, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(initial.activeSegmentIndex, 44)
+        XCTAssertFalse(initial.isLatchedAtBoundary)
 
-        // User reverses back below 0.25 -> unlatches immediately and moves freely
-        let reversed = engine.updateDrag(
-            rawProgress: 0.21,
-            deltaPoints: -12,
-            velocityPointsPerSecond: -90,
-            trackWidth: 300
-        )
-        XCTAssertFalse(reversed.isLatchedAtBoundary)
-        XCTAssertFalse(reversed.didTriggerMagneticHaptic)
-        XCTAssertEqual(reversed.resolvedProgress, 0.21, accuracy: 0.0001)
-        XCTAssertEqual(reversed.activeSegmentIndex, 0)
+        var visitedChapters: [Int] = [44]
+        var previousProgress = 1.0
+        var tickCount = 0
+        var timestamp: TimeInterval = 0.0
+
+        for stepOffset in 1...300 {
+            let x = trackWidth - Double(stepOffset)
+            timestamp += 0.015
+            let step = engine.updateDrag(
+                touchX: x,
+                deltaPoints: -1.0,
+                velocityPointsPerSecond: -1.0 / 0.015,
+                trackWidth: trackWidth,
+                timestamp: timestamp
+            )
+
+            XCTAssertLessThanOrEqual(step.resolvedProgress, previousProgress)
+            XCTAssertEqual(step.resolvedProgress, x / trackWidth, accuracy: 1e-9)
+            XCTAssertFalse(step.isLatchedAtBoundary)
+
+            if let idx = step.activeSegmentIndex, visitedChapters.last != idx {
+                visitedChapters.append(idx)
+            }
+            if step.didTriggerChapterTick {
+                tickCount += 1
+            }
+
+            previousProgress = step.resolvedProgress
+        }
+
+        XCTAssertEqual(previousProgress, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(visitedChapters, Array((0..<45).reversed()))
+        XCTAssertEqual(tickCount, 44)
     }
 
-    func testBackwardCrossLatchesAndBreaksThrough() {
-        var engine = ChapterScrubberEngine(
-            segments: makeEPUBSegments(count: 4),
-            fastVelocityThreshold: 450.0,
-            breakthroughDistance: 28.0
-        )
+    // MARK: - Near-Thumb Off-Center Grab & Endpoint Reachability
 
-        engine.beginDrag(initialProgress: 0.65)
+    func testNearThumbOffCenterGrabHasZeroInitialJumpAndReachesBothEndpoints() {
+        let segments = makeEPUBSegments(count: 20)
+        let trackWidth = 300.0
+        let initialProgress = 0.50
+        let thumbX = initialProgress * trackWidth // 150.0 pt
 
-        // Drag backward across 0.50 -> snaps to 0.50 with haptic
-        let snapBack = engine.updateDrag(
-            rawProgress: 0.45,
-            deltaPoints: -60,
-            velocityPointsPerSecond: -150,
-            trackWidth: 300
-        )
-        XCTAssertEqual(snapBack.resolvedProgress, 0.50, accuracy: 0.0001)
-        XCTAssertTrue(snapBack.didTriggerMagneticHaptic)
-        XCTAssertTrue(snapBack.isLatchedAtBoundary)
+        for fingerOffsetFromThumb in [-20.0, 20.0] {
+            var engine = ChapterScrubberEngine(segments: segments)
+            let touchStartX = thumbX + fingerOffsetFromThumb
 
-        // Push backward beyond breakthroughDistance (-30 -> abs 30 >= 28) -> breaks through into Chapter 2
-        let broken = engine.updateDrag(
-            rawProgress: 0.40,
-            deltaPoints: -30,
-            velocityPointsPerSecond: -120,
-            trackWidth: 300
+            let startResult = engine.beginDrag(
+                initialProgress: initialProgress,
+                touchStartX: touchStartX,
+                trackWidth: trackWidth
+            )
+            XCTAssertTrue(engine.startedNearThumb)
+            XCTAssertEqual(startResult.resolvedProgress, initialProgress, accuracy: 1e-9)
+
+            // First 1 pt movement must not jump
+            let firstMove = engine.updateDrag(
+                touchX: touchStartX + 1.0,
+                deltaPoints: 1.0,
+                velocityPointsPerSecond: 60.0,
+                trackWidth: trackWidth,
+                timestamp: 0.016
+            )
+            XCTAssertGreaterThan(firstMove.resolvedProgress, initialProgress)
+            XCTAssertLessThan(firstMove.resolvedProgress - initialProgress, 0.01)
+
+            // Smooth drag to right edge reaches exact 1.0 monotonically
+            var lastForward = firstMove.resolvedProgress
+            var x = touchStartX + 2.0
+            while x <= trackWidth {
+                let step = engine.updateDrag(
+                    touchX: x,
+                    deltaPoints: 2.0,
+                    velocityPointsPerSecond: 100.0,
+                    trackWidth: trackWidth
+                )
+                XCTAssertGreaterThanOrEqual(step.resolvedProgress, lastForward)
+                lastForward = step.resolvedProgress
+                x += 2.0
+            }
+            let rightEdge = engine.updateDrag(
+                touchX: trackWidth,
+                deltaPoints: 1.0,
+                velocityPointsPerSecond: 60.0,
+                trackWidth: trackWidth
+            )
+            XCTAssertEqual(rightEdge.resolvedProgress, 1.0, accuracy: 1e-9)
+            XCTAssertEqual(rightEdge.activeSegmentIndex, 19)
+
+            // Smooth drag all the way to left edge reaches exact 0.0 monotonically
+            var lastBackward = rightEdge.resolvedProgress
+            var backX = trackWidth - 2.0
+            while backX >= 0.0 {
+                let step = engine.updateDrag(
+                    touchX: backX,
+                    deltaPoints: -2.0,
+                    velocityPointsPerSecond: -100.0,
+                    trackWidth: trackWidth
+                )
+                XCTAssertLessThanOrEqual(step.resolvedProgress, lastBackward)
+                lastBackward = step.resolvedProgress
+                backX -= 2.0
+            }
+            let leftEdge = engine.updateDrag(
+                touchX: 0.0,
+                deltaPoints: -1.0,
+                velocityPointsPerSecond: -60.0,
+                trackWidth: trackWidth
+            )
+            XCTAssertEqual(leftEdge.resolvedProgress, 0.0, accuracy: 1e-9)
+            XCTAssertEqual(leftEdge.activeSegmentIndex, 0)
+        }
+
+        // Starting outside the 24 pt grab zone jumps cleanly once and tracks 1:1
+        var farEngine = ChapterScrubberEngine(segments: segments)
+        let farStart = farEngine.beginDrag(
+            initialProgress: initialProgress,
+            touchStartX: 240.0,
+            trackWidth: trackWidth
         )
-        XCTAssertEqual(broken.resolvedProgress, 0.40, accuracy: 0.0001)
-        XCTAssertEqual(broken.activeSegmentIndex, 1)
-        XCTAssertEqual(broken.activeSegmentTitle, "Chapitre 2")
-        XCTAssertFalse(broken.isLatchedAtBoundary)
-        XCTAssertFalse(broken.didTriggerMagneticHaptic)
+        XCTAssertFalse(farEngine.startedNearThumb)
+        XCTAssertEqual(farStart.resolvedProgress, 0.80, accuracy: 1e-9)
+        let farEnd = farEngine.updateDrag(
+            touchX: trackWidth,
+            deltaPoints: 60.0,
+            velocityPointsPerSecond: 200.0,
+            trackWidth: trackWidth
+        )
+        XCTAssertEqual(farEnd.resolvedProgress, 1.0, accuracy: 1e-9)
     }
 
-    // MARK: - Lift-and-Re-Drag Crossing
+    // MARK: - Boundary Jitter Deadband & Haptic Cooldown
 
-    func testLiftAndReDragAtBoundaryCrossesCleanly() {
+    func testBoundaryJitterDeadbandPreventsDoubleFireWhilePreservingSegmentUpdates() {
         var engine = ChapterScrubberEngine(
             segments: makeEPUBSegments(count: 4),
-            fastVelocityThreshold: 450.0,
-            breakthroughDistance: 28.0
+            boundaryJitterDeadbandPoints: 0.75,
+            minimumHapticInterval: 0.050
         )
+        let trackWidth = 300.0 // Chapter 2 boundary is at 75.0 pt (0.25)
 
-        engine.beginDrag(initialProgress: 0.15)
-        let latched = engine.updateDrag(
-            rawProgress: 0.27,
-            deltaPoints: 36,
-            velocityPointsPerSecond: 140,
-            trackWidth: 300
+        engine.beginDrag(initialProgress: 74.0 / trackWidth)
+
+        // Cross into Chapter 2 (75.2 pt) -> ticks once
+        let enterCh2 = engine.updateDrag(
+            rawProgress: 75.2 / trackWidth,
+            deltaPoints: 1.2,
+            velocityPointsPerSecond: 40.0,
+            trackWidth: trackWidth,
+            timestamp: 0.100
         )
-        XCTAssertEqual(latched.resolvedProgress, 0.25, accuracy: 0.0001)
-        XCTAssertTrue(latched.isLatchedAtBoundary)
+        XCTAssertEqual(enterCh2.activeSegmentIndex, 1)
+        XCTAssertEqual(enterCh2.activeSegmentTitle, "Chapitre 2")
+        XCTAssertTrue(enterCh2.didTriggerChapterTick)
+        XCTAssertFalse(enterCh2.isLatchedAtBoundary)
 
-        // User lifts finger
-        engine.endDrag()
-
-        // User starts a new drag from 0.25 and moves into Chapter 2 -> crosses immediately
-        engine.beginDrag(initialProgress: 0.25)
-        let resumed = engine.updateDrag(
-            rawProgress: 0.30,
-            deltaPoints: 15,
-            velocityPointsPerSecond: 90,
-            trackWidth: 300
+        // Sub-pixel jitter backward across boundary (74.9 pt, 0.3 pt < 0.75 pt deadband):
+        // Segment updates immediately, but haptic does NOT double-fire.
+        let jitterBack = engine.updateDrag(
+            rawProgress: 74.9 / trackWidth,
+            deltaPoints: -0.3,
+            velocityPointsPerSecond: -10.0,
+            trackWidth: trackWidth,
+            timestamp: 0.200
         )
-        XCTAssertEqual(resumed.resolvedProgress, 0.30, accuracy: 0.0001)
-        XCTAssertEqual(resumed.activeSegmentIndex, 1)
-        XCTAssertEqual(resumed.activeSegmentTitle, "Chapitre 2")
-        XCTAssertFalse(resumed.isLatchedAtBoundary)
-        XCTAssertFalse(resumed.didTriggerMagneticHaptic)
+        XCTAssertEqual(jitterBack.activeSegmentIndex, 0)
+        XCTAssertEqual(jitterBack.activeSegmentTitle, "Chapitre 1")
+        XCTAssertFalse(jitterBack.didTriggerChapterTick)
+
+        // Sub-pixel jitter forward back into Chapter 2 -> still no double-fire
+        let jitterForward = engine.updateDrag(
+            rawProgress: 75.2 / trackWidth,
+            deltaPoints: 0.3,
+            velocityPointsPerSecond: 10.0,
+            trackWidth: trackWidth,
+            timestamp: 0.300
+        )
+        XCTAssertEqual(jitterForward.activeSegmentIndex, 1)
+        XCTAssertFalse(jitterForward.didTriggerChapterTick)
+
+        // Deliberate backward move past deadband (73.5 pt, 1.7 pt >= 0.75 pt) -> ticks cleanly
+        let deliberateBack = engine.updateDrag(
+            rawProgress: 73.5 / trackWidth,
+            deltaPoints: -1.7,
+            velocityPointsPerSecond: -30.0,
+            trackWidth: trackWidth,
+            timestamp: 0.400
+        )
+        XCTAssertEqual(deliberateBack.activeSegmentIndex, 0)
+        XCTAssertEqual(deliberateBack.activeSegmentTitle, "Chapitre 1")
+        XCTAssertTrue(deliberateBack.didTriggerChapterTick)
     }
 
-    // MARK: - Fast-Velocity Smooth Traversal
-
-    func testFastVelocityTraversesSmoothlyAcrossMultipleChapters() {
+    func testHapticCooldownRateLimitsRapidFlickWithoutDroppingSegmentUpdates() {
+        let segments = makeEPUBSegments(count: 45)
         var engine = ChapterScrubberEngine(
-            segments: makeEPUBSegments(count: 4),
-            fastVelocityThreshold: 450.0,
-            breakthroughDistance: 28.0
+            segments: segments,
+            boundaryJitterDeadbandPoints: 0.75,
+            minimumHapticInterval: 0.050
         )
+        let trackWidth = 300.0
 
-        engine.beginDrag(initialProgress: 0.05)
+        engine.beginDrag(initialProgress: 0.0)
 
-        // Fast scrub crosses 0.25, 0.50, and 0.75 in one swift drag without stopping
-        let fastForward = engine.updateDrag(
-            rawProgress: 0.85,
-            deltaPoints: 240,
-            velocityPointsPerSecond: 600.0,
-            trackWidth: 300
-        )
-        XCTAssertEqual(fastForward.resolvedProgress, 0.85, accuracy: 0.0001)
-        XCTAssertEqual(fastForward.activeSegmentIndex, 3)
-        XCTAssertEqual(fastForward.activeSegmentTitle, "Chapitre 4")
-        XCTAssertFalse(fastForward.didTriggerMagneticHaptic)
-        XCTAssertFalse(fastForward.isLatchedAtBoundary)
+        var tickTimestamps: [TimeInterval] = []
+        var timestamp: TimeInterval = 0.0
 
-        // Fast backward scrub also clears any latch and traverses freely
-        let fastBackward = engine.updateDrag(
-            rawProgress: 0.12,
-            deltaPoints: -219,
-            velocityPointsPerSecond: -520.0,
-            trackWidth: 300
-        )
-        XCTAssertEqual(fastBackward.resolvedProgress, 0.12, accuracy: 0.0001)
-        XCTAssertEqual(fastBackward.activeSegmentIndex, 0)
-        XCTAssertEqual(fastBackward.activeSegmentTitle, "Chapitre 1")
-        XCTAssertFalse(fastBackward.didTriggerMagneticHaptic)
-        XCTAssertFalse(fastBackward.isLatchedAtBoundary)
+        // Rapid 80 ms flick across all 45 chapters (16 frames @ 5 ms each)
+        for frame in 1...16 {
+            timestamp = Double(frame) * 0.005
+            let progress = Double(frame) / 16.0
+            let step = engine.updateDrag(
+                rawProgress: progress,
+                deltaPoints: trackWidth / 16.0,
+                velocityPointsPerSecond: trackWidth / 0.080,
+                trackWidth: trackWidth,
+                timestamp: timestamp
+            )
+
+            // Segment index must ALWAYS match resolved progress with zero drops
+            let expectedSegment = engine.segment(forProgress: step.resolvedProgress)
+            XCTAssertEqual(step.activeSegmentIndex, expectedSegment?.index)
+            XCTAssertEqual(step.activeSegmentTitle, expectedSegment?.title)
+            XCTAssertFalse(step.isLatchedAtBoundary)
+
+            if step.didTriggerChapterTick {
+                tickTimestamps.append(timestamp)
+            }
+        }
+
+        // In 80 ms with 50 ms cooldown, at most 2 ticks can fire (e.g. at 5 ms and >= 55 ms)
+        XCTAssertEqual(tickTimestamps.count, 2)
+        if tickTimestamps.count >= 2 {
+            XCTAssertGreaterThanOrEqual(tickTimestamps[1] - tickTimestamps[0], 0.050 - 1e-9)
+        }
     }
 }

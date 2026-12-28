@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct EPUBManifestItem: Equatable, Hashable, Sendable {
     let id: String
@@ -54,8 +57,26 @@ enum EPUBPackageParser {
     private static let maxOutlineDepth = 12
     private static let maxOutlineNodes = 5_000
 
-    static func parse(data: Data) throws -> (package: EPUBPackage, archive: ZIPArchiveReader) {
-        let validated = try EPUBValidator.validate(data)
+    static func parse(
+        data: Data,
+        skipFullValidation: Bool = false
+    ) throws -> (package: EPUBPackage, archive: ZIPArchiveReader) {
+        let validatedTitle: String?
+        let validatedAuthor: String?
+        if skipFullValidation {
+            guard !data.isEmpty else {
+                throw VaultError.emptyData
+            }
+            guard EPUBValidator.hasValidZIPHeader(data) else {
+                throw VaultError.invalidEPUBArchive
+            }
+            validatedTitle = nil
+            validatedAuthor = nil
+        } else {
+            let validated = try EPUBValidator.validate(data)
+            validatedTitle = validated.title
+            validatedAuthor = validated.author
+        }
         let archive = try ZIPArchiveReader(data: data)
 
         let containerPath = "META-INF/container.xml"
@@ -103,6 +124,8 @@ enum EPUBPackageParser {
             archive: archive
         )
 
+        let metadataTitle = parsedOPF.title ?? validatedTitle
+
         var chapters: [EPUBSpineChapter] = []
         chapters.reserveCapacity(parsedOPF.spineIDRefs.count)
 
@@ -112,12 +135,18 @@ enum EPUBPackageParser {
                 continue
             }
             let mediaType = item.mediaType.isEmpty ? "application/xhtml+xml" : item.mediaType
+            let resolvedTitle = resolveSpineChapterTitle(
+                manifestItem: item,
+                tocTitle: parsedTOC.chapterTitlesByPath[item.archivePath],
+                metadataTitle: metadataTitle,
+                archive: archive
+            )
             let chapter = EPUBSpineChapter(
                 index: chapters.count,
                 idRef: idRef,
                 archivePath: item.archivePath,
                 mediaType: mediaType,
-                title: parsedTOC.chapterTitlesByPath[item.archivePath]
+                title: resolvedTitle
             )
             chapters.append(chapter)
         }
@@ -126,11 +155,11 @@ enum EPUBPackageParser {
             throw VaultError.emptyEPUBSpine
         }
 
-        let outline = buildOutline(from: parsedTOC, chapters: chapters, archive: archive)
+        let outline = buildOutline(from: parsedTOC, chapters: chapters)
 
         let package = EPUBPackage(
-            title: parsedOPF.title ?? validated.title,
-            author: parsedOPF.author ?? validated.author,
+            title: metadataTitle,
+            author: parsedOPF.author ?? validatedAuthor,
             opfPath: opfPath,
             chapters: chapters,
             manifestByPath: manifestByPath,
@@ -396,8 +425,7 @@ enum EPUBPackageParser {
 
     private static func buildOutline(
         from tocData: ParsedTOCData,
-        chapters: [EPUBSpineChapter],
-        archive: ZIPArchiveReader
+        chapters: [EPUBSpineChapter]
     ) -> [ReaderOutlineItem] {
         var chapterIndexByPath: [String: Int] = [:]
         chapterIndexByPath.reserveCapacity(chapters.count)
@@ -435,30 +463,288 @@ enum EPUBPackageParser {
             }
         }
 
-        return buildSpineFallbackOutline(from: chapters, archive: archive)
+        return buildSpineFallbackOutline(from: chapters)
     }
 
     private static let chapterHTMLTitleRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "<title\\b[^>]*>(.*?)</title>",
+        pattern: "<title\\b[^>]*?(?<!/)>(.*?)</title>",
         options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
 
-    private static func buildSpineFallbackOutline(
-        from chapters: [EPUBSpineChapter],
+    private static let chapterHTMLH1Regex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "<h1\\b[^>]*?(?<!/)>(.*?)</h1>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static let chapterHTMLH2Regex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "<h2\\b[^>]*?(?<!/)>(.*?)</h2>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+
+    private static let epubTypeAttributeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "epub:type\\s*=\\s*[\"']([^\"']+)[\"']",
+        options: [.caseInsensitive]
+    )
+
+    private static let maxExtractedSectionTitleLength = 120
+    private static let maxChapterTitleExtractBytes = 512 * 1024
+    private static let maxChapterHeaderInspectBytes = 65_536
+
+    private static func isHTMLChapterMediaType(_ mediaType: String) -> Bool {
+        let normalized = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.isEmpty {
+            return true
+        }
+        return normalized == "application/xhtml+xml"
+            || normalized == "text/html"
+            || normalized == "application/html"
+    }
+
+    private static func resolveSpineChapterTitle(
+        manifestItem: EPUBManifestItem,
+        tocTitle: String?,
+        metadataTitle: String?,
         archive: ZIPArchiveReader
+    ) -> String? {
+        // 1. Prefer TOC title (zero extra XHTML reads when present)
+        if let tocTitle, let normalized = normalizedTitle(tocTitle) {
+            return normalized
+        }
+
+        // Skip extracting non-HTML spine items (e.g. SVG/image cover pages)
+        guard isHTMLChapterMediaType(manifestItem.mediaType) else {
+            return resolveSemanticSectionTitle(
+                manifestItem: manifestItem,
+                epubTypes: []
+            )
+        }
+
+        // Load chapter XHTML once for heading / <title> / epub:type inspection
+        let html = loadChapterHTML(at: manifestItem.archivePath, in: archive)
+
+        // 2. HTML <h1> / <h2> heading
+        if let html, let heading = extractChapterHeading(fromHTML: html) {
+            return heading
+        }
+
+        // 3. HTML <title> (ignoring generic filenames and duplicates of the book's own metadata title)
+        if let html, let htmlTitle = extractChapterHTMLTitle(
+            fromHTML: html,
+            archivePath: manifestItem.archivePath,
+            metadataTitle: metadataTitle
+        ) {
+            return htmlTitle
+        }
+
+        // 4. Front/back-matter semantic fallback from OPF id, href basename, properties, or epub:type
+        let epubTypes = html.map(extractEPUBTypes(fromHTML:)) ?? []
+        if let semanticTitle = resolveSemanticSectionTitle(
+            manifestItem: manifestItem,
+            epubTypes: epubTypes
+        ) {
+            return semanticTitle
+        }
+
+        // 5. Otherwise nil
+        return nil
+    }
+
+    private static func loadChapterHTML(
+        at archivePath: String,
+        in archive: ZIPArchiveReader
+    ) -> String? {
+        guard archive.containsEntry(named: archivePath),
+              let data = try? archive.extractEntry(
+                named: archivePath,
+                maxBytes: maxChapterTitleExtractBytes
+              ) else {
+            return nil
+        }
+        return decodeChapterHeaderPrefix(from: data)
+    }
+
+    private static func decodeChapterHeaderPrefix(from data: Data) -> String? {
+        let slice: Data
+        if data.count <= maxChapterHeaderInspectBytes {
+            slice = data
+        } else {
+            var end = data.index(data.startIndex, offsetBy: maxChapterHeaderInspectBytes)
+            if (data[end] & 0xC0) == 0x80 {
+                var steps = 0
+                while steps < 4 && end > data.startIndex {
+                    end = data.index(before: end)
+                    steps += 1
+                    if (data[end] & 0xC0) != 0x80 {
+                        break
+                    }
+                }
+            }
+            slice = data[data.startIndex..<end]
+        }
+        return String(data: slice, encoding: .utf8)
+            ?? String(data: slice, encoding: .isoLatin1)
+    }
+
+    private static func extractChapterHeading(fromHTML html: String) -> String? {
+        let searchWindow = html.utf16.count <= 32_768 ? html : String(html.prefix(32_768))
+        let nsWindow = searchWindow as NSString
+        let searchRange = NSRange(location: 0, length: nsWindow.length)
+
+        for regex in [chapterHTMLH1Regex, chapterHTMLH2Regex].compactMap({ $0 }) {
+            var found: String?
+            regex.enumerateMatches(in: searchWindow, options: [], range: searchRange) { match, _, stop in
+                guard let match, match.numberOfRanges > 1 else {
+                    return
+                }
+                let captureRange = match.range(at: 1)
+                guard captureRange.location != NSNotFound, captureRange.length > 0 else {
+                    return
+                }
+                let rawInner = nsWindow.substring(with: captureRange)
+                let plain = BookSearchEngine.extractPlainText(fromHTML: rawInner)
+                if let candidate = normalizedTitle(plain),
+                   candidate.count <= maxExtractedSectionTitleLength {
+                    found = candidate
+                    stop.pointee = true
+                }
+            }
+            if let found {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private static func extractEPUBTypes(fromHTML html: String) -> [String] {
+        guard let regex = epubTypeAttributeRegex else {
+            return []
+        }
+        let searchWindow = html.utf16.count <= 16_384 ? html : String(html.prefix(16_384))
+        let nsWindow = searchWindow as NSString
+        let searchRange = NSRange(location: 0, length: nsWindow.length)
+        let matches = regex.matches(in: searchWindow, options: [], range: searchRange)
+        var values: [String] = []
+        values.reserveCapacity(matches.count)
+        for match in matches where match.numberOfRanges > 1 {
+            let captureRange = match.range(at: 1)
+            if captureRange.location != NSNotFound, captureRange.length > 0 {
+                values.append(nsWindow.substring(with: captureRange))
+            }
+        }
+        return values
+    }
+
+    private static func resolveSemanticSectionTitle(
+        manifestItem: EPUBManifestItem,
+        epubTypes: [String]
+    ) -> String? {
+        let lastComponent = (manifestItem.archivePath as NSString).lastPathComponent
+        let hrefBasename = (lastComponent as NSString).deletingPathExtension
+
+        var sources: [String] = [manifestItem.id, hrefBasename]
+        if let properties = manifestItem.properties, !properties.isEmpty {
+            sources.append(properties)
+        }
+        sources.append(contentsOf: epubTypes)
+
+        let foldedSources = sources.map { source in
+            source.folding(
+                options: [.diacriticInsensitive, .caseInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+        }
+
+        var tokens: [String] = []
+        var adjacentPairs = Set<String>()
+        for folded in foldedSources {
+            let sourceTokens = folded
+                .components(separatedBy: CharacterSet.letters.inverted)
+                .filter { !$0.isEmpty }
+            tokens.append(contentsOf: sourceTokens)
+            if sourceTokens.count >= 2 {
+                for idx in 0..<(sourceTokens.count - 1) {
+                    adjacentPairs.insert("\(sourceTokens[idx])-\(sourceTokens[idx + 1])")
+                }
+            }
+        }
+
+        guard !tokens.isEmpty else {
+            return nil
+        }
+
+        let tokenSet = Set(tokens)
+
+        func hasToken(_ candidates: String...) -> Bool {
+            candidates.contains(where: { tokenSet.contains($0) })
+        }
+
+        func hasTokenPrefix(_ prefixes: String...) -> Bool {
+            tokens.contains { token in
+                prefixes.contains(where: { token.hasPrefix($0) })
+            }
+        }
+
+        func hasPair(_ pairs: String...) -> Bool {
+            pairs.contains(where: { adjacentPairs.contains($0) })
+        }
+
+        if hasToken("cover", "couverture", "coverpage", "frontcover") {
+            return "Couverture"
+        }
+        if hasToken("titlepage", "halftitle", "titre")
+            || hasPair("title-page", "half-title") {
+            return "Page de titre"
+        }
+        if hasToken("copyright", "colophon", "imprint", "legal", "mentions")
+            || hasTokenPrefix("copyright", "colophon", "mention") {
+            return "Mentions légales"
+        }
+        if hasToken("dedication", "dedicace") {
+            return "Dédicace"
+        }
+        if hasToken("prologue") {
+            return "Prologue"
+        }
+        if hasToken("introduction") {
+            return "Introduction"
+        }
+        if hasToken("preface", "foreword", "avantpropos")
+            || hasPair("avant-propos") {
+            return "Préface"
+        }
+        if hasToken("epigraph", "exergue") {
+            return "Exergue"
+        }
+        if hasToken("toc", "nav", "contents", "sommaire", "tableofcontents") {
+            return "Sommaire"
+        }
+        if hasTokenPrefix("acknowledg", "remerciement") {
+            return "Remerciements"
+        }
+        if hasToken("epilogue") {
+            return "Épilogue"
+        }
+        if hasToken("postface", "afterword") {
+            return "Postface"
+        }
+        if hasToken("appendix", "appendices", "annexe", "annexes") {
+            return "Annexes"
+        }
+        if hasToken("glossary", "glossaire", "lexique") {
+            return "Glossaire"
+        }
+        if hasToken("map", "maps", "carte", "cartes") {
+            return "Carte"
+        }
+
+        return nil
+    }
+
+    private static func buildSpineFallbackOutline(
+        from chapters: [EPUBSpineChapter]
     ) -> [ReaderOutlineItem] {
         chapters.enumerated().map { index, chapter in
-            let resolvedTitle: String
-            if let chapterTitle = chapter.title.flatMap(normalizedTitle) {
-                resolvedTitle = chapterTitle
-            } else if let htmlTitle = extractChapterHTMLTitle(
-                at: chapter.archivePath,
-                in: archive
-            ) {
-                resolvedTitle = htmlTitle
-            } else {
-                resolvedTitle = "Chapitre \(index + 1)"
-            }
+            let resolvedTitle = chapter.title.flatMap(normalizedTitle) ?? "Section \(index + 1)"
 
             return ReaderOutlineItem(
                 id: "epub-spine.\(index)",
@@ -472,18 +758,15 @@ enum EPUBPackageParser {
     }
 
     private static func extractChapterHTMLTitle(
-        at archivePath: String,
-        in archive: ZIPArchiveReader
+        fromHTML html: String,
+        archivePath: String,
+        metadataTitle: String? = nil
     ) -> String? {
-        guard archive.containsEntry(named: archivePath),
-              let data = try? archive.extractEntry(named: archivePath, maxBytes: maxXMLBytes),
-              let html = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1),
-              let regex = chapterHTMLTitleRegex else {
+        guard let regex = chapterHTMLTitleRegex else {
             return nil
         }
 
-        let headWindow = String(html.prefix(16_384))
+        let headWindow = html.utf16.count <= 16_384 ? html : String(html.prefix(16_384))
         let nsWindow = headWindow as NSString
         let searchRange = NSRange(location: 0, length: nsWindow.length)
         guard let match = regex.firstMatch(in: headWindow, options: [], range: searchRange),
@@ -499,9 +782,17 @@ enum EPUBPackageParser {
         let rawTitle = nsWindow.substring(with: captureRange)
         let decoded = BookSearchEngine.extractPlainText(fromHTML: rawTitle)
         guard let candidate = normalizedTitle(decoded),
+              candidate.count <= maxExtractedSectionTitleLength,
               !isGenericFilenameTitle(candidate, archivePath: archivePath) else {
             return nil
         }
+
+        if let metadataTitle,
+           let normalizedBookTitle = normalizedTitle(metadataTitle),
+           candidate.caseInsensitiveCompare(normalizedBookTitle) == .orderedSame {
+            return nil
+        }
+
         return candidate
     }
 
@@ -1132,6 +1423,18 @@ enum EPUBPackageParser {
 }
 
 final class DecryptedEPUBSession: @unchecked Sendable {
+    struct PreparedChapterResource: Equatable, Sendable {
+        let data: Data
+        let contentType: String
+    }
+
+    private struct PreparedChapterCacheKey: Hashable {
+        let archivePath: String
+        let typography: EPUBTypographySettings
+    }
+
+    private static let maxPreparedChapterCacheEntries = 6
+
     let bookID: UUID
     let sessionToken: String
 
@@ -1139,13 +1442,29 @@ final class DecryptedEPUBSession: @unchecked Sendable {
     private var _package: EPUBPackage?
     private var _archive: ZIPArchiveReader?
     private var _isClosed = false
+    private var _preparedChapterCache: [PreparedChapterCacheKey: PreparedChapterResource] = [:]
+    private var _preparedChapterCacheOrder: [PreparedChapterCacheKey] = []
+    private var _memoryWarningObserver: NSObjectProtocol?
 
-    init(bookID: UUID, data: Data) throws {
-        let parsed = try EPUBPackageParser.parse(data: data)
+    init(bookID: UUID, data: Data, skipFullValidation: Bool = false) throws {
+        let parsed = try EPUBPackageParser.parse(
+            data: data,
+            skipFullValidation: skipFullValidation
+        )
         self.bookID = bookID
         self.sessionToken = UUID().uuidString.lowercased()
         self._package = parsed.package
         self._archive = parsed.archive
+
+        #if canImport(UIKit)
+        self._memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearPreparedChapterCache()
+        }
+        #endif
     }
 
     var isClosed: Bool {
@@ -1161,12 +1480,14 @@ final class DecryptedEPUBSession: @unchecked Sendable {
     }
 
     func resourceData(at archivePath: String, maxBytes: Int = 15 * 1024 * 1024) throws -> Data {
+        let archive: ZIPArchiveReader
         lock.lock()
-        defer { lock.unlock() }
-
-        guard !_isClosed, let archive = _archive else {
+        guard !_isClosed, let activeArchive = _archive else {
+            lock.unlock()
             throw VaultError.fileNotFound
         }
+        archive = activeArchive
+        lock.unlock()
 
         guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath),
               archive.containsEntry(named: normalized) else {
@@ -1176,12 +1497,74 @@ final class DecryptedEPUBSession: @unchecked Sendable {
         return try archive.extractEntry(named: normalized, maxBytes: maxBytes)
     }
 
+    func cachedPreparedChapter(
+        at archivePath: String,
+        typography: EPUBTypographySettings
+    ) -> PreparedChapterResource? {
+        guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath) else {
+            return nil
+        }
+        let key = PreparedChapterCacheKey(archivePath: normalized, typography: typography)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !_isClosed else {
+            return nil
+        }
+        return _preparedChapterCache[key]
+    }
+
+    func storePreparedChapter(
+        _ resource: PreparedChapterResource,
+        at archivePath: String,
+        typography: EPUBTypographySettings
+    ) {
+        guard let normalized = ZIPArchiveReader.normalizeRelativePath(archivePath) else {
+            return
+        }
+        let key = PreparedChapterCacheKey(archivePath: normalized, typography: typography)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !_isClosed else {
+            return
+        }
+        if _preparedChapterCache[key] == nil {
+            if _preparedChapterCacheOrder.count >= Self.maxPreparedChapterCacheEntries {
+                let oldest = _preparedChapterCacheOrder.removeFirst()
+                _preparedChapterCache.removeValue(forKey: oldest)
+            }
+            _preparedChapterCacheOrder.append(key)
+        }
+        _preparedChapterCache[key] = resource
+    }
+
+    func clearPreparedChapterCache() {
+        lock.lock()
+        _preparedChapterCache.removeAll()
+        _preparedChapterCacheOrder.removeAll()
+        lock.unlock()
+    }
+
+    internal var preparedChapterCacheCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _preparedChapterCache.count
+    }
+
     func close() {
+        let observerToRemove: NSObjectProtocol?
         lock.lock()
         _isClosed = true
         _package = nil
         _archive = nil
+        _preparedChapterCache.removeAll()
+        _preparedChapterCacheOrder.removeAll()
+        observerToRemove = _memoryWarningObserver
+        _memoryWarningObserver = nil
         lock.unlock()
+
+        if let observerToRemove {
+            NotificationCenter.default.removeObserver(observerToRemove)
+        }
     }
 
     deinit {

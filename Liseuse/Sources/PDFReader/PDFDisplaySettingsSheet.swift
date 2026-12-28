@@ -95,15 +95,14 @@ struct PDFDisplaySettingsSheet: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
                 }
-                .scrollIndicators(.visible)
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Réglages d'affichage")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(
-                isReducedGlass
-                    ? AnyShapeStyle(theme.backgroundColor)
-                    : AnyShapeStyle(Material.ultraThinMaterial),
-                for: .navigationBar
+            .readerSheetScrollHeader(
+                opaqueColor: theme.backgroundColor,
+                isReducedGlass: isReducedGlass
             )
             .toolbarColorScheme(glass.colorScheme, for: .navigationBar)
             .toolbar {

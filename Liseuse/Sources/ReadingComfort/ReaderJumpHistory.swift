@@ -4,11 +4,13 @@ import Foundation
 /// Bookmark, internal EPUB link/footnote, or ChapterScrubber seek).
 enum ReaderJumpOrigin: Equatable, Hashable, Sendable {
     case pdf(pageIndex: Int)
-    case epub(chapterIndex: Int, chapterProgressFraction: Double)
+    case epub(chapterIndex: Int, chapterProgressFraction: Double, chapterTitle: String? = nil)
 }
 
 /// Active jump-back anchor displayed by the reader's « Revenir à … » Liquid Glass pill.
 struct ReaderJumpReturnPoint: Equatable, Hashable, Sendable {
+    private static let maxButtonTitleLength = 24
+
     let origin: ReaderJumpOrigin
     var sequentialStepsSinceJump: Int = 0
 
@@ -16,8 +18,11 @@ struct ReaderJumpReturnPoint: Equatable, Hashable, Sendable {
         switch origin {
         case .pdf(let pageIndex):
             return "Revenir à p. \(max(0, pageIndex) + 1)"
-        case .epub(let chapterIndex, _):
-            return "Revenir au Ch. \(max(0, chapterIndex) + 1)"
+        case .epub(let chapterIndex, _, let chapterTitle):
+            if let title = Self.normalizedTitle(chapterTitle) {
+                return "Revenir à \(Self.truncatedTitle(title, maxLength: Self.maxButtonTitleLength))"
+            }
+            return "Revenir à Section \(max(0, chapterIndex) + 1)"
         }
     }
 
@@ -25,9 +30,29 @@ struct ReaderJumpReturnPoint: Equatable, Hashable, Sendable {
         switch origin {
         case .pdf(let pageIndex):
             return "Revenir à la page \(max(0, pageIndex) + 1)"
-        case .epub(let chapterIndex, _):
-            return "Revenir au chapitre \(max(0, chapterIndex) + 1)"
+        case .epub(let chapterIndex, _, let chapterTitle):
+            if let title = Self.normalizedTitle(chapterTitle) {
+                return "Revenir à \(title)"
+            }
+            return "Revenir à Section \(max(0, chapterIndex) + 1)"
         }
+    }
+
+    private static func normalizedTitle(_ raw: String?) -> String? {
+        guard let raw else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func truncatedTitle(_ title: String, maxLength: Int) -> String {
+        guard title.count > maxLength, maxLength > 1 else {
+            return title
+        }
+        let prefix = String(title.prefix(maxLength - 1))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(prefix)…"
     }
 }
 
@@ -93,7 +118,7 @@ struct ReaderJumpHistory: Equatable, Sendable {
         switch (origin, destination) {
         case (.pdf(let originPage), .pdf(let destPage)):
             return originPage == destPage
-        case (.epub(let originChapter, let originFraction), .epub(let destChapter, let destFraction)):
+        case (.epub(let originChapter, let originFraction, _), .epub(let destChapter, let destFraction, _)):
             guard originChapter == destChapter else {
                 return false
             }
@@ -109,9 +134,15 @@ struct ReaderJumpHistory: Equatable, Sendable {
         switch origin {
         case .pdf(let pageIndex):
             return .pdf(pageIndex: max(0, pageIndex))
-        case .epub(let chapterIndex, let fraction):
+        case .epub(let chapterIndex, let fraction, let chapterTitle):
             let clamped = fraction.isFinite ? min(max(fraction, 0.0), 1.0) : 0.0
-            return .epub(chapterIndex: max(0, chapterIndex), chapterProgressFraction: clamped)
+            let trimmedTitle = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
+            return .epub(
+                chapterIndex: max(0, chapterIndex),
+                chapterProgressFraction: clamped,
+                chapterTitle: cleanedTitle
+            )
         }
     }
 }

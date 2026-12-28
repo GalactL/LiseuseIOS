@@ -29,8 +29,16 @@ struct AuthorizedSourcesSettingsView: View {
         appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
     }
 
-    private var rowBackground: Color {
-        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isReducedGlass {
+            palette.reducedTransparencyCardBg
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.glassTint
+            }
+        }
     }
 
     private var isSettingsErrorAlertPresented: Binding<Bool> {
@@ -104,6 +112,7 @@ struct AuthorizedSourcesSettingsView: View {
             .listRowSeparatorTint(palette.hairline)
         }
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background {
             LiquidGlassCanvasBackground(palette: palette)
@@ -341,8 +350,16 @@ private struct WebSourceEditorSheet: View {
         appearanceStore.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
     }
 
-    private var rowBackground: Color {
-        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassElevatedTint
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isReducedGlass {
+            palette.reducedTransparencyCardBg
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.glassTint
+            }
+        }
     }
 
     private var navigationTitle: String {
@@ -480,6 +497,7 @@ private struct WebSourceEditorSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background {
                 LiquidGlassCanvasBackground(palette: palette)

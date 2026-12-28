@@ -16,17 +16,22 @@ struct EPUBReaderView: View {
     @State private var isSearchPresented: Bool = false
     @State private var actionMenuBook: Book? = nil
     @State private var epubSearchTextCache: [Int: String] = [:]
+    @State private var searchCacheGeneration: Int = 0
     @State private var bookmarkFeedbackMessage: String? = nil
     @State private var bookmarkFeedbackShowsViewAction: Bool = false
     @State private var bookmarkToastTask: Task<Void, Never>? = nil
-    @State private var pinchPillSizePoints: Double? = nil
+    @State private var isPinchPillVisible: Bool = false
+    @State private var pinchPillFallbackSize: Double = ReaderPreferences.default.fontSizePoints
     @State private var pinchPillDismissTask: Task<Void, Never>? = nil
     @State private var isDoubleTapHintVisible: Bool = false
     @State private var doubleTapHintDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var brightnessGestureStart: Double? = nil
+    @State private var brightnessDragScreen: UIScreen? = nil
+    @GestureState private var isBrightnessDragActive: Bool = false
     @State private var previousPageTrigger: Int = 0
-    @State private var leftEdgeTapResolver = FastReaderTapResolver()
+    @State private var hudBottomBarHeight: CGFloat = 100
+    @State private var isHUDScrubbing: Bool = false
     @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
@@ -61,15 +66,25 @@ struct EPUBReaderView: View {
         store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
     }
 
+    private var shouldComputeETA: Bool {
+        readerState.isHUDVisible
+            || (activeReadingPrefs.isRemainingTimeEnabled
+                && (activeReadingPrefs.footerDisplayMode == .chapterTimeRemaining
+                    || activeReadingPrefs.footerDisplayMode == .bookTimeRemaining))
+    }
+
     private var currentETA: ReadingETAEstimate? {
-        readerState.readingETAEstimate(
-            book: liveBook,
+        guard shouldComputeETA else {
+            return nil
+        }
+        return readerState.readingETAEstimate(
+            book: initialBook,
             readingSessions: store.readingSessions
         )
     }
 
     private var footerProgressText: String {
-        "Ch. \(readerState.currentChapterIndex + 1) · \(readerState.metrics.percentageText)"
+        "\(readerState.metrics.compactFooterLabel) · \(readerState.metrics.percentageText)"
     }
 
     private var isCurrentPositionBookmarked: Bool {
@@ -101,11 +116,22 @@ struct EPUBReaderView: View {
         #endif
     }
 
+    private var hudBottomClearance: CGFloat {
+        max(116, hudBottomBarHeight + 16)
+    }
+
     private var jumpBackBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return 116
+            return hudBottomClearance
         }
         return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 28
+    }
+
+    private var bookmarkToastBottomPadding: CGFloat {
+        if readerState.isHUDVisible {
+            return hudBottomClearance
+        }
+        return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 32
     }
 
     var body: some View {
@@ -114,12 +140,15 @@ struct EPUBReaderView: View {
                 let isLandscape = geometry.size.width > geometry.size.height
                 let isPad = UIDevice.current.userInterfaceIdiom == .pad
                 let twoColumns = readerState.prefersTwoColumnsInLandscape && isPad && isLandscape
+                let eta = currentETA
 
                 ZStack {
                     theme.backgroundColor
                         .ignoresSafeArea()
 
-                    if readerState.session != nil {
+                    if let errorMessage = readerState.errorMessage {
+                        errorFallbackView(message: errorMessage)
+                    } else if readerState.session != nil {
                         EPUBPageWebView(
                             state: readerState,
                             twoColumns: twoColumns,
@@ -132,23 +161,25 @@ struct EPUBReaderView: View {
                         .ignoresSafeArea()
 
                         leftEdgeBrightnessStrip(containerSize: geometry.size)
-                    } else if let errorMessage = readerState.errorMessage {
-                        errorFallbackView(message: errorMessage)
                     } else if !isDismissing {
                         loadingView
                     }
 
                     if readerState.isAdjustingBrightness {
-                        brightnessIndicatorPill
+                        EPUBBrightnessIndicatorPillView(readerState: readerState, glass: glass)
                             .transition(.opacity)
-                    } else if let previewSize = pinchPillSizePoints {
-                        pinchFontSizeIndicatorPill(fontSizePoints: previewSize)
-                            .transition(.opacity)
+                    } else if isPinchPillVisible {
+                        EPUBPinchFontSizePillView(
+                            readerState: readerState,
+                            glass: glass,
+                            fallbackSize: pinchPillFallbackSize
+                        )
+                        .transition(.opacity)
                     }
 
                     if isDoubleTapHintVisible && !readerState.isHUDVisible {
                         VStack(spacing: 0) {
-                            ReaderDoubleTapHintPill(glass: glass)
+                            ReaderCenterTapHintPill(glass: glass)
                                 .padding(.top, 16)
                                 .padding(.horizontal, 20)
                             Spacer(minLength: 0)
@@ -157,13 +188,15 @@ struct EPUBReaderView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
 
-                    if readerState.session != nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
+                    if readerState.session != nil && readerState.errorMessage == nil && !readerState.isHUDVisible && activeReadingPrefs.isRemainingTimeEnabled {
                         VStack(spacing: 0) {
                             Spacer(minLength: 0)
                             ReaderDiscreteFooterBar(
                                 preferences: activeReadingPrefs,
-                                estimate: currentETA,
+                                estimate: eta,
                                 progressText: footerProgressText,
+                                leadingProgressLabel: readerState.metrics.compactFooterLabel,
+                                trailingProgressMetric: readerState.metrics.percentageText,
                                 textColor: glass.textPrimary,
                                 isHUDVisible: readerState.isHUDVisible,
                                 onCycleTap: {
@@ -173,48 +206,64 @@ struct EPUBReaderView: View {
                         }
                     }
 
-                    EPUBReaderHUDView(
-                        state: readerState,
-                        onClose: closeReader,
-                        onOpenTypographySettings: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            isTypographySettingsPresented = true
-                        },
-                        isCurrentPositionBookmarked: isCurrentPositionBookmarked,
-                        onToggleBookmark: handleToggleBookmark,
-                        onOpenBookmarks: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            activeNavigationTab = .bookmarks
-                        },
-                        onOpenOutline: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            activeNavigationTab = .outline
-                        },
-                        onOpenSearch: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            isSearchPresented = true
-                        },
-                        onOpenBookActions: {
-                            sessionTracker.registerActivity()
-                            dismissBookmarkToast()
-                            actionMenuBook = liveBook
-                        },
-                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: currentETA)
-                    )
-                    .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                    if readerState.isHUDVisible {
+                        EPUBReaderHUDView(
+                            state: readerState,
+                            onClose: closeReader,
+                            onOpenTypographySettings: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                isTypographySettingsPresented = true
+                            },
+                            isCurrentPositionBookmarked: isCurrentPositionBookmarked,
+                            onToggleBookmark: handleToggleBookmark,
+                            onOpenBookmarks: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                activeNavigationTab = .bookmarks
+                            },
+                            onOpenOutline: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                activeNavigationTab = .outline
+                            },
+                            onOpenSearch: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                isSearchPresented = true
+                            },
+                            onOpenBookActions: {
+                                sessionTracker.registerActivity()
+                                dismissBookmarkToast()
+                                actionMenuBook = liveBook
+                            },
+                            remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                            onBottomBarHeightChange: { newHeight in
+                                if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                                    hudBottomBarHeight = newHeight
+                                }
+                            },
+                            onScrubbingChanged: { scrubbing in
+                                if isHUDScrubbing != scrubbing {
+                                    isHUDScrubbing = scrubbing
+                                }
+                            }
+                        )
+                        .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                        .transition(.opacity)
+                    }
 
                     if let jumpReturnPoint = readerState.jumpReturnPoint,
                        readerState.session != nil,
+                       readerState.errorMessage == nil,
                        bookmarkFeedbackMessage == nil {
                         VStack {
                             Spacer(minLength: 0)
                             jumpBackPill(jumpReturnPoint)
                                 .padding(.bottom, jumpBackBottomPadding)
                         }
+                        .opacity(isHUDScrubbing ? 0 : 1)
+                        .allowsHitTesting(!isHUDScrubbing)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
 
@@ -222,20 +271,18 @@ struct EPUBReaderView: View {
                         VStack {
                             Spacer(minLength: 0)
                             bookmarkFeedbackToast(message: feedbackMessage)
-                                .padding(
-                                    .bottom,
-                                    readerState.isHUDVisible
-                                        ? 116
-                                        : (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden ? 46 : 32)
-                                )
+                                .padding(.bottom, bookmarkToastBottomPadding)
                         }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .opacity(isHUDScrubbing ? 0 : 1)
+                        .allowsHitTesting(!isHUDScrubbing)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: pinchPillSizePoints != nil)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isPinchPillVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isHUDScrubbing)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.jumpReturnPoint)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
             }
@@ -254,11 +301,12 @@ struct EPUBReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
-                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
+                endBrightnessDragAdjustment()
                 dismissBookmarkToast()
                 dismissPinchPill()
                 dismissDoubleTapHint()
+                searchCacheGeneration &+= 1
                 epubSearchTextCache.removeAll()
                 readerState.onUserActivity = nil
                 readerState.closeSession()
@@ -338,13 +386,14 @@ struct EPUBReaderView: View {
                             guard let session = readerState.session, !session.isClosed else {
                                 return []
                             }
+                            let gen = searchCacheGeneration
                             let cachedTexts = epubSearchTextCache
                             let outcome = try await BookSearchEngine.searchEPUB(
                                 session: session,
                                 query: query,
                                 cachedChapterTexts: cachedTexts
                             )
-                            if scenePhase == .active && !isDismissing && readerState.session === session && !session.isClosed {
+                            if scenePhase == .active && !isDismissing && searchCacheGeneration == gen && readerState.session === session && !session.isClosed {
                                 epubSearchTextCache = outcome.chapterTexts
                             }
                             return outcome.results
@@ -370,17 +419,16 @@ struct EPUBReaderView: View {
             if isPinching {
                 pinchPillDismissTask?.cancel()
                 pinchPillDismissTask = nil
-                pinchPillSizePoints = readerState.pinchPreviewFontSizePoints ?? readerState.fontSizePoints
-            } else if pinchPillSizePoints != nil {
-                pinchPillSizePoints = readerState.fontSizePoints
+                pinchPillFallbackSize = readerState.pinchPreviewFontSizePoints ?? readerState.fontSizePoints
+                isPinchPillVisible = true
+            } else if isPinchPillVisible {
+                pinchPillFallbackSize = readerState.fontSizePoints
                 schedulePinchPillDismiss()
             }
         }
-        .onChange(of: readerState.pinchPreviewFontSizePoints) { _, newSize in
-            if let newSize, readerState.isPinchingFontSize {
-                pinchPillDismissTask?.cancel()
-                pinchPillDismissTask = nil
-                pinchPillSizePoints = newSize
+        .onChange(of: isBrightnessDragActive) { _, isActive in
+            if !isActive && (readerState.isAdjustingBrightness || brightnessGestureStart != nil || brightnessDragScreen != nil) {
+                endBrightnessDragAdjustment()
             }
         }
         .onChange(of: readerState.session != nil) { _, isLoaded in
@@ -391,6 +439,8 @@ struct EPUBReaderView: View {
         .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
             if isHUDVisible {
                 dismissDoubleTapHint()
+            } else if isHUDScrubbing {
+                isHUDScrubbing = false
             }
         }
         .onAppear {
@@ -403,7 +453,7 @@ struct EPUBReaderView: View {
             readerState.onUserActivity = { [weak tracker] in
                 tracker?.registerActivity()
             }
-            readerState.open()
+            readerState.openAsync()
             sessionTracker.start()
             if readerState.session != nil {
                 maybeShowDoubleTapHint()
@@ -411,37 +461,46 @@ struct EPUBReaderView: View {
         }
         .onDisappear {
             isDismissing = true
-            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
+            endBrightnessDragAdjustment()
             dismissBookmarkToast()
             dismissPinchPill()
             dismissDoubleTapHint()
+            searchCacheGeneration &+= 1
             epubSearchTextCache.removeAll()
             readerState.onUserActivity = nil
             if !readerState.didDeleteCurrentBook {
                 sessionTracker.stopAndFlush()
                 readerState.closeSession()
+                store.flushPendingReadingStateSaves()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            searchCacheGeneration &+= 1
+            epubSearchTextCache.removeAll()
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                leftEdgeTapResolver.cancel()
+                endBrightnessDragAdjustment()
+                dismissPinchPill()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
                 }
             case .background:
-                leftEdgeTapResolver.cancel()
+                endBrightnessDragAdjustment()
+                dismissPinchPill()
                 dismissDoubleTapHint()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
+                searchCacheGeneration &+= 1
                 epubSearchTextCache.removeAll()
                 readerState.handleScenePhaseBackground()
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
-                    readerState.handleScenePhaseActive()
+                    readerState.handleScenePhaseActiveAsync()
                     sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
@@ -477,14 +536,14 @@ struct EPUBReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { location in
-                    handleLeftEdgeTap(
-                        at: location,
-                        containerWidth: containerSize.width
-                    )
+                .onTapGesture {
+                    handleLeftEdgeTap()
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                        .updating($isBrightnessDragActive) { _, active, _ in
+                            active = true
+                        }
                         .onChanged { value in
                             handleBrightnessDragChanged(
                                 value: value,
@@ -502,35 +561,17 @@ struct EPUBReaderView: View {
         }
     }
 
-    private func handleLeftEdgeTap(at location: CGPoint, containerWidth: CGFloat) {
-        guard containerWidth.isFinite, containerWidth > 0 else {
+    private func handleLeftEdgeTap() {
+        if let handled = readerState.onDirectPreviousPageTap?(), handled {
             return
         }
-        let resolvedLocation = CGPoint(
-            x: min(max(location.x, 1), PDFBrightnessGesture.leftEdgeWidth),
-            y: location.y
-        )
-        leftEdgeTapResolver.registerTap(
-            at: resolvedLocation,
-            containerWidth: containerWidth,
-            isZoomed: false
-        ) { action in
-            switch action {
-            case .previousPage:
-                previousPageTrigger &+= 1
-            case .toggleHUD:
-                readerState.handleDoubleTap()
-            case .nextPage, .none:
-                break
-            }
-        }
+        previousPageTrigger &+= 1
     }
 
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
-        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -539,7 +580,9 @@ struct EPUBReaderView: View {
                   absHeight > absWidth * 1.2 else {
                 return
             }
-            let currentBrightness = activeScreen().map { Double($0.brightness) } ?? readerState.brightness
+            let screen = activeScreen()
+            brightnessDragScreen = screen
+            let currentBrightness = screen.map { Double($0.brightness) } ?? readerState.brightness
             brightnessGestureStart = currentBrightness
             readerState.brightness = currentBrightness
             readerState.isAdjustingBrightness = true
@@ -556,47 +599,33 @@ struct EPUBReaderView: View {
             verticalDelta: value.translation.height,
             trackHeight: trackHeight
         )
-        readerState.brightness = updated
-        activeScreen()?.brightness = CGFloat(updated)
+        if abs(readerState.brightness - updated) >= 0.004
+            || (updated == 0.0 && readerState.brightness != 0.0)
+            || (updated == 1.0 && readerState.brightness != 1.0) {
+            readerState.brightness = updated
+        }
+        brightnessDragScreen?.brightness = CGFloat(updated)
     }
 
     private func handleBrightnessDragEnded(value: DragGesture.Value) {
         if readerState.isAdjustingBrightness {
-            readerState.isAdjustingBrightness = false
-            brightnessGestureStart = nil
+            endBrightnessDragAdjustment()
             return
         }
 
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
         if value.translation.width > 36, absWidth > absHeight * 1.25 {
-            previousPageTrigger &+= 1
+            handleLeftEdgeTap()
         }
     }
 
-    private var brightnessIndicatorPill: some View {
-        let percentage = Int((min(max(readerState.brightness, 0.0), 1.0) * 100.0).rounded())
-
-        return HStack(spacing: 10) {
-            Image(systemName: "sun.max.fill")
-                .font(.subheadline)
-                .foregroundStyle(glass.accentText)
-
-            ProgressView(value: min(max(readerState.brightness, 0.0), 1.0))
-                .tint(glass.accentFill)
-                .frame(width: 96)
-
-            Text("\(percentage) %")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(glass.textPrimary)
-                .frame(minWidth: 36, alignment: .trailing)
+    private func endBrightnessDragAdjustment() {
+        if readerState.isAdjustingBrightness {
+            readerState.isAdjustingBrightness = false
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Luminosité \(percentage) pour cent")
+        brightnessGestureStart = nil
+        brightnessDragScreen = nil
     }
 
     // MARK: - Jump-Back Pill
@@ -617,6 +646,7 @@ struct EPUBReaderView: View {
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(glass.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 8)
@@ -646,29 +676,10 @@ struct EPUBReaderView: View {
         }
         .padding(.trailing, 4)
         .readerGlassCapsule(.hud, palette: glass)
+        .padding(.horizontal, 16)
     }
 
-    // MARK: - Pinch Font-Size Indicator Pill
-
-    private func pinchFontSizeIndicatorPill(fontSizePoints: Double) -> some View {
-        let formatted = Self.formattedFontSize(fontSizePoints)
-
-        return HStack(spacing: 8) {
-            Image(systemName: "textformat.size")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(glass.accentText)
-
-            Text(formatted)
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-                .foregroundStyle(glass.textPrimary)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Taille du texte \(formatted)")
-    }
+    // MARK: - Pinch Font-Size Indicator Helpers
 
     private func schedulePinchPillDismiss() {
         pinchPillDismissTask?.cancel()
@@ -677,7 +688,7 @@ struct EPUBReaderView: View {
             guard !Task.isCancelled else {
                 return
             }
-            pinchPillSizePoints = nil
+            isPinchPillVisible = false
             pinchPillDismissTask = nil
         }
     }
@@ -685,7 +696,7 @@ struct EPUBReaderView: View {
     private func dismissPinchPill() {
         pinchPillDismissTask?.cancel()
         pinchPillDismissTask = nil
-        pinchPillSizePoints = nil
+        isPinchPillVisible = false
     }
 
     private func maybeShowDoubleTapHint() {
@@ -714,14 +725,6 @@ struct EPUBReaderView: View {
         doubleTapHintDismissTask?.cancel()
         doubleTapHintDismissTask = nil
         isDoubleTapHintVisible = false
-    }
-
-    private static func formattedFontSize(_ sizePoints: Double) -> String {
-        let rounded = (sizePoints * 2.0).rounded() / 2.0
-        if abs(rounded.rounded() - rounded) < 0.01 {
-            return "\(Int(rounded.rounded())) pt"
-        }
-        return String(format: "%.1f pt", rounded)
     }
 
     // MARK: - Loading & Error Fallbacks
@@ -755,7 +758,7 @@ struct EPUBReaderView: View {
 
             HStack(spacing: 12) {
                 Button {
-                    readerState.open()
+                    readerState.openAsync()
                 } label: {
                     Text("Réessayer")
                         .font(.subheadline.weight(.semibold))
@@ -931,17 +934,21 @@ struct EPUBReaderView: View {
 
     private func closeReader() {
         isDismissing = true
-        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
+        endBrightnessDragAdjustment()
         dismissBookmarkToast()
         dismissPinchPill()
         dismissDoubleTapHint()
+        searchCacheGeneration &+= 1
         epubSearchTextCache.removeAll()
         if !readerState.didDeleteCurrentBook {
             sessionTracker.stopAndFlush()
         }
         readerState.onUserActivity = nil
         readerState.closeSession()
+        if !readerState.didDeleteCurrentBook {
+            store.flushPendingReadingStateSaves()
+        }
         dismiss()
     }
 
@@ -950,5 +957,71 @@ struct EPUBReaderView: View {
             .compactMap { $0 as? UIWindowScene }
         return windowScenes.first(where: { $0.activationState == .foregroundActive })?.screen
             ?? windowScenes.first?.screen
+    }
+}
+
+private struct EPUBBrightnessIndicatorPillView: View {
+    let readerState: EPUBReaderState
+    let glass: ReaderGlassPalette
+
+    var body: some View {
+        let clampedBrightness = min(max(readerState.brightness, 0.0), 1.0)
+        let percentage = Int((clampedBrightness * 100.0).rounded())
+
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max.fill")
+                .font(.subheadline)
+                .foregroundStyle(glass.accentText)
+
+            ProgressView(value: clampedBrightness)
+                .tint(glass.accentFill)
+                .frame(width: 96)
+
+            Text("\(percentage) %")
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
+                .frame(minWidth: 36, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Luminosité \(percentage) pour cent")
+    }
+}
+
+private struct EPUBPinchFontSizePillView: View {
+    let readerState: EPUBReaderState
+    let glass: ReaderGlassPalette
+    let fallbackSize: Double
+
+    var body: some View {
+        let activeSize = readerState.pinchPreviewFontSizePoints ?? fallbackSize
+        let formatted = Self.formattedFontSize(activeSize)
+
+        HStack(spacing: 8) {
+            Image(systemName: "textformat.size")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(glass.accentText)
+
+            Text(formatted)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(glass.textPrimary)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Taille du texte \(formatted)")
+    }
+
+    private static func formattedFontSize(_ sizePoints: Double) -> String {
+        let rounded = (sizePoints * 2.0).rounded() / 2.0
+        if abs(rounded.rounded() - rounded) < 0.01 {
+            return "\(Int(rounded.rounded())) pt"
+        }
+        return String(format: "%.1f pt", rounded)
     }
 }

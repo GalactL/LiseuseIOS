@@ -9,6 +9,7 @@ struct BookEditSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var title: String
     @State private var author: String
@@ -29,6 +30,11 @@ struct BookEditSheet: View {
 
     private var appPalette: LiquidGlassPalette {
         appearanceStore?.palette ?? .light
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var readerPalette: ReaderGlassPalette? {
@@ -114,9 +120,17 @@ struct BookEditSheet: View {
                     .padding(.bottom, 28)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Renommer le livre")
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(
+                BookEditSheetScrollHeaderModifier(
+                    readerTheme: readerTheme,
+                    appPalette: appPalette,
+                    isReducedGlass: isReducedGlass
+                )
+            )
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -237,5 +251,23 @@ struct BookEditSheet: View {
         }
         onDidRename?(refreshed)
         dismiss()
+    }
+}
+
+private struct BookEditSheetScrollHeaderModifier: ViewModifier {
+    let readerTheme: ReadingTheme?
+    let appPalette: LiquidGlassPalette
+    let isReducedGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let readerTheme {
+            content.readerSheetScrollHeader(
+                opaqueColor: readerTheme.backgroundColor,
+                isReducedGlass: isReducedGlass
+            )
+        } else {
+            content.liquidGlassScrollHeader(palette: appPalette)
+        }
     }
 }

@@ -667,6 +667,36 @@ final class EncryptedVault: @unchecked Sendable {
         try saveCatalogLocked(catalog)
     }
 
+    func updateBooks(_ books: [Book]) throws {
+        guard !books.isEmpty else {
+            return
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        var indexByID: [UUID: Int] = Dictionary(minimumCapacity: catalog.books.count)
+        for (index, existingBook) in catalog.books.enumerated() {
+            if indexByID[existingBook.id] == nil {
+                indexByID[existingBook.id] = index
+            }
+        }
+
+        var didUpdateAny = false
+        for book in books {
+            guard let index = indexByID[book.id] else {
+                continue
+            }
+            catalog.books[index] = book
+            didUpdateAny = true
+        }
+
+        if didUpdateAny {
+            try saveCatalogLocked(catalog)
+        }
+    }
+
     func createShelf(name: String) throws -> Shelf {
         lock.lock()
         defer { lock.unlock() }

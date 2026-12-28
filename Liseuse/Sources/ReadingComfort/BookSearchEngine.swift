@@ -48,6 +48,29 @@ enum BookSearchEngine {
         let count = scalars.count
         var output = String.UnicodeScalarView()
         output.reserveCapacity(count / 2)
+        var pendingSpace = false
+        var hasOutput = false
+
+        func emitSpace() {
+            if hasOutput {
+                pendingSpace = true
+            }
+        }
+
+        func emitScalar(_ scalar: Unicode.Scalar) {
+            if isWhitespaceScalar(scalar) {
+                if hasOutput {
+                    pendingSpace = true
+                }
+            } else {
+                if pendingSpace {
+                    output.append(" ")
+                    pendingSpace = false
+                }
+                output.append(scalar)
+                hasOutput = true
+            }
+        }
 
         var i = 0
         while i < count {
@@ -73,7 +96,7 @@ enum BookSearchEngine {
                             i += 3
                             break
                         }
-                        output.append(scalars[i])
+                        emitScalar(scalars[i])
                         i += 1
                     }
                     continue
@@ -119,9 +142,9 @@ enum BookSearchEngine {
 
                 if !isClosing && !isSelfClosing && rawTextBlockTags.contains(tagName) {
                     i = skipUntilClosingTag(named: tagName, in: scalars, from: i)
-                    output.append(" ")
+                    emitSpace()
                 } else if blockTagNames.contains(tagName) {
-                    output.append(" ")
+                    emitSpace()
                 }
                 continue
             }
@@ -146,23 +169,23 @@ enum BookSearchEngine {
                     let entity = String(String.UnicodeScalarView(scalars[(i + 1)..<semiIndex]))
                     if let decoded = decodeHTMLEntity(entity) {
                         for decodedScalar in decoded.unicodeScalars {
-                            output.append(decodedScalar)
+                            emitScalar(decodedScalar)
                         }
                         i = semiIndex + 1
                         continue
                     }
                 }
 
-                output.append("&")
+                emitScalar("&")
                 i += 1
                 continue
             }
 
-            output.append(scalar)
+            emitScalar(scalar)
             i += 1
         }
 
-        return collapseWhitespace(String(output))
+        return String(output)
     }
 
     static func searchPDF(
@@ -346,9 +369,9 @@ enum BookSearchEngine {
             let locationLabel: String
             if let rawTitle = chapter.title?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawTitle.isEmpty {
-                locationLabel = "Chapitre \(chapter.index + 1) · \(rawTitle)"
+                locationLabel = rawTitle
             } else {
-                locationLabel = "Chapitre \(chapter.index + 1)"
+                locationLabel = "Section \(chapter.index + 1)"
             }
 
             while searchLocation < searchableLength,
@@ -740,11 +763,38 @@ enum BookSearchEngine {
         return "\(slice)…"
     }
 
+    private static func isWhitespaceScalar(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.isASCII {
+            let v = scalar.value
+            return v == 0x20 || (v >= 0x09 && v <= 0x0D)
+        }
+        return scalar.properties.isWhitespace
+    }
+
     private static func collapseWhitespace(_ raw: String) -> String {
-        raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        guard !raw.isEmpty else {
+            return ""
+        }
+        var output = String.UnicodeScalarView()
+        output.reserveCapacity(raw.unicodeScalars.count)
+        var pendingSpace = false
+        var hasOutput = false
+
+        for scalar in raw.unicodeScalars {
+            if isWhitespaceScalar(scalar) {
+                if hasOutput {
+                    pendingSpace = true
+                }
+            } else {
+                if pendingSpace {
+                    output.append(" ")
+                    pendingSpace = false
+                }
+                output.append(scalar)
+                hasOutput = true
+            }
+        }
+        return String(output)
     }
 
     private static func matchesASCII(

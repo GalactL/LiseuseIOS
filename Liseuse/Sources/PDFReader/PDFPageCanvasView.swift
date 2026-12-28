@@ -8,8 +8,8 @@ import UIKit
 /// pagination, slide/curl transitions, iPad landscape two-page spread, pinch-to-zoom with
 /// programmatic reset, double-tap HUD toggle, and smart white-margin auto-crop.
 struct PDFPageCanvasView: UIViewRepresentable {
-    nonisolated static let curlTransitionDuration: TimeInterval = 0.18
-    nonisolated static let slideTransitionDuration: TimeInterval = 0.17
+    nonisolated static let curlTransitionDuration: TimeInterval = 0.12
+    nonisolated static let slideTransitionDuration: TimeInterval = 0.09
 
     let state: PDFReaderState
     let document: PDFDocument?
@@ -76,7 +76,7 @@ struct PDFPageCanvasView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PDFCanvasContainerView, context: Context) {
-        context.coordinator.state = state
+        context.coordinator.updateStateReference(state)
         context.coordinator.onRequestDictionaryLookup = onRequestDictionaryLookup
         context.coordinator.apply(
             document: document,
@@ -180,8 +180,9 @@ final class PDFCanvasContainerView: UIView {
 
 // MARK: - Theme Rendering Effect
 
-/// Applies warm papier/sepia multiply tinting or glare-free inverted night rendering on top
-/// of `PDFPageCanvasView` without blocking touch delivery to `PDFView`.
+/// Applies lightweight non-interactive color filtering for Papier, Sépia, and glare-free
+/// Nuit rendering on `PDFPageCanvasView` without forcing a full-screen `.compositingGroup()`
+/// offscreen GPU pass every frame.
 struct PDFThemeRenderModifier: ViewModifier {
     let theme: ReadingTheme
 
@@ -193,31 +194,15 @@ struct PDFThemeRenderModifier: ViewModifier {
         switch theme {
         case .papier:
             content
-                .overlay {
-                    EditorialPalette.papier
-                        .blendMode(.multiply)
-                        .allowsHitTesting(false)
-                }
-                .compositingGroup()
+                .colorMultiply(EditorialPalette.papier)
         case .sepia:
             content
-                .overlay {
-                    EditorialPalette.sepia
-                        .blendMode(.multiply)
-                        .allowsHitTesting(false)
-                }
-                .compositingGroup()
+                .colorMultiply(EditorialPalette.sepia)
         case .nuit:
             content
                 .colorInvert()
-                .contrast(0.86)
-                .brightness(-0.04)
-                .overlay {
-                    EditorialPalette.nuit
-                        .blendMode(.lighten)
-                        .allowsHitTesting(false)
-                }
-                .compositingGroup()
+                .contrast(0.84)
+                .colorMultiply(EditorialPalette.encreNuit)
         }
     }
 }
@@ -229,10 +214,6 @@ extension View {
 }
 
 // MARK: - Coordinator
-
-private struct IsolatedCGPDFDocumentBox: @unchecked Sendable {
-    let document: CGPDFDocument
-}
 
 extension PDFPageCanvasView {
     @MainActor
@@ -290,9 +271,14 @@ extension PDFPageCanvasView {
         private var autoCropGeneration: UInt64 = 0
         private var lookaheadTaskID: UInt64 = 0
         private var lookaheadCropTask: Task<Void, Never>? = nil
+        private var reusableLookaheadHandle: IsolatedCGPDFHandle? = nil
+        private var reusableLookaheadHandleGeneration: UInt64 = 0
+        private weak var reusableLookaheadHandleSession: DecryptedPDFSession? = nil
         private var queuedLookaheadPageIndices: Set<Int> = []
         private var inFlightLookaheadPageIndex: Int? = nil
         private var inFlightLookaheadTaskID: UInt64? = nil
+        private var coalescedLayoutTask: Task<Void, Never>? = nil
+        private var pendingCoalescedLayoutRefit: Bool = false
 
         private var isApplyingProgrammaticChange: Bool = false
         private var navigationGeneration: UInt64 = 0
@@ -334,6 +320,25 @@ extension PDFPageCanvasView {
 
             installGestureRecognizers(on: container.pdfView)
             installNotifications(for: container.pdfView)
+            hideScrollIndicators(in: container.pdfView)
+            wireDirectLeftEdgeTapHandler()
+        }
+
+        func updateStateReference(_ newState: PDFReaderState) {
+            if state !== newState {
+                state.onDirectLeftEdgeTap = nil
+                state = newState
+            }
+            wireDirectLeftEdgeTapHandler()
+        }
+
+        private func wireDirectLeftEdgeTapHandler() {
+            state.onDirectLeftEdgeTap = { [weak self] in
+                guard let self else {
+                    return false
+                }
+                return self.performImmediateTapPageTurn(for: .previousPage)
+            }
         }
 
         private func handleDefineTerm(_ term: String) {
@@ -343,7 +348,13 @@ extension PDFPageCanvasView {
         }
 
         func tearDown() {
+            state.onDirectLeftEdgeTap = nil
+            navigationGeneration &+= 1
+            isApplyingProgrammaticChange = false
             tapResolver.cancel()
+            coalescedLayoutTask?.cancel()
+            coalescedLayoutTask = nil
+            pendingCoalescedLayoutRefit = false
             cancelLookaheadCrop(invalidateDocumentGeneration: true)
             lookaheadCropTask = nil
             highlightClearTask?.cancel()
@@ -392,6 +403,9 @@ extension PDFPageCanvasView {
 
             if documentChanged {
                 tapResolver.cancel()
+                coalescedLayoutTask?.cancel()
+                coalescedLayoutTask = nil
+                pendingCoalescedLayoutRefit = false
                 cancelLookaheadCrop()
                 lastAppliedZoomResetTrigger = zoomResetTrigger
                 lastPreviousPageTrigger = previousPageTrigger
@@ -403,21 +417,31 @@ extension PDFPageCanvasView {
                 croppedDocument = document
                 currentAutoCropEnabled = autoCropMargins
 
+                navigationGeneration &+= 1
                 isApplyingProgrammaticChange = true
                 if spreadChanged {
                     currentSpreadMode = spreadMode
                     applySpreadMode(spreadMode, to: pdfView)
                 }
                 pdfView.document = document
+                hideScrollIndicators(in: pdfView)
 
                 if let document {
                     if autoCropMargins {
-                        _ = applyAutoCrop(for: document, around: currentPageIndex)
-                        pdfView.layoutDocumentView()
+                        if applyAutoCrop(for: document, around: currentPageIndex) {
+                            pdfView.layoutDocumentView()
+                        }
                     }
                     if let targetPage = safePage(at: currentPageIndex, in: document) {
                         pdfView.go(to: targetPage)
                     }
+                }
+                wasZoomed = false
+                if state.isZoomed {
+                    state.isZoomed = false
+                }
+                if state.zoomScaleRatio != 1.0 {
+                    state.zoomScaleRatio = 1.0
                 }
                 refitScale(in: pdfView, force: true)
                 isApplyingProgrammaticChange = false
@@ -433,6 +457,7 @@ extension PDFPageCanvasView {
             if spreadChanged {
                 tapResolver.cancel()
                 currentSpreadMode = spreadMode
+                navigationGeneration &+= 1
                 isApplyingProgrammaticChange = true
                 applySpreadMode(spreadMode, to: pdfView)
                 if let document = pdfView.document,
@@ -451,19 +476,20 @@ extension PDFPageCanvasView {
             if autoCropChanged {
                 currentAutoCropEnabled = autoCropMargins
                 if autoCropMargins {
-                    _ = applyAutoCrop(for: document, around: currentPageIndex)
-                } else {
-                    cancelLookaheadCrop(invalidateDocumentGeneration: false)
-                    restoreAllOriginalCropBoxes()
-                }
-                refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
-                needsRefit = true
-            } else if autoCropMargins {
-                if applyAutoCrop(for: document, around: currentPageIndex) {
-                    pdfView.layoutDocumentView()
-                    if !state.isZoomed {
+                    if applyAutoCrop(for: document, around: currentPageIndex) {
+                        refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
                         needsRefit = true
                     }
+                } else {
+                    cancelLookaheadCrop(invalidateDocumentGeneration: false)
+                    releaseReusableLookaheadHandle()
+                    restoreAllOriginalCropBoxes()
+                    refreshLayoutAfterCropChange(in: pdfView, document: document, pageIndex: currentPageIndex)
+                    needsRefit = true
+                }
+            } else if autoCropMargins {
+                if applyAutoCrop(for: document, around: currentPageIndex) {
+                    scheduleCoalescedLayoutDocumentView(refitIfUnzoomed: !state.isZoomed)
                 }
             }
 
@@ -490,23 +516,7 @@ extension PDFPageCanvasView {
 
             if previousPageTrigger != lastPreviousPageTrigger {
                 lastPreviousPageTrigger = previousPageTrigger
-                Task { @MainActor [weak self] in
-                    guard let self, let pdfView = self.pdfView else { return }
-                    self.tapResolver.cancel()
-                    if pdfView.currentSelection != nil {
-                        pdfView.clearSelection()
-                        self.state.onUserActivity?()
-                        return
-                    }
-                    guard !self.state.isZoomed else {
-                        return
-                    }
-                    if self.state.isHUDVisible {
-                        self.state.isHUDVisible = false
-                    }
-                    let step = self.navigationStep(for: .previousPage)
-                    self.state.previousPage(step: step)
-                }
+                _ = performImmediateTapPageTurn(for: .previousPage)
             }
         }
 
@@ -563,19 +573,25 @@ extension PDFPageCanvasView {
 
             if resolvedSelection == nil {
                 let normalizedQuery = BookSearchEngine.normalizeQuery(searchHighlight.query)
-                if !normalizedQuery.isEmpty {
-                    let matches = document.findString(
-                        normalizedQuery,
-                        withOptions: [.caseInsensitive, .diacriticInsensitive]
+                if !normalizedQuery.isEmpty,
+                   let pageText = page.string as NSString? {
+                    let fallbackRange = pageText.range(
+                        of: normalizedQuery,
+                        options: [.caseInsensitive, .diacriticInsensitive]
                     )
-                    resolvedSelection = matches.first { $0.pages.contains(page) }
+                    if fallbackRange.location != NSNotFound,
+                       let candidate = page.selection(for: fallbackRange),
+                       !candidate.pages.isEmpty {
+                        resolvedSelection = candidate
+                    }
                 }
             }
 
             if displayedPageIndex(in: pdfView, document: document) != searchHighlight.pageIndex {
+                let wasProgrammatic = isApplyingProgrammaticChange
                 isApplyingProgrammaticChange = true
                 pdfView.go(to: page)
-                isApplyingProgrammaticChange = false
+                isApplyingProgrammaticChange = wasProgrammatic
             }
 
             guard let selection = resolvedSelection else {
@@ -587,12 +603,15 @@ extension PDFPageCanvasView {
                 return
             }
 
-            selection.color = UIColor(red: 0.91, green: 0.72, blue: 0.19, alpha: 0.45)
+            selection.color = state.theme == .nuit
+                ? UIColor(red: 0.09, green: 0.28, blue: 0.81, alpha: 0.45)
+                : UIColor(red: 0.91, green: 0.72, blue: 0.19, alpha: 0.45)
             pdfView.highlightedSelections = [selection]
             if state.isZoomed {
+                let wasProgrammatic = isApplyingProgrammaticChange
                 isApplyingProgrammaticChange = true
                 pdfView.go(to: selection)
-                isApplyingProgrammaticChange = false
+                isApplyingProgrammaticChange = wasProgrammatic
             }
 
             let highlightID = searchHighlight.id
@@ -625,6 +644,58 @@ extension PDFPageCanvasView {
             self.singleTapRecognizer = singleTap
         }
 
+        /// Navigates `PDFView` directly on tap without waiting for a SwiftUI roundtrip or disk write.
+        @discardableResult
+        private func performImmediateTapPageTurn(for zone: PDFTouchZone) -> Bool {
+            guard let pdfView, let document = pdfView.document, document.pageCount > 0 else {
+                return false
+            }
+            tapResolver.cancel()
+
+            if pdfView.currentSelection != nil {
+                pdfView.clearSelection()
+                state.onUserActivity?()
+                return true
+            }
+
+            guard !state.isZoomed else {
+                return true
+            }
+
+            if state.isHUDVisible {
+                state.isHUDVisible = false
+            }
+
+            let currentIndex = displayedPageIndex(in: pdfView, document: document) ?? state.currentPageIndex
+            let step = navigationStep(for: zone)
+            let delta = (zone == .nextPage) ? step : -step
+            let targetIndex = min(max(currentIndex + delta, 0), document.pageCount - 1)
+
+            if targetIndex != currentIndex,
+               let targetPage = safePage(at: targetIndex, in: document) {
+                navigate(
+                    in: pdfView,
+                    from: currentIndex,
+                    to: targetIndex,
+                    targetPage: targetPage,
+                    style: currentTransitionStyle
+                )
+                state.clearPendingScrubOrigin()
+                state.goToPage(targetIndex)
+                state.recordSequentialPageTurn()
+
+                if currentAutoCropEnabled {
+                    if applyAutoCrop(for: document, around: targetIndex) {
+                        scheduleCoalescedLayoutDocumentView(refitIfUnzoomed: !state.isZoomed)
+                    }
+                }
+            } else {
+                state.onUserActivity?()
+            }
+
+            return true
+        }
+
         @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended, let pdfView else {
                 return
@@ -649,7 +720,7 @@ extension PDFPageCanvasView {
                 containerWidth: containerWidth,
                 isZoomed: state.isZoomed
             ) { [weak self] action in
-                guard let self, let pdfView = self.pdfView else {
+                guard let self else {
                     return
                 }
 
@@ -658,34 +729,10 @@ extension PDFPageCanvasView {
                     self.state.handleDoubleTap()
 
                 case .previousPage:
-                    if pdfView.currentSelection != nil {
-                        pdfView.clearSelection()
-                        self.state.onUserActivity?()
-                        return
-                    }
-                    guard !self.state.isZoomed else {
-                        return
-                    }
-                    if self.state.isHUDVisible {
-                        self.state.isHUDVisible = false
-                    }
-                    let step = self.navigationStep(for: .previousPage)
-                    self.state.previousPage(step: step)
+                    _ = self.performImmediateTapPageTurn(for: .previousPage)
 
                 case .nextPage:
-                    if pdfView.currentSelection != nil {
-                        pdfView.clearSelection()
-                        self.state.onUserActivity?()
-                        return
-                    }
-                    guard !self.state.isZoomed else {
-                        return
-                    }
-                    if self.state.isHUDVisible {
-                        self.state.isHUDVisible = false
-                    }
-                    let step = self.navigationStep(for: .nextPage)
-                    self.state.nextPage(step: step)
+                    _ = self.performImmediateTapPageTurn(for: .nextPage)
 
                 case .none:
                     break
@@ -759,11 +806,70 @@ extension PDFPageCanvasView {
 
             observerBag.add(pageToken)
             observerBag.add(scaleToken)
+
+            let memoryWarningToken = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleDidReceiveMemoryWarning()
+                }
+            }
+            observerBag.add(memoryWarningToken)
+
+            for notificationName in [
+                UIScene.didEnterBackgroundNotification,
+                UIApplication.didEnterBackgroundNotification
+            ] {
+                let backgroundToken = NotificationCenter.default.addObserver(
+                    forName: notificationName,
+                    object: nil,
+                    queue: nil
+                ) { [weak self] _ in
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            self?.handleDidEnterBackground()
+                        }
+                    } else {
+                        Task { @MainActor [weak self] in
+                            self?.handleDidEnterBackground()
+                        }
+                    }
+                }
+                observerBag.add(backgroundToken)
+            }
+        }
+
+        private func handleDidEnterBackground() {
+            navigationGeneration &+= 1
+            isApplyingProgrammaticChange = false
+            tapResolver.cancel()
+            coalescedLayoutTask?.cancel()
+            coalescedLayoutTask = nil
+            pendingCoalescedLayoutRefit = false
+            cancelLookaheadCrop(invalidateDocumentGeneration: true)
+            highlightClearTask?.cancel()
+            highlightClearTask = nil
+            lastAppliedHighlightID = nil
+            pdfView?.highlightedSelections = nil
+            restoreAllOriginalCropBoxes()
+            croppedDocument = nil
+            if pdfView?.document != nil {
+                pdfView?.document = nil
+            }
+        }
+
+        private func handleDidReceiveMemoryWarning() {
+            releaseReusableLookaheadHandle()
         }
 
         private func handlePageChanged() {
+            guard let pdfView else {
+                return
+            }
+            hideScrollIndicators(in: pdfView)
             guard !isApplyingProgrammaticChange,
-                  let pdfView,
                   let document = pdfView.document,
                   let currentPage = pdfView.currentPage else {
                 return
@@ -785,10 +891,7 @@ extension PDFPageCanvasView {
 
             if currentAutoCropEnabled {
                 if applyAutoCrop(for: document, around: newIndex) {
-                    pdfView.layoutDocumentView()
-                    if !state.isZoomed {
-                        refitScale(in: pdfView, force: false)
-                    }
+                    scheduleCoalescedLayoutDocumentView(refitIfUnzoomed: !state.isZoomed)
                 }
             }
         }
@@ -797,6 +900,7 @@ extension PDFPageCanvasView {
             guard let pdfView else {
                 return
             }
+            hideScrollIndicators(in: pdfView)
             let previouslyZoomed = wasZoomed
             let previousRatio = state.zoomScaleRatio
             syncZoomState(for: pdfView)
@@ -831,7 +935,7 @@ extension PDFPageCanvasView {
             let reduceMotion = UIAccessibility.isReduceMotionEnabled
 
             navigationGeneration &+= 1
-            let activeGeneration = navigationGeneration
+            let expectedGeneration = navigationGeneration
             isApplyingProgrammaticChange = true
 
             if style == .curl && !reduceMotion && currentIndex != nil {
@@ -841,24 +945,20 @@ extension PDFPageCanvasView {
                 UIView.transition(
                     with: pdfView,
                     duration: PDFPageCanvasView.curlTransitionDuration,
-                    options: [curlOption, .curveEaseInOut, .allowUserInteraction],
+                    options: [curlOption, .curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
                     animations: {
                         pdfView.go(to: targetPage)
                     },
-                    completion: { [weak self] _ in
-                        Task { @MainActor [weak self] in
-                            guard let self, let pdfView = self.pdfView else {
-                                return
-                            }
-                            if self.navigationGeneration == activeGeneration {
-                                self.isApplyingProgrammaticChange = false
-                            }
-                            if !self.state.isZoomed {
-                                self.refitScale(in: pdfView, force: false)
-                            }
-                        }
-                    }
+                    completion: nil
                 )
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.navigationGeneration == expectedGeneration else {
+                            return
+                        }
+                        self.isApplyingProgrammaticChange = false
+                    }
+                }
                 return
             }
 
@@ -877,10 +977,6 @@ extension PDFPageCanvasView {
             }
 
             isApplyingProgrammaticChange = false
-
-            if !state.isZoomed {
-                refitScale(in: pdfView, force: false)
-            }
         }
 
         private func navigationStep(for zone: PDFTouchZone) -> Int {
@@ -913,6 +1009,17 @@ extension PDFPageCanvasView {
                 pdfView.displayMode = .twoUp
                 pdfView.displaysAsBook = true
             }
+            hideScrollIndicators(in: pdfView)
+        }
+
+        private func hideScrollIndicators(in rootView: UIView) {
+            if let scrollView = rootView as? UIScrollView {
+                scrollView.showsVerticalScrollIndicator = false
+                scrollView.showsHorizontalScrollIndicator = false
+            }
+            for subview in rootView.subviews {
+                hideScrollIndicators(in: subview)
+            }
         }
 
         private func applyThemeAppearance(
@@ -920,10 +1027,9 @@ extension PDFPageCanvasView {
             to pdfView: PDFView,
             container: PDFCanvasContainerView
         ) {
-            // Across Papier (.multiply), Sépia (.multiply), and Nuit (.colorInvert + .contrast
-            // + .brightness + .lighten), a white canvas ensures surrounding PDFView margins
-            // transform identically to white PDF paper into exact #FAF8F4 (Papier), #F4ECD8
-            // (Sépia), and #141413 (Nuit) without visible border seams.
+            // Across Papier (.colorMultiply), Sépia (.colorMultiply), and Nuit
+            // (.colorInvert + .contrast + .colorMultiply), a white canvas ensures surrounding
+            // PDFView margins transform identically to white PDF paper without border seams.
             let canvasColor: UIColor
             switch theme {
             case .papier, .sepia, .nuit:
@@ -951,7 +1057,11 @@ extension PDFPageCanvasView {
             pdfView.minScaleFactor = fitScale
             pdfView.maxScaleFactor = max(fitScale * 4.0, 4.0)
 
-            if force || !state.isZoomed || pdfView.scaleFactor < fitScale {
+            let needsScaleUpdate = force
+                || pdfView.scaleFactor < fitScale - 0.001
+                || (!state.isZoomed && (!pdfView.autoScales || abs(pdfView.scaleFactor - fitScale) > 0.001))
+
+            if needsScaleUpdate {
                 let wasProgrammatic = isApplyingProgrammaticChange
                 isApplyingProgrammaticChange = true
                 defer { isApplyingProgrammaticChange = wasProgrammatic }
@@ -1031,8 +1141,10 @@ extension PDFPageCanvasView {
             }
 
             let resolvedRatio = zoomed ? ratio : 1.0
+            let resolvedPercentage = Int((resolvedRatio * 100.0).rounded())
             if (!zoomed && state.zoomScaleRatio != 1.0)
-                || abs(state.zoomScaleRatio - resolvedRatio) > 0.005 {
+                || resolvedPercentage != state.zoomPercentage
+                || abs(state.zoomScaleRatio - resolvedRatio) >= 0.01 {
                 state.zoomScaleRatio = resolvedRatio
             }
             if state.isZoomed != zoomed {
@@ -1050,8 +1162,42 @@ extension PDFPageCanvasView {
             }
         }
 
-        // MARK: - Smart White-Margin Auto-Crop
+        // MARK: - Smart White-Margin Auto-Crop (100% Off-MainActor Analysis)
 
+        private func scheduleCoalescedLayoutDocumentView(refitIfUnzoomed: Bool) {
+            pendingCoalescedLayoutRefit = pendingCoalescedLayoutRefit || refitIfUnzoomed
+            guard coalescedLayoutTask == nil else {
+                return
+            }
+            coalescedLayoutTask = Task { @MainActor [weak self] in
+                await Task.yield()
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                let shouldRefit = self.pendingCoalescedLayoutRefit
+                self.pendingCoalescedLayoutRefit = false
+                self.coalescedLayoutTask = nil
+
+                guard let pdfView = self.pdfView, let document = pdfView.document else {
+                    return
+                }
+                let wasProgrammatic = self.isApplyingProgrammaticChange
+                self.isApplyingProgrammaticChange = true
+                pdfView.layoutDocumentView()
+                if self.displayedPageIndex(in: pdfView, document: document) != self.state.currentPageIndex,
+                   let targetPage = self.safePage(at: self.state.currentPageIndex, in: document) {
+                    pdfView.go(to: targetPage)
+                }
+                self.isApplyingProgrammaticChange = wasProgrammatic
+
+                if shouldRefit && !self.state.isZoomed {
+                    self.refitScale(in: pdfView, force: true)
+                }
+            }
+        }
+
+        /// Applies any already-cached crop rects synchronously in O(1) on `@MainActor`
+        /// and schedules ALL uncached visible + lookahead pixel analysis off `@MainActor`.
         @discardableResult
         private func applyAutoCrop(for document: PDFDocument, around centerIndex: Int) -> Bool {
             guard document.pageCount > 0 else {
@@ -1065,38 +1211,38 @@ extension PDFPageCanvasView {
             }
 
             var didModifyAnyPage = false
+            var missingVisibleIndices: [Int] = []
 
             for pageIndex in visibleIndices {
-                if inFlightLookaheadPageIndex == pageIndex {
-                    continue
-                }
-
                 if evaluatedCropPageIndices.contains(pageIndex) {
                     if pagesNeedingLayoutAfterLookaheadCrop.remove(pageIndex) != nil {
                         didModifyAnyPage = true
                     }
                     continue
                 }
-                evaluatedCropPageIndices.insert(pageIndex)
 
-                guard let page = document.page(at: pageIndex) else {
-                    continue
+                switch state.marginCropper.cachedCropRect(forPageIndex: pageIndex) {
+                case .hit(let cropRect):
+                    evaluatedCropPageIndices.insert(pageIndex)
+                    if let cropRect, let page = document.page(at: pageIndex) {
+                        if originalCropBoxes[pageIndex] == nil {
+                            originalCropBoxes[pageIndex] = page.bounds(for: .cropBox)
+                        }
+                        page.setBounds(cropRect, for: .cropBox)
+                        didModifyAnyPage = true
+                    }
+                case .miss:
+                    if inFlightLookaheadPageIndex != pageIndex {
+                        missingVisibleIndices.append(pageIndex)
+                    }
                 }
-                guard let cropRect = state.marginCropper.cropRect(for: page, pageIndex: pageIndex) else {
-                    continue
-                }
-
-                if originalCropBoxes[pageIndex] == nil {
-                    originalCropBoxes[pageIndex] = page.bounds(for: .cropBox)
-                }
-                page.setBounds(cropRect, for: .cropBox)
-                didModifyAnyPage = true
             }
 
             scheduleLookaheadAutoCrop(
                 for: document,
                 around: clampedCenter,
-                excluding: Set(visibleIndices)
+                visibleMissingIndices: missingVisibleIndices,
+                excludingVisible: Set(visibleIndices)
             )
 
             return didModifyAnyPage
@@ -1105,15 +1251,15 @@ extension PDFPageCanvasView {
         private func scheduleLookaheadAutoCrop(
             for document: PDFDocument,
             around centerIndex: Int,
-            excluding visibleIndices: Set<Int>
+            visibleMissingIndices: [Int],
+            excludingVisible visibleIndices: Set<Int>
         ) {
-            guard currentAutoCropEnabled,
-                  state.session?.storageMode != .ephemeralFile else {
+            guard currentAutoCropEnabled else {
                 return
             }
 
-            let candidateIndices = [centerIndex + 1, centerIndex + 2, centerIndex - 1]
-            let lookaheadIndices = candidateIndices.filter { pageIndex in
+            let adjacentCandidates = [centerIndex + 1, centerIndex + 2, centerIndex - 1]
+            let adjacentIndices = adjacentCandidates.filter { pageIndex in
                 pageIndex >= 0
                     && pageIndex < document.pageCount
                     && !visibleIndices.contains(pageIndex)
@@ -1121,19 +1267,19 @@ extension PDFPageCanvasView {
                     && inFlightLookaheadPageIndex != pageIndex
             }
 
-            guard !lookaheadIndices.isEmpty else {
+            let orderedTargetIndices = visibleMissingIndices + adjacentIndices
+            guard !orderedTargetIndices.isEmpty else {
                 return
             }
 
             if lookaheadCropTask != nil,
-               Set(lookaheadIndices).isSubset(of: queuedLookaheadPageIndices) {
+               Set(orderedTargetIndices).isSubset(of: queuedLookaheadPageIndices) {
                 return
             }
 
-            guard let isolatedCGDocument = state.session?.makeIsolatedCGPDFDocument() else {
+            guard let session = state.session, !session.isClosed else {
                 return
             }
-            let cgDocumentBox = IsolatedCGPDFDocumentBox(document: isolatedCGDocument)
 
             let previousTask = lookaheadCropTask
             previousTask?.cancel()
@@ -1142,15 +1288,54 @@ extension PDFPageCanvasView {
             let taskID = lookaheadTaskID
             let cropper = state.marginCropper
             let generation = autoCropGeneration
-            queuedLookaheadPageIndices = Set(lookaheadIndices)
+            queuedLookaheadPageIndices = Set(orderedTargetIndices)
+            let priority: TaskPriority = visibleMissingIndices.isEmpty ? .utility : .userInitiated
 
-            lookaheadCropTask = Task.detached(priority: .utility) { [weak self] in
+            lookaheadCropTask = Task.detached(priority: priority) { [weak self] in
                 await previousTask?.value
                 guard !Task.isCancelled else {
+                    await MainActor.run {
+                        self?.finishLookaheadCrop(taskID: taskID)
+                    }
                     return
                 }
 
-                lookaheadLoop: for pageIndex in lookaheadIndices {
+                let existingHandle: IsolatedCGPDFHandle? = await MainActor.run {
+                    self?.existingReusableLookaheadHandle(for: generation, session: session)
+                }
+
+                let cgHandle: IsolatedCGPDFHandle
+                if let existingHandle {
+                    cgHandle = existingHandle
+                } else {
+                    guard !Task.isCancelled,
+                          let acquiredHandle = session.acquireIsolatedCGPDFDocument() else {
+                        await MainActor.run {
+                            self?.finishLookaheadCrop(taskID: taskID)
+                        }
+                        return
+                    }
+                    let didStore: Bool = await MainActor.run {
+                        guard !Task.isCancelled, let coordinator = self else {
+                            acquiredHandle.release()
+                            return false
+                        }
+                        return coordinator.storeReusableLookaheadHandle(
+                            acquiredHandle,
+                            for: generation,
+                            session: session
+                        )
+                    }
+                    guard didStore else {
+                        await MainActor.run {
+                            self?.finishLookaheadCrop(taskID: taskID)
+                        }
+                        return
+                    }
+                    cgHandle = acquiredHandle
+                }
+
+                lookaheadLoop: for pageIndex in orderedTargetIndices {
                     guard !Task.isCancelled else {
                         break lookaheadLoop
                     }
@@ -1167,13 +1352,18 @@ extension PDFPageCanvasView {
                     }) {
                     case .render:
                         let cgPageNumber = pageIndex + 1
-                        if cgPageNumber >= 1,
-                           cgPageNumber <= cgDocumentBox.document.numberOfPages,
-                           let cgPage = cgDocumentBox.document.page(at: cgPageNumber) {
-                            cropRect = cropper.cropRect(for: cgPage, pageIndex: pageIndex)
-                        } else {
-                            cropRect = nil
+                        let evaluatedResult: CGRect?? = cgHandle.withDocument { cgDocument -> CGRect? in
+                            guard cgPageNumber >= 1,
+                                  cgPageNumber <= cgDocument.numberOfPages,
+                                  let cgPage = cgDocument.page(at: cgPageNumber) else {
+                                return nil
+                            }
+                            return cropper.cropRect(for: cgPage, pageIndex: pageIndex)
                         }
+                        guard let resolvedCropRect = evaluatedResult else {
+                            break lookaheadLoop
+                        }
+                        cropRect = resolvedCropRect
                     case .skip:
                         continue
                     case .stop:
@@ -1202,6 +1392,49 @@ extension PDFPageCanvasView {
             }
         }
 
+        private func existingReusableLookaheadHandle(
+            for generation: UInt64,
+            session: DecryptedPDFSession
+        ) -> IsolatedCGPDFHandle? {
+            guard autoCropGeneration == generation,
+                  currentAutoCropEnabled,
+                  state.session === session,
+                  !session.isClosed,
+                  reusableLookaheadHandleGeneration == generation,
+                  reusableLookaheadHandleSession === session else {
+                return nil
+            }
+            return reusableLookaheadHandle
+        }
+
+        private func storeReusableLookaheadHandle(
+            _ handle: IsolatedCGPDFHandle,
+            for generation: UInt64,
+            session: DecryptedPDFSession
+        ) -> Bool {
+            guard autoCropGeneration == generation,
+                  currentAutoCropEnabled,
+                  state.session === session,
+                  !session.isClosed else {
+                handle.release()
+                return false
+            }
+            if reusableLookaheadHandle !== handle {
+                reusableLookaheadHandle?.release()
+                reusableLookaheadHandle = handle
+            }
+            reusableLookaheadHandleGeneration = generation
+            reusableLookaheadHandleSession = session
+            return true
+        }
+
+        private func releaseReusableLookaheadHandle() {
+            reusableLookaheadHandle?.release()
+            reusableLookaheadHandle = nil
+            reusableLookaheadHandleGeneration = 0
+            reusableLookaheadHandleSession = nil
+        }
+
         private func beginLookaheadCrop(
             forPageIndex pageIndex: Int,
             generation: UInt64,
@@ -1212,7 +1445,6 @@ extension PDFPageCanvasView {
                   currentAutoCropEnabled,
                   let session = state.session,
                   !session.isClosed,
-                  session.storageMode != .ephemeralFile,
                   let document = croppedDocument,
                   pdfView?.document === document else {
                 return .stop
@@ -1266,10 +1498,7 @@ extension PDFPageCanvasView {
                     page.setBounds(cropRect, for: .cropBox)
 
                     if isPageCurrentlyVisible(pageIndex) {
-                        pdfView.layoutDocumentView()
-                        if !state.isZoomed {
-                            refitScale(in: pdfView, force: false)
-                        }
+                        scheduleCoalescedLayoutDocumentView(refitIfUnzoomed: !state.isZoomed)
                     } else {
                         pagesNeedingLayoutAfterLookaheadCrop.insert(pageIndex)
                     }
@@ -1287,15 +1516,15 @@ extension PDFPageCanvasView {
         }
 
         private func finishLookaheadCrop(taskID: UInt64) {
+            if inFlightLookaheadTaskID == taskID {
+                inFlightLookaheadPageIndex = nil
+                inFlightLookaheadTaskID = nil
+            }
             guard lookaheadTaskID == taskID else {
                 return
             }
             lookaheadCropTask = nil
             queuedLookaheadPageIndices.removeAll()
-            if inFlightLookaheadTaskID == taskID {
-                inFlightLookaheadPageIndex = nil
-                inFlightLookaheadTaskID = nil
-            }
         }
 
         private func cancelLookaheadCrop(invalidateDocumentGeneration: Bool = true) {
@@ -1306,6 +1535,7 @@ extension PDFPageCanvasView {
                 autoCropGeneration &+= 1
                 inFlightLookaheadPageIndex = nil
                 inFlightLookaheadTaskID = nil
+                releaseReusableLookaheadHandle()
             }
         }
 
@@ -1342,12 +1572,13 @@ extension PDFPageCanvasView {
             document: PDFDocument,
             pageIndex: Int
         ) {
+            let wasProgrammatic = isApplyingProgrammaticChange
             isApplyingProgrammaticChange = true
             pdfView.layoutDocumentView()
             if let currentPage = safePage(at: pageIndex, in: document) {
                 pdfView.go(to: currentPage)
             }
-            isApplyingProgrammaticChange = false
+            isApplyingProgrammaticChange = wasProgrammatic
         }
 
         // MARK: - Page Lookup Helpers

@@ -26,8 +26,10 @@ struct PDFReaderView: View {
     @State private var isDismissing: Bool = false
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var brightnessGestureStart: Double? = nil
-    @State private var previousPageTrigger: Int = 0
-    @State private var leftEdgeTapResolver = FastReaderTapResolver()
+    @State private var brightnessDragScreen: UIScreen? = nil
+    @GestureState private var isBrightnessDragActive: Bool = false
+    @State private var hudBottomBarHeight: CGFloat = 136
+    @State private var isHUDScrubbing: Bool = false
     @State private var fallbackReadingPrefs = ReadingDisplayPreferencesStore()
     @State private var fallbackOrientationLock = ReaderOrientationLockController.shared
 
@@ -38,6 +40,7 @@ struct PDFReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
@@ -56,13 +59,19 @@ struct PDFReaderView: View {
         orientationLock ?? fallbackOrientationLock
     }
 
-    private var liveBook: Book {
-        store.books.first(where: { $0.id == readerState.bookID }) ?? initialBook
+    private var shouldComputeETA: Bool {
+        readerState.isHUDVisible
+            || (activeReadingPrefs.isRemainingTimeEnabled
+                && (activeReadingPrefs.footerDisplayMode == .chapterTimeRemaining
+                    || activeReadingPrefs.footerDisplayMode == .bookTimeRemaining))
     }
 
-    private var currentETA: ReadingETAEstimate {
-        readerState.readingETAEstimate(
-            book: liveBook,
+    private var currentETA: ReadingETAEstimate? {
+        guard shouldComputeETA else {
+            return nil
+        }
+        return readerState.readingETAEstimate(
+            book: initialBook,
             readingSessions: store.readingSessions
         )
     }
@@ -99,25 +108,44 @@ struct PDFReaderView: View {
         #endif
     }
 
+    private var hudBottomClearance: CGFloat {
+        max(148, hudBottomBarHeight + 16)
+    }
+
     private var zoomResetBottomPadding: CGFloat {
-        readerState.isHUDVisible ? 132 : 28
+        readerState.isHUDVisible ? hudBottomClearance : 28
+    }
+
+    private var zoomedStackOffset: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 76 : 54
+    }
+
+    private var footerBottomClearance: CGFloat {
+        (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden)
+            ? (dynamicTypeSize.isAccessibilitySize ? 56 : 48)
+            : 32
     }
 
     private var bookmarkToastBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return readerState.isZoomed ? 186 : 132
+            return readerState.isZoomed ? (hudBottomClearance + zoomedStackOffset) : hudBottomClearance
         }
-        return readerState.isZoomed ? 82 : 32
+        if readerState.isZoomed {
+            return 28 + zoomedStackOffset
+        }
+        return footerBottomClearance
     }
 
     private var jumpBackBottomPadding: CGFloat {
         if readerState.isHUDVisible {
-            return readerState.isZoomed ? 186 : 132
+            return readerState.isZoomed ? (hudBottomClearance + zoomedStackOffset) : hudBottomClearance
         }
         if readerState.isZoomed {
-            return 82
+            return 28 + zoomedStackOffset
         }
-        return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden) ? 46 : 28
+        return (activeReadingPrefs.isRemainingTimeEnabled && activeReadingPrefs.footerDisplayMode != .hidden)
+            ? (dynamicTypeSize.isAccessibilitySize ? 56 : 46)
+            : 28
     }
 
     var body: some View {
@@ -139,7 +167,6 @@ struct PDFReaderView: View {
                     PDFPageCanvasView(
                         state: readerState,
                         spreadMode: spreadMode,
-                        previousPageTrigger: previousPageTrigger,
                         onRequestDictionaryLookup: { term in
                             sessionTracker.registerActivity()
                             dictionaryLookupRequest = DictionaryLookupRequest(term: term)
@@ -159,13 +186,13 @@ struct PDFReaderView: View {
                 }
 
                 if readerState.isAdjustingBrightness {
-                    brightnessIndicatorPill
+                    PDFBrightnessIndicatorPillView(readerState: readerState, glass: glass)
                         .transition(.opacity)
                 }
 
                 if isDoubleTapHintVisible && !readerState.isHUDVisible {
                     VStack(spacing: 0) {
-                        ReaderDoubleTapHintPill(glass: glass)
+                        ReaderCenterTapHintPill(glass: glass)
                             .padding(.top, 16)
                             .padding(.horizontal, 20)
                         Spacer(minLength: 0)
@@ -181,6 +208,8 @@ struct PDFReaderView: View {
                             preferences: activeReadingPrefs,
                             estimate: eta,
                             progressText: footerProgressText,
+                            leadingProgressLabel: "p. \(readerState.metrics.displayPageNumber) / \(readerState.metrics.pageCount)",
+                            trailingProgressMetric: readerState.metrics.percentageText,
                             textColor: glass.textPrimary,
                             isHUDVisible: readerState.isHUDVisible || readerState.isZoomed,
                             onCycleTap: {
@@ -191,48 +220,70 @@ struct PDFReaderView: View {
                     }
                 }
 
-                PDFReaderHUDView(
-                    state: readerState,
-                    onClose: closeReader,
-                    onOpenDisplaySettings: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isDisplaySettingsPresented = true
-                    },
-                    isCurrentPageBookmarked: isCurrentPageBookmarked,
-                    onToggleBookmark: handleToggleBookmark,
-                    onOpenBookmarks: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .bookmarks
-                    },
-                    onOpenOutline: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        activeNavigationTab = .outline
-                    },
-                    onOpenSearch: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        isSearchPresented = true
-                    },
-                    onOpenBookActions: {
-                        sessionTracker.registerActivity()
-                        dismissBookmarkToast()
-                        if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
-                            actionMenuBook = liveBook
+                if readerState.isHUDVisible {
+                    PDFReaderHUDView(
+                        state: readerState,
+                        onClose: closeReader,
+                        onOpenDisplaySettings: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isDisplaySettingsPresented = true
+                        },
+                        isCurrentPageBookmarked: isCurrentPageBookmarked,
+                        onToggleBookmark: handleToggleBookmark,
+                        onOpenBookmarks: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .bookmarks
+                        },
+                        onOpenOutline: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            activeNavigationTab = .outline
+                        },
+                        onOpenSearch: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            isSearchPresented = true
+                        },
+                        onOpenBookActions: {
+                            sessionTracker.registerActivity()
+                            dismissBookmarkToast()
+                            if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                                actionMenuBook = liveBook
+                            }
+                        },
+                        remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta),
+                        onBottomBarHeightChange: { newHeight in
+                            if newHeight.isFinite && newHeight > 0 && abs(newHeight - hudBottomBarHeight) > 0.5 {
+                                hudBottomBarHeight = newHeight
+                            }
+                        },
+                        onScrubbingChanged: { scrubbing in
+                            if isHUDScrubbing != scrubbing {
+                                isHUDScrubbing = scrubbing
+                            }
                         }
-                    },
-                    remainingTimeText: activeReadingPrefs.hudRemainingTimeText(estimate: eta)
-                )
-                .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                    )
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 720 : .infinity)
+                    .transition(.opacity)
+                }
 
                 if readerState.isZoomed && readerState.document != nil {
                     VStack {
                         Spacer(minLength: 0)
-                        zoomResetPill
-                            .padding(.bottom, zoomResetBottomPadding)
+                        PDFZoomResetPillView(
+                            readerState: readerState,
+                            glass: glass,
+                            onReset: {
+                                sessionTracker.registerActivity()
+                                readerState.requestZoomReset()
+                            }
+                        )
+                        .padding(.bottom, zoomResetBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -244,6 +295,8 @@ struct PDFReaderView: View {
                         jumpBackPill(jumpReturnPoint)
                             .padding(.bottom, jumpBackBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -253,6 +306,8 @@ struct PDFReaderView: View {
                         bookmarkFeedbackToast(message: feedbackMessage)
                             .padding(.bottom, bookmarkToastBottomPadding)
                     }
+                    .opacity(isHUDScrubbing ? 0 : 1)
+                    .allowsHitTesting(!isHUDScrubbing)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -260,6 +315,7 @@ struct PDFReaderView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isDoubleTapHintVisible)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isZoomed)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.isHUDVisible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isHUDScrubbing)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: readerState.jumpReturnPoint)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: bookmarkFeedbackMessage)
         }
@@ -278,8 +334,8 @@ struct PDFReaderView: View {
             onDidDelete: {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
-                leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
+                endBrightnessDragAdjustment()
                 dismissBookmarkToast()
                 dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
@@ -399,6 +455,13 @@ struct PDFReaderView: View {
         .onChange(of: readerState.isHUDVisible) { _, isHUDVisible in
             if isHUDVisible {
                 dismissDoubleTapHint()
+            } else if isHUDScrubbing {
+                isHUDScrubbing = false
+            }
+        }
+        .onChange(of: isBrightnessDragActive) { _, isActive in
+            if !isActive && (readerState.isAdjustingBrightness || brightnessGestureStart != nil || brightnessDragScreen != nil) {
+                endBrightnessDragAdjustment()
             }
         }
         .onAppear {
@@ -411,7 +474,7 @@ struct PDFReaderView: View {
             readerState.onUserActivity = { [weak tracker] in
                 tracker?.registerActivity()
             }
-            readerState.open()
+            readerState.openAsync()
             sessionTracker.start()
             if readerState.document != nil {
                 maybeShowDoubleTapHint()
@@ -419,8 +482,8 @@ struct PDFReaderView: View {
         }
         .onDisappear {
             isDismissing = true
-            leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
+            endBrightnessDragAdjustment()
             dismissBookmarkToast()
             dismissDoubleTapHint()
             searchCacheGeneration &+= 1
@@ -429,33 +492,33 @@ struct PDFReaderView: View {
             if !readerState.didDeleteCurrentBook {
                 sessionTracker.stopAndFlush()
                 readerState.closeSession()
+                store.flushPendingReadingStateSaves()
             }
         }
-        .onChange(of: readerState.isZoomed) { _, isZoomed in
-            if isZoomed {
-                leftEdgeTapResolver.cancel()
-            }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            searchCacheGeneration &+= 1
+            pdfPageTextCache.removeAll()
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .inactive:
-                leftEdgeTapResolver.cancel()
+                endBrightnessDragAdjustment()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
                 }
             case .background:
-                leftEdgeTapResolver.cancel()
+                endBrightnessDragAdjustment()
                 dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
-                    readerState.persistReadingState()
                 }
+                readerState.handleScenePhaseBackground()
             case .active:
                 if !isDismissing && !readerState.didDeleteCurrentBook {
-                    readerState.handleScenePhaseActive()
+                    readerState.handleScenePhaseActiveAsync()
                     sessionTracker.handleScenePhaseActive()
                 }
             @unknown default:
@@ -484,14 +547,14 @@ struct PDFReaderView: View {
             Color.clear
                 .frame(width: PDFBrightnessGesture.leftEdgeWidth)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { location in
-                    handleLeftEdgeTap(
-                        at: location,
-                        containerWidth: containerSize.width
-                    )
+                .onTapGesture {
+                    handleLeftEdgeTap(spreadMode: spreadMode)
                 }
                 .gesture(
                     DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                        .updating($isBrightnessDragActive) { _, active, _ in
+                            active = true
+                        }
                         .onChanged { value in
                             handleBrightnessDragChanged(
                                 value: value,
@@ -512,38 +575,24 @@ struct PDFReaderView: View {
         }
     }
 
-    private func handleLeftEdgeTap(at location: CGPoint, containerWidth: CGFloat) {
-        guard containerWidth.isFinite, containerWidth > 0 else {
+    private func handleLeftEdgeTap(spreadMode: PDFSpreadMode) {
+        guard !readerState.isZoomed else {
             return
         }
-        let resolvedLocation = CGPoint(
-            x: min(max(location.x, 1), PDFBrightnessGesture.leftEdgeWidth),
-            y: location.y
-        )
-        leftEdgeTapResolver.registerTap(
-            at: resolvedLocation,
-            containerWidth: containerWidth,
-            isZoomed: readerState.isZoomed
-        ) { action in
-            switch action {
-            case .previousPage:
-                guard !readerState.isZoomed else {
-                    return
-                }
-                previousPageTrigger &+= 1
-            case .toggleHUD:
-                readerState.handleDoubleTap()
-            case .nextPage, .none:
-                break
-            }
+        if let handled = readerState.onDirectLeftEdgeTap?(), handled {
+            return
         }
+        if readerState.isHUDVisible {
+            readerState.isHUDVisible = false
+        }
+        let step = spreadMode == .twoUp ? 2 : 1
+        readerState.previousPage(step: step)
     }
 
     private func handleBrightnessDragChanged(
         value: DragGesture.Value,
         containerHeight: CGFloat
     ) {
-        leftEdgeTapResolver.cancel()
         let absWidth = abs(value.translation.width)
         let absHeight = abs(value.translation.height)
 
@@ -552,7 +601,9 @@ struct PDFReaderView: View {
                   absHeight > absWidth * 1.2 else {
                 return
             }
-            let currentBrightness = activeScreen().map { Double($0.brightness) } ?? readerState.brightness
+            let screen = activeScreen()
+            brightnessDragScreen = screen
+            let currentBrightness = screen.map { Double($0.brightness) } ?? readerState.brightness
             brightnessGestureStart = currentBrightness
             readerState.brightness = currentBrightness
             readerState.isAdjustingBrightness = true
@@ -569,8 +620,12 @@ struct PDFReaderView: View {
             verticalDelta: value.translation.height,
             trackHeight: trackHeight
         )
-        readerState.brightness = updated
-        activeScreen()?.brightness = CGFloat(updated)
+        if abs(readerState.brightness - updated) >= 0.004
+            || (updated == 0.0 && readerState.brightness != 0.0)
+            || (updated == 1.0 && readerState.brightness != 1.0) {
+            readerState.brightness = updated
+        }
+        brightnessDragScreen?.brightness = CGFloat(updated)
     }
 
     private func handleBrightnessDragEnded(
@@ -578,8 +633,7 @@ struct PDFReaderView: View {
         spreadMode: PDFSpreadMode
     ) {
         if readerState.isAdjustingBrightness {
-            readerState.isAdjustingBrightness = false
-            brightnessGestureStart = nil
+            endBrightnessDragAdjustment()
             return
         }
 
@@ -588,9 +642,16 @@ struct PDFReaderView: View {
         if !readerState.isZoomed,
            value.translation.width > 36,
            absWidth > absHeight * 1.25 {
-            let step = spreadMode == .twoUp ? 2 : 1
-            readerState.previousPage(step: step)
+            handleLeftEdgeTap(spreadMode: spreadMode)
         }
+    }
+
+    private func endBrightnessDragAdjustment() {
+        if readerState.isAdjustingBrightness {
+            readerState.isAdjustingBrightness = false
+        }
+        brightnessGestureStart = nil
+        brightnessDragScreen = nil
     }
 
     // MARK: - Floating Liquid Glass Indicators
@@ -611,6 +672,7 @@ struct PDFReaderView: View {
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(glass.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 8)
@@ -640,64 +702,7 @@ struct PDFReaderView: View {
         }
         .padding(.trailing, 4)
         .readerGlassCapsule(.hud, palette: glass)
-    }
-
-    private var zoomResetPill: some View {
-        Button {
-            sessionTracker.registerActivity()
-            readerState.requestZoomReset()
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(glass.accentText)
-                    .accessibilityHidden(true)
-
-                Text("\(readerState.zoomPercentage) %")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(glass.textPrimary)
-
-                Text("·")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(glass.textSecondary)
-                    .accessibilityHidden(true)
-
-                Text("Réinitialiser")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(glass.accentText)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(minHeight: 40)
-            .readerGlassCapsule(.hud, palette: glass)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Zoom \(readerState.zoomPercentage) pour cent, réinitialiser le zoom")
-    }
-
-    private var brightnessIndicatorPill: some View {
-        let percentage = Int((min(max(readerState.brightness, 0.0), 1.0) * 100.0).rounded())
-
-        return HStack(spacing: 10) {
-            Image(systemName: "sun.max.fill")
-                .font(.subheadline)
-                .foregroundStyle(glass.accentText)
-
-            ProgressView(value: min(max(readerState.brightness, 0.0), 1.0))
-                .tint(glass.accentFill)
-                .frame(width: 96)
-
-            Text("\(percentage) %")
-                .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(glass.textPrimary)
-                .frame(minWidth: 36, alignment: .trailing)
-        }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Luminosité \(percentage) pour cent")
     }
 
     // MARK: - Loading & Error Fallbacks
@@ -731,7 +736,7 @@ struct PDFReaderView: View {
 
             HStack(spacing: 12) {
                 Button {
-                    readerState.open()
+                    readerState.openAsync()
                 } label: {
                     Text("Réessayer")
                         .font(.subheadline.weight(.semibold))
@@ -924,8 +929,8 @@ struct PDFReaderView: View {
 
     private func closeReader() {
         isDismissing = true
-        leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
+        endBrightnessDragAdjustment()
         dismissBookmarkToast()
         dismissDoubleTapHint()
         searchCacheGeneration &+= 1
@@ -934,6 +939,7 @@ struct PDFReaderView: View {
         if !readerState.didDeleteCurrentBook {
             sessionTracker.stopAndFlush()
             readerState.closeSession()
+            store.flushPendingReadingStateSaves()
         }
         dismiss()
     }
@@ -943,6 +949,77 @@ struct PDFReaderView: View {
             .compactMap { $0 as? UIWindowScene }
         return windowScenes.first(where: { $0.activationState == .foregroundActive })?.screen
             ?? windowScenes.first?.screen
+    }
+}
+
+private struct PDFZoomResetPillView: View {
+    let readerState: PDFReaderState
+    let glass: ReaderGlassPalette
+    let onReset: () -> Void
+
+    var body: some View {
+        let zoomPercentage = readerState.zoomPercentage
+        Button(action: onReset) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.accentText)
+                    .accessibilityHidden(true)
+
+                Text("\(zoomPercentage) %")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(glass.textPrimary)
+
+                Text("·")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.textSecondary)
+                    .accessibilityHidden(true)
+
+                Text("Réinitialiser")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(glass.accentText)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 40)
+            .readerGlassCapsule(.hud, palette: glass)
+            .padding(.horizontal, 16)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Zoom \(zoomPercentage) pour cent, réinitialiser le zoom")
+    }
+}
+
+private struct PDFBrightnessIndicatorPillView: View {
+    let readerState: PDFReaderState
+    let glass: ReaderGlassPalette
+
+    var body: some View {
+        let clampedBrightness = min(max(readerState.brightness, 0.0), 1.0)
+        let percentage = Int((clampedBrightness * 100.0).rounded())
+
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max.fill")
+                .font(.subheadline)
+                .foregroundStyle(glass.accentText)
+
+            ProgressView(value: clampedBrightness)
+                .tint(glass.accentFill)
+                .frame(width: 96)
+
+            Text("\(percentage) %")
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(glass.textPrimary)
+                .frame(minWidth: 36, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Luminosité \(percentage) pour cent")
     }
 }
 

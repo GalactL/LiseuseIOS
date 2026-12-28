@@ -187,14 +187,21 @@ struct ReaderDiscreteFooterBar: View {
     let preferences: ReadingDisplayPreferencesStore
     let estimate: ReadingETAEstimate?
     let progressText: String
+    let leadingProgressLabel: String?
+    let trailingProgressMetric: String?
     let textColor: Color
     let isHUDVisible: Bool
     let onCycleTap: (@MainActor () -> Void)?
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
 
     init(
         preferences: ReadingDisplayPreferencesStore,
         estimate: ReadingETAEstimate?,
         progressText: String,
+        leadingProgressLabel: String? = nil,
+        trailingProgressMetric: String? = nil,
         textColor: Color,
         isHUDVisible: Bool,
         onCycleTap: (@MainActor () -> Void)? = nil
@@ -202,6 +209,8 @@ struct ReaderDiscreteFooterBar: View {
         self.preferences = preferences
         self.estimate = estimate
         self.progressText = progressText
+        self.leadingProgressLabel = leadingProgressLabel
+        self.trailingProgressMetric = trailingProgressMetric
         self.textColor = textColor
         self.isHUDVisible = isHUDVisible
         self.onCycleTap = onCycleTap
@@ -218,6 +227,19 @@ struct ReaderDiscreteFooterBar: View {
         return !footerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var isShowingProgressText: Bool {
+        switch preferences.footerDisplayMode {
+        case .hidden:
+            return false
+        case .progress:
+            return true
+        case .chapterTimeRemaining:
+            return estimate?.formattedChapterRemaining == nil && estimate?.formattedBookRemaining == nil
+        case .bookTimeRemaining:
+            return estimate?.formattedBookRemaining == nil
+        }
+    }
+
     var body: some View {
         let currentText = preferences.footerText(
             estimate: estimate,
@@ -230,18 +252,16 @@ struct ReaderDiscreteFooterBar: View {
             footerText: currentText
         ), let currentText {
             Button {
-                let feedback = UISelectionFeedbackGenerator()
-                feedback.selectionChanged()
+                selectionFeedbackGenerator.selectionChanged()
+                selectionFeedbackGenerator.prepare()
                 preferences.cycleFooterDisplayMode()
                 onCycleTap?()
             } label: {
-                Text(currentText)
+                footerLabelContent(currentText: currentText)
                     .font(.caption2.monospacedDigit().weight(.medium))
                     .foregroundStyle(textColor.opacity(0.62))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
                     .padding(.horizontal, 12)
-                    .frame(minWidth: 180, maxWidth: 220, minHeight: 34)
+                    .frame(minWidth: 180, maxWidth: dynamicTypeSize.isAccessibilitySize ? 320 : 220, minHeight: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -249,31 +269,28 @@ struct ReaderDiscreteFooterBar: View {
             .accessibilityHint("Touchez pour changer l'affichage ou masquer le temps restant")
         }
     }
-}
 
-/// Subtle one-time floating pill shown on first reader open to explain the double-tap HUD gesture.
-/// Strictly non-interactive so it never intercepts single taps or double-taps.
-struct ReaderDoubleTapHintPill: View {
-    let glass: ReaderGlassPalette
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "hand.tap")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(glass.accentText)
-                .accessibilityHidden(true)
-
-            Text("Touchez le centre ou double-tapez pour afficher les menus")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(glass.textPrimary)
+    @ViewBuilder
+    private func footerLabelContent(currentText: String) -> some View {
+        if isShowingProgressText,
+           let leadingProgressLabel,
+           let trailingProgressMetric,
+           !leadingProgressLabel.isEmpty,
+           !trailingProgressMetric.isEmpty {
+            HStack(spacing: 4) {
+                Text(leadingProgressLabel)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("·")
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+                Text(trailingProgressMetric)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        } else {
+            Text(currentText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .readerGlassCapsule(.hud, palette: glass)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Touchez le centre ou double-tapez pour afficher les menus")
     }
 }

@@ -1,12 +1,7 @@
+import Observation
 import QuartzCore
 import SwiftUI
 import UIKit
-
-enum RootTabCoordinateSpace {
-    static var space: NamedCoordinateSpace {
-        .named("LiseuseRootTabContainer")
-    }
-}
 
 private struct TabBarScrollClearanceKey: EnvironmentKey {
     static let defaultValue: CGFloat = LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22)
@@ -70,27 +65,72 @@ enum RootTabBarPolicy: Sendable {
     }
 }
 
-struct TabSwipeExclusionRectsPreferenceKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
+/// Per-tab scroll-to-top event bus so retapping the active tab only invalidates that single
+/// tab's leaf observer without re-evaluating `RootShellView.body` or reassigning all 4
+/// `UIHostingController.rootView`s.
+@MainActor
+@Observable
+final class TabScrollToTopBus {
+    var libraryTrigger: Int = 0
+    var sourcesTrigger: Int = 0
+    var statsTrigger: Int = 0
+    var settingsTrigger: Int = 0
 
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
-        value.append(contentsOf: nextValue())
+    func trigger(for section: AppSection) -> Int {
+        switch section {
+        case .bibliotheque:
+            return libraryTrigger
+        case .sources:
+            return sourcesTrigger
+        case .statistiques:
+            return statsTrigger
+        case .reglages:
+            return settingsTrigger
+        }
+    }
+
+    func sendScrollToTop(for section: AppSection) {
+        switch section {
+        case .bibliotheque:
+            libraryTrigger &+= 1
+        case .sources:
+            sourcesTrigger &+= 1
+        case .statistiques:
+            statsTrigger &+= 1
+        case .reglages:
+            settingsTrigger &+= 1
+        }
     }
 }
 
-extension View {
-    /// Marks a horizontally scrollable region (such as filter chips) so drags starting inside it
-    /// do not trigger the root horizontal tab swipe.
-    func tabSwipeExclusionZone() -> some View {
-        background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: TabSwipeExclusionRectsPreferenceKey.self,
-                    value: [proxy.frame(in: RootTabCoordinateSpace.space)]
-                )
-            }
-            .allowsHitTesting(false)
-        }
+/// Equatable/Hashable signature capturing only the shared chrome and store inputs that affect
+/// hosted tab pages in `TabPagerViewController`, intentionally excluding `selectedIndex` and
+/// scroll-to-top triggers so ordinary tab switches and retaps skip all 4 `rootView` reassignments.
+private struct TabPagerRootViewSignature: Hashable {
+    let isTabBarHidden: Bool
+    let shouldShowFloatingTabBar: Bool
+    let safeAreaBottomHundredths: Int
+    let appearanceMode: AppAppearanceMode
+    let isReducedGlass: Bool
+    let backgroundPreset: AppBackgroundColorPreset?
+    let sourcesPathCount: Int
+    let settingsPathCount: Int
+    let libraryStoreID: ObjectIdentifier
+    let webSourcesStoreID: ObjectIdentifier
+    let appearanceStoreID: ObjectIdentifier?
+    let eyeProtectionID: ObjectIdentifier?
+    let readingDisplayPrefsID: ObjectIdentifier?
+    let orientationLockID: ObjectIdentifier?
+}
+
+@MainActor
+private struct TabScrollToTopObserverView<Content: View>: View {
+    let bus: TabScrollToTopBus
+    let section: AppSection
+    let content: @MainActor (Int) -> Content
+
+    var body: some View {
+        content(bus.trigger(for: section))
     }
 }
 
@@ -104,7 +144,8 @@ struct RootShellView: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var ownedStore: LibraryStore?
-    @State private var ownedWebSourcesStore: WebSourcesStore
+    @State private var ownedWebSourcesStore: WebSourcesStore?
+    @State private var didHydrateWebSources: Bool = false
     @State private var internalSelection: AppSection = .bibliotheque
     @State private var isTabBarHidden: Bool = false
     @State private var safeAreaBottom: CGFloat = 0
@@ -112,32 +153,27 @@ struct RootShellView: View {
     // Per-tab NavigationPaths for tabs that can push subroutes (preserving native swipe-back)
     @State private var sourcesPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
-    @State private var scrollToTopTriggers: [AppSection: Int] = [:]
+    @State private var scrollToTopBus = TabScrollToTopBus()
 
     // Native UIKit pager & slide invincibility state
-    @State private var swipeDragProgress: CGFloat? = nil
+    @State private var pagerLiveProgress = TabPagerLiveProgress()
     @State private var isPagerDragging: Bool = false
     @State private var isPagerDecelerating: Bool = false
     @State private var lastSlideEndedAt: TimeInterval? = nil
     @State private var isPostSlideCooldownActive: Bool = false
     @State private var slideCooldownTask: Task<Void, Never>? = nil
-    @State private var swipeExclusionRectsBySection: [AppSection: [CGRect]] = [:]
 
-    // Bottom glass capsule finger-scrubbing & elastic tap bloom state
-    @State private var tabBarScrubProgress: CGFloat? = nil
-    @State private var lastScrubHapticIndex: Int? = nil
-    @State private var lastScrubEndedAt: TimeInterval = 0
-    @GestureState private var isTabBarScrubActive: Bool = false
-    @State private var bubbleTapPulse: Bool = false
-    @State private var tapPulseTask: Task<Void, Never>? = nil
-    @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
+    // Bottom glass capsule finger-scrubbing state
+    @State private var isTabBarScrubbing: Bool = false
 
     private let providedStore: LibraryStore?
+    private let providedWebSourcesStore: WebSourcesStore?
     private let providedSelection: Binding<AppSection>?
 
     init() {
         let store = LibraryStore()
         self.providedStore = nil
+        self.providedWebSourcesStore = nil
         self.providedSelection = nil
         self._ownedStore = State(initialValue: store)
         self._ownedWebSourcesStore = State(
@@ -154,17 +190,23 @@ struct RootShellView: View {
         selectedSection: Binding<AppSection>? = nil
     ) {
         self.providedStore = libraryStore
+        self.providedWebSourcesStore = webSourcesStore
         self.providedSelection = selectedSection
         self._ownedStore = State(initialValue: nil)
-        let resolvedWebSourcesStore = webSourcesStore ?? WebSourcesStore(
-            libraryStore: libraryStore,
-            loadImmediately: false,
-            onOpenImportedBook: { book in
-                selectedSection?.wrappedValue = .bibliotheque
-                libraryStore.openBook(book)
-            }
-        )
-        self._ownedWebSourcesStore = State(initialValue: resolvedWebSourcesStore)
+        if webSourcesStore != nil {
+            self._ownedWebSourcesStore = State(initialValue: nil)
+        } else {
+            self._ownedWebSourcesStore = State(
+                initialValue: WebSourcesStore(
+                    libraryStore: libraryStore,
+                    loadImmediately: false,
+                    onOpenImportedBook: { book in
+                        selectedSection?.wrappedValue = .bibliotheque
+                        libraryStore.openBook(book)
+                    }
+                )
+            )
+        }
     }
 
     private var activeStore: LibraryStore {
@@ -175,6 +217,16 @@ struct RootShellView: View {
             return ownedStore
         }
         return LibraryStore()
+    }
+
+    private var activeWebSourcesStore: WebSourcesStore {
+        if let providedWebSourcesStore {
+            return providedWebSourcesStore
+        }
+        if let ownedWebSourcesStore {
+            return ownedWebSourcesStore
+        }
+        return WebSourcesStore(libraryStore: activeStore, loadImmediately: false)
     }
 
     private var activeSelection: Binding<AppSection> {
@@ -223,12 +275,8 @@ struct RootShellView: View {
         shouldShowFloatingTabBar
     }
 
-    private var activeExclusionRects: [CGRect] {
-        swipeExclusionRectsBySection[activeSelection.wrappedValue] ?? []
-    }
-
     private var isContentInteractionBlocked: Bool {
-        if isPagerDragging || isPagerDecelerating || tabBarScrubProgress != nil {
+        if isPagerDragging || isPagerDecelerating || isTabBarScrubbing {
             return true
         }
         guard isPostSlideCooldownActive else {
@@ -237,20 +285,10 @@ struct RootShellView: View {
         return TabSwipeInvincibilityPolicy.isInteractionBlocked(
             isDragging: isPagerDragging,
             isDecelerating: isPagerDecelerating,
-            isScrubbing: tabBarScrubProgress != nil,
+            isScrubbing: isTabBarScrubbing,
             lastSlideEndedAt: lastSlideEndedAt,
             now: CACurrentMediaTime()
         )
-    }
-
-    private var effectiveBubbleProgress: CGFloat {
-        let raw = tabBarScrubProgress ?? swipeDragProgress ?? CGFloat(selectedIndex)
-        let maxIndex = CGFloat(max(0, sections.count - 1))
-        return min(max(raw, 0), maxIndex)
-    }
-
-    private var highlightedTabIndex: Int {
-        TabSwipeEngine.nearestIndex(for: effectiveBubbleProgress, tabCount: sections.count)
     }
 
     var body: some View {
@@ -262,19 +300,59 @@ struct RootShellView: View {
                 .ignoresSafeArea(.container, edges: .all)
 
             if shouldShowFloatingTabBar {
-                bottomEdgeFadeScrim
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .transition(.opacity)
-
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    floatingTabBar
-                        .padding(.horizontal, 14)
-                        .padding(
-                            .bottom,
-                            LiquidGlassLayout.tabBarBottomOffset(safeAreaBottom: safeAreaBottom)
-                        )
+                    FloatingLiquidGlassTabBar(
+                        sections: sections,
+                        selectedSection: activeSelection.wrappedValue,
+                        selectedIndex: selectedIndex,
+                        mode: mode,
+                        palette: palette,
+                        isReducedGlass: isReducedGlass,
+                        reduceMotion: reduceMotion,
+                        pagerLiveProgress: pagerLiveProgress,
+                        onScrubBegan: {
+                            dismissActiveKeyboard()
+                            cancelSlideCooldown()
+                            isTabBarScrubbing = true
+                            pagerLiveProgress.clearPendingCommit()
+                            pagerLiveProgress.interactiveProgress = nil
+                            isPagerDecelerating = false
+                        },
+                        onScrubEnded: { targetSection in
+                            isTabBarScrubbing = false
+                            beginSlideInvincibilityCooldown()
+                            let targetIndex = sections.firstIndex(of: targetSection) ?? selectedIndex
+                            let commitBlock = {
+                                pagerLiveProgress.commitPendingIndex(
+                                    targetIndex,
+                                    previousSelectedIndex: selectedIndex
+                                )
+                                activeSelection.wrappedValue = targetSection
+                                pagerLiveProgress.setScrubProgress(nil)
+                            }
+                            if reduceMotion {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    commitBlock()
+                                }
+                            } else {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                    commitBlock()
+                                }
+                            }
+                        },
+                        onScrubCancelled: {
+                            resetCancelledScrub()
+                        },
+                        onDirectTap: { section in
+                            handleDirectTabTap(section)
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(
+                        .bottom,
+                        LiquidGlassLayout.tabBarBottomOffset(safeAreaBottom: safeAreaBottom)
+                    )
                 }
                 .ignoresSafeArea(.container, edges: .bottom)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -305,6 +383,9 @@ struct RootShellView: View {
             value: shouldShowFloatingTabBar
         )
         .onChange(of: activeSelection.wrappedValue) { oldSection, newSection in
+            pagerLiveProgress.reconcileParentSelection(
+                sections.firstIndex(of: newSection) ?? 0
+            )
             if oldSection != newSection {
                 dismissActiveKeyboard()
             }
@@ -318,21 +399,20 @@ struct RootShellView: View {
                 resetCancelledScrub()
             }
         }
-        .onChange(of: isTabBarScrubActive) { _, isActive in
-            if !isActive && tabBarScrubProgress != nil {
-                resetCancelledScrub()
-            }
-        }
         .onAppear {
-            ownedWebSourcesStore.onOpenImportedBook = { book in
+            let webStore = activeWebSourcesStore
+            webStore.onOpenImportedBook = { book in
                 activeSelection.wrappedValue = .bibliotheque
                 activeStore.openBook(book)
             }
-            ownedWebSourcesStore.reload()
+            if !didHydrateWebSources {
+                didHydrateWebSources = true
+                if webStore.webSources.isEmpty && !webStore.isKeyMismatch {
+                    webStore.reload()
+                }
+            }
         }
         .onDisappear {
-            tapPulseTask?.cancel()
-            tapPulseTask = nil
             slideCooldownTask?.cancel()
             slideCooldownTask = nil
             isPostSlideCooldownActive = false
@@ -341,20 +421,37 @@ struct RootShellView: View {
 
     // MARK: - Persistent Mounted Swipeable Tabs
 
+    private var rootViewSignature: TabPagerRootViewSignature {
+        TabPagerRootViewSignature(
+            isTabBarHidden: isTabBarHidden,
+            shouldShowFloatingTabBar: shouldShowFloatingTabBar,
+            safeAreaBottomHundredths: safeAreaBottom.isFinite
+                ? Int((safeAreaBottom * 100).rounded())
+                : 0,
+            appearanceMode: mode,
+            isReducedGlass: isReducedGlass,
+            backgroundPreset: appearanceStore?.backgroundPreset,
+            sourcesPathCount: sourcesPath.count,
+            settingsPathCount: settingsPath.count,
+            libraryStoreID: ObjectIdentifier(activeStore),
+            webSourcesStoreID: ObjectIdentifier(activeWebSourcesStore),
+            appearanceStoreID: appearanceStore.map(ObjectIdentifier.init),
+            eyeProtectionID: eyeProtection.map(ObjectIdentifier.init),
+            readingDisplayPrefsID: readingDisplayPrefs.map(ObjectIdentifier.init),
+            orientationLockID: orientationLock.map(ObjectIdentifier.init)
+        )
+    }
+
     private var swipeableTabContainer: some View {
         NativeTabPagerView(
             pageCount: sections.count,
             selectedIndex: selectedIndex,
-            scrubProgress: tabBarScrubProgress,
+            isScrubbing: isTabBarScrubbing,
             isSwipeEnabled: isTabSwipeAllowed,
             isContentInteractionBlocked: isContentInteractionBlocked,
-            exclusionRects: activeExclusionRects,
             reduceMotion: reduceMotion,
-            onInteractiveProgressChanged: { progress in
-                if swipeDragProgress != progress {
-                    swipeDragProgress = progress
-                }
-            },
+            liveProgress: pagerLiveProgress,
+            rootViewContentVersion: AnyHashable(rootViewSignature),
             onCommittedIndexChanged: { index in
                 guard sections.indices.contains(index) else {
                     return
@@ -378,42 +475,48 @@ struct RootShellView: View {
 
     @ViewBuilder
     private func tabPage(for section: AppSection) -> some View {
-        let isSelected = activeSelection.wrappedValue == section
-
         Group {
             switch section {
             case .bibliotheque:
                 NavigationStack {
-                    LibraryView(
-                        store: activeStore,
-                        isSelectionModeActive: $isTabBarHidden,
-                        scrollToTopTrigger: scrollToTopTriggers[.bibliotheque, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .bibliotheque) { trigger in
+                        LibraryView(
+                            store: activeStore,
+                            isSelectionModeActive: $isTabBarHidden,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .sources:
                 NavigationStack(path: $sourcesPath) {
-                    WebSourcesView(
-                        store: ownedWebSourcesStore,
-                        scrollToTopTrigger: scrollToTopTriggers[.sources, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .sources) { trigger in
+                        WebSourcesView(
+                            store: activeWebSourcesStore,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .statistiques:
                 NavigationStack {
-                    StatisticsView(
-                        store: activeStore,
-                        onOpenBook: nil,
-                        scrollToTopTrigger: scrollToTopTriggers[.statistiques, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .statistiques) { trigger in
+                        StatisticsView(
+                            store: activeStore,
+                            onOpenBook: nil,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
 
             case .reglages:
                 NavigationStack(path: $settingsPath) {
-                    SettingsView(
-                        webSourcesStore: ownedWebSourcesStore,
-                        scrollToTopTrigger: scrollToTopTriggers[.reglages, default: 0]
-                    )
+                    TabScrollToTopObserverView(bus: scrollToTopBus, section: .reglages) { trigger in
+                        SettingsView(
+                            webSourcesStore: activeWebSourcesStore,
+                            scrollToTopTrigger: trigger
+                        )
+                    }
                 }
             }
         }
@@ -428,14 +531,6 @@ struct RootShellView: View {
         )
         .environment(\.isFloatingTabBarVisible, shouldShowFloatingTabBar)
         .tint(palette.accentFill)
-        .coordinateSpace(RootTabCoordinateSpace.space)
-        .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
-            if swipeExclusionRectsBySection[section] != rects {
-                swipeExclusionRectsBySection[section] = rects
-            }
-        }
-        .allowsHitTesting(isSelected && !isContentInteractionBlocked)
-        .accessibilityHidden(!isSelected)
     }
 
     private func handlePagerInteractionStateChanged(
@@ -482,14 +577,14 @@ struct RootShellView: View {
             let stillBlocked = TabSwipeInvincibilityPolicy.isInteractionBlocked(
                 isDragging: isPagerDragging,
                 isDecelerating: isPagerDecelerating,
-                isScrubbing: tabBarScrubProgress != nil,
+                isScrubbing: isTabBarScrubbing,
                 lastSlideEndedAt: lastSlideEndedAt,
                 now: CACurrentMediaTime()
             )
             if !stillBlocked {
                 isPostSlideCooldownActive = false
                 slideCooldownTask = nil
-            } else if !isPagerDragging && !isPagerDecelerating && tabBarScrubProgress == nil {
+            } else if !isPagerDragging && !isPagerDecelerating && !isTabBarScrubbing {
                 let extraRemaining = TabSwipeInvincibilityPolicy.remainingCooldown(
                     lastSlideEndedAt: lastSlideEndedAt,
                     now: CACurrentMediaTime()
@@ -515,99 +610,186 @@ struct RootShellView: View {
     }
 
     private func resetCancelledSwipe() {
-        let wasActive = isPagerDragging || isPagerDecelerating || swipeDragProgress != nil
+        let wasActive = isPagerDragging || isPagerDecelerating || pagerLiveProgress.interactiveProgress != nil
+        if isPagerDragging || isPagerDecelerating {
+            pagerLiveProgress.clearPendingCommit()
+        }
         isPagerDragging = false
         isPagerDecelerating = false
-        swipeDragProgress = nil
+        pagerLiveProgress.interactiveProgress = nil
         if wasActive {
             beginSlideInvincibilityCooldown()
         }
     }
 
-    // MARK: - Animated Liquid Glass 4-Button Bottom Capsule
-
-    private var bottomEdgeFadeScrim: some View {
-        let baseColor = isReducedGlass ? palette.reducedTransparencyBg : palette.canvasBg
-        return VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            LinearGradient(
-                colors: [
-                    baseColor.opacity(0),
-                    baseColor.opacity(0.88),
-                    baseColor
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(
-                height: LiquidGlassLayout.tabBarBottomOffset(safeAreaBottom: safeAreaBottom) + 36
-            )
+    private func resetCancelledScrub() {
+        let wasScrubbing = isTabBarScrubbing || pagerLiveProgress.scrubProgress != nil
+        isTabBarScrubbing = false
+        if reduceMotion {
+            pagerLiveProgress.setScrubProgress(nil)
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                pagerLiveProgress.setScrubProgress(nil)
+            }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        if wasScrubbing {
+            beginSlideInvincibilityCooldown()
+        }
     }
 
-    private var floatingTabBar: some View {
+    private func handleDirectTabTap(_ section: AppSection) {
+        if activeSelection.wrappedValue == section {
+            switch section {
+            case .sources where !sourcesPath.isEmpty:
+                sourcesPath = NavigationPath()
+            case .reglages where !settingsPath.isEmpty:
+                settingsPath = NavigationPath()
+            default:
+                scrollToTopBus.sendScrollToTop(for: section)
+            }
+            return
+        }
+
+        dismissActiveKeyboard()
+        pagerLiveProgress.clearPendingCommit()
+        pagerLiveProgress.interactiveProgress = nil
+        isPagerDecelerating = false
+        selectSection(section, animated: true)
+    }
+
+    private func selectSection(
+        _ section: AppSection,
+        animated: Bool
+    ) {
+        if animated {
+            if reduceMotion {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    activeSelection.wrappedValue = section
+                }
+            } else {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    activeSelection.wrappedValue = section
+                }
+            }
+        } else {
+            activeSelection.wrappedValue = section
+        }
+    }
+}
+
+// MARK: - Isolated 120 Hz Liquid Glass Floating Tab Bar
+
+/// Dedicated leaf view that directly observes `TabPagerLiveProgress` (`interactiveProgress`
+/// and `scrubProgress`), isolating 120 Hz horizontal swipe and bottom-bar scrub updates from
+/// `RootShellView.body` and `NativeTabPagerView`.
+@MainActor
+private struct FloatingLiquidGlassTabBar: View {
+    let sections: [AppSection]
+    let selectedSection: AppSection
+    let selectedIndex: Int
+    let mode: AppAppearanceMode
+    let palette: LiquidGlassPalette
+    let isReducedGlass: Bool
+    let reduceMotion: Bool
+    let pagerLiveProgress: TabPagerLiveProgress
+    let onScrubBegan: () -> Void
+    let onScrubEnded: (AppSection) -> Void
+    let onScrubCancelled: () -> Void
+    let onDirectTap: (AppSection) -> Void
+
+    @State private var measuredBarWidth: CGFloat = 0
+    @State private var lastScrubHapticIndex: Int? = nil
+    @State private var lastScrubEndedAt: TimeInterval = 0
+    @State private var bubbleTapPulse: Bool = false
+    @State private var tapPulseTask: Task<Void, Never>? = nil
+    @GestureState private var isTabBarScrubActive: Bool = false
+    @State private var selectionFeedbackGenerator = UISelectionFeedbackGenerator()
+
+    private var effectiveBubbleProgress: CGFloat {
+        pagerLiveProgress.resolvedBubbleProgress(
+            selectedIndex: selectedIndex,
+            tabCount: sections.count
+        )
+    }
+
+    private var highlightedTabIndex: Int {
+        TabSwipeEngine.nearestIndex(for: effectiveBubbleProgress, tabCount: sections.count)
+    }
+
+    var body: some View {
         let innerPadding: CGFloat = 4
         let slotSpacing: CGFloat = 2
-        let isInteracting = swipeDragProgress != nil || tabBarScrubProgress != nil
+        let isInteracting = pagerLiveProgress.interactiveProgress != nil || pagerLiveProgress.scrubProgress != nil
         let bubbleProgress = effectiveBubbleProgress
         let highlightedIndex = highlightedTabIndex
-
-        return GeometryReader { proxy in
-            let barWidth = max(proxy.size.width, 1)
-            let slotWidth = max(
-                0,
-                (barWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
-                    / CGFloat(max(1, sections.count))
-            )
-            let bubbleHeight = max(0, proxy.size.height - (innerPadding * 2))
-            let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
-            let bubbleAnimation: Animation? = {
-                if isInteracting {
-                    return nil
-                }
-                return reduceMotion
-                    ? Animation.easeInOut(duration: 0.16)
-                    : Animation.spring(response: 0.32, dampingFraction: 0.78)
-            }()
-
-            ZStack(alignment: .leading) {
-                floatingGlassBubble(
-                    width: slotWidth,
-                    height: bubbleHeight,
-                    isInteracting: isInteracting
-                )
-                .offset(x: bubbleOffsetX)
-                .animation(bubbleAnimation, value: bubbleProgress)
-                .allowsHitTesting(false)
-
-                HStack(spacing: slotSpacing) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                        floatingTabButton(
-                            for: section,
-                            isHighlighted: index == highlightedIndex
-                        )
-                    }
-                }
-                .padding(innerPadding)
+        let bubbleHeight = max(0, LiquidGlassRadii.tabBarHeight - (innerPadding * 2))
+        let bubbleAnimation: Animation? = {
+            if isInteracting {
+                return nil
             }
-            .contentShape(
-                RoundedRectangle(cornerRadius: LiquidGlassRadii.tabBar, style: .continuous)
-            )
-            .simultaneousGesture(
-                tabBarScrubGesture(barWidth: barWidth, innerPadding: innerPadding)
-            )
+            return reduceMotion
+                ? Animation.easeInOut(duration: 0.16)
+                : Animation.spring(response: 0.32, dampingFraction: 0.78)
+        }()
+
+        ZStack(alignment: .leading) {
+            HStack(spacing: slotSpacing) {
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    floatingTabButton(
+                        for: section,
+                        isHighlighted: index == highlightedIndex
+                    )
+                }
+            }
+            .padding(innerPadding)
+            .zIndex(1)
         }
         .frame(maxWidth: LiquidGlassRadii.tabBarMaxWidth)
         .frame(height: LiquidGlassRadii.tabBarHeight)
-        .liquidGlassSurface(
-            .nav,
-            cornerRadius: LiquidGlassRadii.tabBar,
-            palette: palette
+        .background {
+            GeometryReader { proxy in
+                let actualBarWidth = max(proxy.size.width, 1)
+                let slotWidth = max(
+                    0,
+                    (actualBarWidth - (innerPadding * 2) - (slotSpacing * CGFloat(max(0, sections.count - 1))))
+                        / CGFloat(max(1, sections.count))
+                )
+                let bubbleOffsetX = innerPadding + bubbleProgress * (slotWidth + slotSpacing)
+
+                ZStack(alignment: .leading) {
+                    floatingGlassBubble(
+                        width: slotWidth,
+                        height: bubbleHeight,
+                        isInteracting: isInteracting
+                    )
+                    .offset(x: bubbleOffsetX)
+                    .animation(bubbleAnimation, value: bubbleProgress)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            }
+            .allowsHitTesting(false)
+        }
+        .contentShape(Capsule(style: .continuous))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0 && abs(measuredBarWidth - newWidth) > 0.5 {
+                measuredBarWidth = newWidth
+            }
+        }
+        .simultaneousGesture(
+            tabBarScrubGesture(barWidth: max(measuredBarWidth, 1), innerPadding: innerPadding)
         )
+        .liquidGlassCapsule(.nav, palette: palette, interactive: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Navigation principale")
+        .onChange(of: isTabBarScrubActive) { _, isActive in
+            if !isActive && pagerLiveProgress.scrubProgress != nil {
+                lastScrubHapticIndex = nil
+                onScrubCancelled()
+            }
+        }
+        .onDisappear {
+            cancelBubbleTapBloom()
+        }
     }
 
     private func floatingGlassBubble(
@@ -616,98 +798,72 @@ struct RootShellView: View {
         isInteracting: Bool
     ) -> some View {
         let isElevated = isInteracting || bubbleTapPulse
-        let bubbleScale: CGFloat = {
-            if reduceMotion {
-                return 1.0
-            }
-            if bubbleTapPulse {
-                return 1.10
-            }
-            if isInteracting {
-                return 1.06
-            }
-            return 1.0
-        }()
+        let pillShape = Capsule(style: .continuous)
+        let bubbleScaleX: CGFloat = reduceMotion
+            ? 1.0
+            : (bubbleTapPulse ? 1.04 : (isInteracting ? 1.03 : 1.0))
+        let bubbleScaleY: CGFloat = reduceMotion
+            ? 1.0
+            : (bubbleTapPulse ? 1.08 : (isInteracting ? 1.05 : 1.0))
 
-        let bubbleShape = Capsule(style: .continuous)
-
-        return Group {
+        return ZStack {
             if isReducedGlass {
-                bubbleShape
-                    .fill(palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
-                    .overlay {
-                        bubbleShape
-                            .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
-                    }
+                pillShape
+                    .fill(palette.reducedTransparencyActivePillBg)
             } else {
-                ZStack {
-                    bubbleShape
-                        .fill(.ultraThinMaterial)
-                    bubbleShape
-                        .fill(palette.glassBubbleTint)
-                    bubbleShape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    palette.glassBubbleHighlight.opacity(
-                                        isElevated
-                                            ? (palette.isDark ? 0.44 : 0.72)
-                                            : (palette.isDark ? 0.24 : 0.48)
-                                    ),
-                                    .clear,
-                                    palette.glassBubbleHighlight.opacity(palette.isDark ? 0.10 : 0.20)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+                pillShape
+                    .fill(palette.glassBubbleTint)
+                pillShape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(
+                                    isElevated
+                                        ? (palette.isDark ? 0.28 : 0.62)
+                                        : (palette.isDark ? 0.16 : 0.44)
+                                ),
+                                Color.white.opacity(palette.isDark ? 0.04 : 0.08)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                }
-                .clipShape(bubbleShape)
-                .overlay {
-                    ZStack {
-                        bubbleShape
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        palette.glassBubbleHighlight,
-                                        palette.glassBubbleBorder,
-                                        palette.glassBubbleHighlight.opacity(palette.isDark ? 0.24 : 0.42)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: isElevated ? 1.25 : 1.0
-                            )
-                        bubbleShape
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [palette.glassBubbleHighlight, .clear],
-                                    startPoint: .top,
-                                    endPoint: .center
-                                ),
-                                lineWidth: 0.75
-                            )
-                    }
-                }
-                .shadow(
-                    color: palette.accentFill.opacity(
-                        palette.isDark
-                            ? (isElevated ? 0.34 : 0.22)
-                            : (isElevated ? 0.24 : 0.14)
-                    ),
-                    radius: isElevated ? 10 : 6,
-                    x: 0,
-                    y: 2
-                )
+                    )
             }
         }
+        .overlay {
+            if isReducedGlass {
+                pillShape
+                    .strokeBorder(palette.glassActivePillBorder, lineWidth: 1)
+            } else {
+                pillShape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                palette.glassBubbleHighlight,
+                                palette.glassBubbleBorder
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isElevated ? 1.25 : 1.0
+                    )
+            }
+        }
+        .shadow(
+            color: (!isReducedGlass && isElevated)
+                ? palette.accentFill.opacity(palette.isDark ? 0.30 : 0.20)
+                : .clear,
+            radius: (!isReducedGlass && isElevated) ? 8 : 0,
+            x: 0,
+            y: (!isReducedGlass && isElevated) ? 2 : 0
+        )
         .frame(width: width, height: height)
-        .scaleEffect(bubbleScale)
+        .scaleEffect(x: bubbleScaleX, y: bubbleScaleY)
         .animation(
             reduceMotion
                 ? nil
                 : .spring(response: 0.28, dampingFraction: 0.68),
-            value: bubbleScale
+            value: bubbleScaleY
         )
     }
 
@@ -727,16 +883,14 @@ struct RootShellView: View {
                 )
                 let nearest = TabSwipeEngine.nearestIndex(for: progress, tabCount: sections.count)
 
-                if tabBarScrubProgress == nil {
-                    dismissActiveKeyboard()
-                    cancelSlideCooldown()
-                    swipeDragProgress = nil
-                    isPagerDecelerating = false
+                if pagerLiveProgress.scrubProgress == nil {
+                    cancelBubbleTapBloom()
+                    onScrubBegan()
                     selectionFeedbackGenerator.prepare()
                     lastScrubHapticIndex = selectedIndex
                 }
 
-                tabBarScrubProgress = progress
+                pagerLiveProgress.setScrubProgress(progress)
 
                 if nearest != lastScrubHapticIndex {
                     selectionFeedbackGenerator.selectionChanged()
@@ -746,7 +900,6 @@ struct RootShellView: View {
             }
             .onEnded { value in
                 lastScrubEndedAt = CACurrentMediaTime()
-                beginSlideInvincibilityCooldown()
                 let localX = value.location.x - innerPadding
                 let progress = TabSwipeEngine.scrubProgress(
                     locationX: localX,
@@ -757,44 +910,15 @@ struct RootShellView: View {
                 let targetSection = sections[targetIndex]
 
                 lastScrubHapticIndex = nil
-
-                let commitBlock = {
-                    activeSelection.wrappedValue = targetSection
-                    tabBarScrubProgress = nil
-                }
-
-                if reduceMotion {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        commitBlock()
-                    }
-                } else {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                        commitBlock()
-                    }
-                }
+                onScrubEnded(targetSection)
             }
-    }
-
-    private func resetCancelledScrub() {
-        let wasScrubbing = tabBarScrubProgress != nil
-        lastScrubHapticIndex = nil
-        if reduceMotion {
-            tabBarScrubProgress = nil
-        } else {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                tabBarScrubProgress = nil
-            }
-        }
-        if wasScrubbing {
-            beginSlideInvincibilityCooldown()
-        }
     }
 
     private func floatingTabButton(
         for section: AppSection,
         isHighlighted: Bool
     ) -> some View {
-        let isCommittedSelection = activeSelection.wrappedValue == section
+        let isCommittedSelection = selectedSection == section
         let iconColor: Color = isHighlighted
             ? (mode == .light ? palette.accentFill : palette.accentText)
             : palette.textSecondary
@@ -804,11 +928,15 @@ struct RootShellView: View {
             guard CACurrentMediaTime() - lastScrubEndedAt >= 0.08 else {
                 return
             }
-            handleDirectTabTap(section)
+            triggerBubbleTapBloom()
+            onDirectTap(section)
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: section.systemImage)
+                    .symbolRenderingMode(.monochrome)
                     .font(.system(size: 19, weight: isHighlighted ? .semibold : .regular))
+                    .frame(height: 22)
+                    .fixedSize()
                     .foregroundStyle(iconColor)
 
                 Text(section.title)
@@ -819,57 +947,15 @@ struct RootShellView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 1)
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 54)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 2)
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(section.title)
         .accessibilityAddTraits(isCommittedSelection ? .isSelected : [])
-    }
-
-    private func handleDirectTabTap(_ section: AppSection) {
-        if activeSelection.wrappedValue == section {
-            switch section {
-            case .sources where !sourcesPath.isEmpty:
-                sourcesPath = NavigationPath()
-            case .reglages where !settingsPath.isEmpty:
-                settingsPath = NavigationPath()
-            default:
-                scrollToTopTriggers[section, default: 0] &+= 1
-            }
-            triggerBubbleTapBloom()
-            return
-        }
-
-        dismissActiveKeyboard()
-        swipeDragProgress = nil
-        isPagerDecelerating = false
-        selectSection(section, animated: true, triggerTapBloom: true)
-    }
-
-    private func selectSection(
-        _ section: AppSection,
-        animated: Bool,
-        triggerTapBloom: Bool
-    ) {
-        if animated {
-            if reduceMotion {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    activeSelection.wrappedValue = section
-                }
-            } else {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                    activeSelection.wrappedValue = section
-                }
-            }
-        } else {
-            activeSelection.wrappedValue = section
-        }
-
-        if triggerTapBloom {
-            triggerBubbleTapBloom()
+        .accessibilityShowsLargeContentViewer {
+            Label(section.title, systemImage: section.systemImage)
         }
     }
 
@@ -889,6 +975,15 @@ struct RootShellView: View {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
                 bubbleTapPulse = false
             }
+            tapPulseTask = nil
+        }
+    }
+
+    private func cancelBubbleTapBloom() {
+        tapPulseTask?.cancel()
+        tapPulseTask = nil
+        if bubbleTapPulse {
+            bubbleTapPulse = false
         }
     }
 }

@@ -19,6 +19,8 @@ targets:
       - path: Liseuse
         excludes:
           - Resources/Info.plist
+    dependencies:
+      - sdk: libz.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.galactl.liseuse
