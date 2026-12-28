@@ -1264,16 +1264,16 @@ final class TabSwipeEngineTests: XCTestCase {
 
     @MainActor
     func testTabPagerScrollViewDirectionalConeAcceptsAngledHorizontalSwipesAndRejectsVerticalScrolls() {
-        // Natural angled one-handed thumb swipes (|dx| > |dy| * 0.75) are accepted
+        // Horizontal and mildly angled horizontal swipes (|dx| > |dy| * 1.35) are accepted
         XCTAssertTrue(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
-                translation: CGPoint(x: -100, y: 80),
+                translation: CGPoint(x: -120, y: 60),
                 velocity: .zero
             )
         )
         XCTAssertTrue(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
-                translation: CGPoint(x: 100, y: -80),
+                translation: CGPoint(x: 120, y: -60),
                 velocity: .zero
             )
         )
@@ -1281,12 +1281,12 @@ final class TabSwipeEngineTests: XCTestCase {
         // Translation takes priority over noisy initial-frame vertical velocity
         XCTAssertTrue(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
-                translation: CGPoint(x: -100, y: 80),
+                translation: CGPoint(x: -120, y: 60),
                 velocity: CGPoint(x: 10, y: 500)
             )
         )
 
-        // Vertical scrolls remain cleanly rejected
+        // Vertical and slightly diagonal vertical thumb scrolls remain cleanly rejected
         XCTAssertFalse(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
                 translation: CGPoint(x: 40, y: 120),
@@ -1299,18 +1299,44 @@ final class TabSwipeEngineTests: XCTestCase {
                 velocity: .zero
             )
         )
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: 12, y: 15),
+                velocity: .zero
+            )
+        )
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: CGPoint(x: -60, y: 75),
+                velocity: .zero
+            )
+        )
+
+        // Zero translation + zero velocity never hijacks ambiguous starts
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: .zero,
+                velocity: .zero
+            )
+        )
 
         // Falls back to velocity only when translation == .zero
         XCTAssertTrue(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
                 translation: .zero,
-                velocity: CGPoint(x: -100, y: 80)
+                velocity: CGPoint(x: -140, y: 80)
             )
         )
         XCTAssertFalse(
             TabPagerScrollView.shouldBeginHorizontalSwipe(
                 translation: .zero,
                 velocity: CGPoint(x: 40, y: 120)
+            )
+        )
+        XCTAssertFalse(
+            TabPagerScrollView.shouldBeginHorizontalSwipe(
+                translation: .zero,
+                velocity: CGPoint(x: 60, y: 75)
             )
         )
     }
@@ -1367,11 +1393,11 @@ final class TabSwipeEngineTests: XCTestCase {
             )
         )
 
-        // 2. Nested vertical UIScrollView -> pager goes first
+        // 2. Nested vertical UIScrollView -> never delayed/frozen by the horizontal pager
         let verticalScroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
         verticalScroll.contentSize = CGSize(width: 390, height: 1800)
         navContainerView.addSubview(verticalScroll)
-        XCTAssertTrue(
+        XCTAssertFalse(
             scrollView.gestureRecognizer(
                 scrollView.panGestureRecognizer,
                 shouldBeRequiredToFailBy: verticalScroll.panGestureRecognizer
@@ -1415,6 +1441,53 @@ final class TabSwipeEngineTests: XCTestCase {
                 shouldBeRequiredToFailBy: contentPopPan
             )
         )
+    }
+
+    @MainActor
+    func testTabPagerScrollViewDoesNotDelayContentTouches() {
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+
+        XCTAssertFalse(scrollView.delaysContentTouches)
+        XCTAssertTrue(scrollView.canCancelContentTouches)
+    }
+
+    @MainActor
+    func testTabPagerScrollViewShouldRejectTouchExcludesSliderAndHorizontalScrollView() {
+        let scrollView = TabPagerScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+
+        let button = UIButton(frame: CGRect(x: 16, y: 16, width: 120, height: 44))
+        let buttonChild = UIView(frame: button.bounds)
+        button.addSubview(buttonChild)
+        scrollView.addSubview(button)
+
+        let verticalScroll = UIScrollView(frame: CGRect(x: 0, y: 80, width: 390, height: 300))
+        verticalScroll.contentSize = CGSize(width: 390, height: 1200)
+        let verticalChild = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 100))
+        verticalScroll.addSubview(verticalChild)
+        scrollView.addSubview(verticalScroll)
+
+        let horizontalScroll = UIScrollView(frame: CGRect(x: 0, y: 400, width: 390, height: 48))
+        horizontalScroll.contentSize = CGSize(width: 780, height: 48)
+        let horizontalChild = UIView(frame: CGRect(x: 0, y: 0, width: 120, height: 44))
+        horizontalScroll.addSubview(horizontalChild)
+        scrollView.addSubview(horizontalScroll)
+
+        let slider = UISlider(frame: CGRect(x: 20, y: 480, width: 300, height: 32))
+        let sliderChild = UIView(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
+        slider.addSubview(sliderChild)
+        scrollView.addSubview(slider)
+
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: nil))
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: scrollView))
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: button))
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: buttonChild))
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: verticalScroll))
+        XCTAssertFalse(scrollView.shouldRejectTouch(in: verticalChild))
+
+        XCTAssertTrue(scrollView.shouldRejectTouch(in: horizontalScroll))
+        XCTAssertTrue(scrollView.shouldRejectTouch(in: horizontalChild))
+        XCTAssertTrue(scrollView.shouldRejectTouch(in: slider))
+        XCTAssertTrue(scrollView.shouldRejectTouch(in: sliderChild))
     }
 
     @MainActor

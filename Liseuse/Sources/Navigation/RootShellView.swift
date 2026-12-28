@@ -3,12 +3,6 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-enum RootTabCoordinateSpace {
-    static var space: NamedCoordinateSpace {
-        .named("LiseuseRootTabContainer")
-    }
-}
-
 private struct TabBarScrollClearanceKey: EnvironmentKey {
     static let defaultValue: CGFloat = LiquidGlassLayout.tabBarScrollClearance(safeAreaBottom: 22)
 }
@@ -68,14 +62,6 @@ enum RootTabBarPolicy: Sendable {
             sourcesDepth: sourcesDepth,
             settingsDepth: settingsDepth
         )
-    }
-}
-
-struct TabSwipeExclusionRectsPreferenceKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
-        value.append(contentsOf: nextValue())
     }
 }
 
@@ -148,40 +134,6 @@ private struct TabScrollToTopObserverView<Content: View>: View {
     }
 }
 
-/// Non-observed storage for per-section horizontal swipe exclusion rects.
-/// Mutating this plain reference type avoids invalidating `RootShellView.body`
-/// when vertical scrolling updates `TabSwipeExclusionRectsPreferenceKey` at 120 Hz.
-@MainActor
-final class TabSwipeExclusionRegistry {
-    private var rectsBySection: [AppSection: [CGRect]] = [:]
-
-    func update(_ rects: [CGRect], for section: AppSection) {
-        if rectsBySection[section] != rects {
-            rectsBySection[section] = rects
-        }
-    }
-
-    func rects(for section: AppSection) -> [CGRect] {
-        rectsBySection[section] ?? []
-    }
-}
-
-extension View {
-    /// Marks a horizontally scrollable region (such as filter chips) so drags starting inside it
-    /// do not trigger the root horizontal tab swipe.
-    func tabSwipeExclusionZone() -> some View {
-        background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: TabSwipeExclusionRectsPreferenceKey.self,
-                    value: [proxy.frame(in: RootTabCoordinateSpace.space)]
-                )
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
-
 @MainActor
 struct RootShellView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
@@ -210,7 +162,6 @@ struct RootShellView: View {
     @State private var lastSlideEndedAt: TimeInterval? = nil
     @State private var isPostSlideCooldownActive: Bool = false
     @State private var slideCooldownTask: Task<Void, Never>? = nil
-    @State private var exclusionRegistry = TabSwipeExclusionRegistry()
 
     // Bottom glass capsule finger-scrubbing state
     @State private var isTabBarScrubbing: Bool = false
@@ -492,18 +443,12 @@ struct RootShellView: View {
     }
 
     private var swipeableTabContainer: some View {
-        let registry = exclusionRegistry
-        let selectionBinding = activeSelection
-
-        return NativeTabPagerView(
+        NativeTabPagerView(
             pageCount: sections.count,
             selectedIndex: selectedIndex,
             isScrubbing: isTabBarScrubbing,
             isSwipeEnabled: isTabSwipeAllowed,
             isContentInteractionBlocked: isContentInteractionBlocked,
-            exclusionRectsProvider: {
-                registry.rects(for: selectionBinding.wrappedValue)
-            },
             reduceMotion: reduceMotion,
             liveProgress: pagerLiveProgress,
             rootViewContentVersion: AnyHashable(rootViewSignature),
@@ -586,10 +531,6 @@ struct RootShellView: View {
         )
         .environment(\.isFloatingTabBarVisible, shouldShowFloatingTabBar)
         .tint(palette.accentFill)
-        .coordinateSpace(RootTabCoordinateSpace.space)
-        .onPreferenceChange(TabSwipeExclusionRectsPreferenceKey.self) { rects in
-            exclusionRegistry.update(rects, for: section)
-        }
     }
 
     private func handlePagerInteractionStateChanged(

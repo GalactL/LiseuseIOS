@@ -51,6 +51,8 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    static let horizontalIntentMultiplier: CGFloat = 1.35
+
     private func configure() {
         isPagingEnabled = true
         isDirectionalLockEnabled = true
@@ -60,7 +62,7 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         alwaysBounceVertical = false
         alwaysBounceHorizontal = true
         contentInsetAdjustmentBehavior = .never
-        delaysContentTouches = true
+        delaysContentTouches = false
         canCancelContentTouches = true
         scrollsToTop = false
         keyboardDismissMode = .onDrag
@@ -114,6 +116,12 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
+        let locationInSelf = panGestureRecognizer.location(in: self)
+        if shouldRejectTouch(in: hitTest(locationInSelf, with: nil)) {
+            onInteractionPossiblyInterrupted?()
+            return false
+        }
+
         let activeExclusionRects = exclusionRectsProvider?() ?? exclusionRects
         if !activeExclusionRects.isEmpty {
             let locationInPage = activePageLocation(for: panGestureRecognizer)
@@ -133,17 +141,37 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
+    func shouldRejectTouch(in hitView: UIView?) -> Bool {
+        var current = hitView
+        while let view = current, view !== self {
+            if view is UISlider {
+                return true
+            }
+            if let childScrollView = view as? UIScrollView {
+                let isHorizontallyScrollable = childScrollView.contentSize.width > childScrollView.bounds.width + 1
+                if isHorizontallyScrollable {
+                    return true
+                }
+                if childScrollView.isDecelerating || childScrollView.isDragging {
+                    return true
+                }
+            }
+            current = view.superview
+        }
+        return false
+    }
+
     static func shouldBeginHorizontalSwipe(
         translation: CGPoint,
         velocity: CGPoint
     ) -> Bool {
         if translation != .zero {
-            return abs(translation.x) > abs(translation.y) * 0.75
+            return abs(translation.x) > abs(translation.y) * horizontalIntentMultiplier
         }
         if velocity != .zero {
-            return abs(velocity.x) > abs(velocity.y) * 0.75
+            return abs(velocity.x) > abs(velocity.y) * horizontalIntentMultiplier
         }
-        return true
+        return false
     }
 
     func gestureRecognizer(
@@ -168,10 +196,9 @@ final class TabPagerScrollView: UIScrollView, UIGestureRecognizerDelegate {
 
         if let otherScrollView = otherView as? UIScrollView,
            otherGestureRecognizer === otherScrollView.panGestureRecognizer {
-            // Let horizontal paging resolve first against vertical scroll views inside tab pages,
-            // while never delaying horizontally scrollable child views (e.g. Library filter chips).
-            let isHorizontallyScrollable = otherScrollView.contentSize.width > otherScrollView.bounds.width + 1
-            return !isHorizontallyScrollable
+            // Never require vertical or horizontal child UIScrollViews to wait for the horizontal
+            // pager to fail so vertical scrolling begins immediately with zero dead-zone.
+            return false
         }
 
         if otherView is UISlider {
@@ -291,23 +318,32 @@ struct NativeTabPagerView<PageContent: View>: UIViewControllerRepresentable {
 
 @MainActor
 private final class TransparentTabHostingController<Content: View>: UIHostingController<Content> {
-    var onLayoutOrAppear: (() -> Void)?
+    var onLayoutOrAppear: ((_ force: Bool) -> Void)?
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        onLayoutOrAppear?()
+        onLayoutOrAppear?(false)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        onLayoutOrAppear?()
+        onLayoutOrAppear?(true)
     }
 }
 
 @MainActor
 final class TabPagerViewController<PageContent: View>: UIViewController, UIScrollViewDelegate {
+    private struct HostedNavigationConfigKey: Equatable {
+        let navControllerID: ObjectIdentifier
+        let rootViewControllerID: ObjectIdentifier?
+        let viewControllerCount: Int
+        let hasTransitionCoordinator: Bool
+        let isSwipeEnabled: Bool
+    }
+
     let scrollView = TabPagerScrollView()
     private var hostingControllers: [TransparentTabHostingController<PageContent>] = []
+    private var hostedNavigationConfigCache: [ObjectIdentifier: HostedNavigationConfigKey] = [:]
 
     private var currentCommittedIndex: Int
     private var lastObservedSelectedIndex: Int
@@ -370,7 +406,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             hostingController.view.autoresizingMask = []
             hostingController.view.isUserInteractionEnabled = isActivePage
             hostingController.view.accessibilityElementsHidden = !isActivePage
-            hostingController.onLayoutOrAppear = { [weak self, weak hostingController] in
+            hostingController.onLayoutOrAppear = { [weak self, weak hostingController] force in
                 guard let self, let hostingController else {
                     return
                 }
@@ -381,7 +417,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
                 defer { self.isConfiguringHostedNavigationControllers = false }
                 self.configureHostedNavigationController(
                     for: hostingController,
-                    isSwipeEnabled: self.scrollView.isSwipeEnabled
+                    isSwipeEnabled: self.scrollView.isSwipeEnabled,
+                    force: force
                 )
             }
             return hostingController
@@ -781,7 +818,7 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     // MARK: - Helpers
 
-    private func configureHostedNavigationControllers(isSwipeEnabled: Bool) {
+    private func configureHostedNavigationControllers(isSwipeEnabled: Bool, force: Bool = true) {
         guard !isConfiguringHostedNavigationControllers else {
             return
         }
@@ -791,7 +828,8 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
         for hostingController in hostingControllers {
             configureHostedNavigationController(
                 for: hostingController,
-                isSwipeEnabled: isSwipeEnabled
+                isSwipeEnabled: isSwipeEnabled,
+                force: force
             )
         }
         if isViewLoaded {
@@ -801,8 +839,35 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
 
     private func configureHostedNavigationController(
         for hostingController: TransparentTabHostingController<PageContent>,
-        isSwipeEnabled: Bool
+        isSwipeEnabled: Bool,
+        force: Bool
     ) {
+        let hostingID = ObjectIdentifier(hostingController)
+        let navController = findFirstNavigationController(in: hostingController)
+        let configKey: HostedNavigationConfigKey? = navController.map { nav in
+            HostedNavigationConfigKey(
+                navControllerID: ObjectIdentifier(nav),
+                rootViewControllerID: nav.viewControllers.first.map(ObjectIdentifier.init),
+                viewControllerCount: nav.viewControllers.count,
+                hasTransitionCoordinator: nav.transitionCoordinator != nil,
+                isSwipeEnabled: isSwipeEnabled
+            )
+        }
+
+        if !force,
+           hostingController.isViewLoaded,
+           hostingController.view.backgroundColor == .clear,
+           !hostingController.view.isOpaque,
+           let navController,
+           let configKey,
+           !configKey.hasTransitionCoordinator,
+           hostedNavigationConfigCache[hostingID] == configKey,
+           navController.isViewLoaded,
+           navController.view.backgroundColor == .clear,
+           !navController.view.isOpaque {
+            return
+        }
+
         if hostingController.isViewLoaded {
             makeViewTransparentIfNeeded(hostingController.view)
         }
@@ -810,6 +875,26 @@ final class TabPagerViewController<PageContent: View>: UIViewController, UIScrol
             in: hostingController,
             isSwipeEnabled: isSwipeEnabled
         )
+
+        if let configKey {
+            hostedNavigationConfigCache[hostingID] = configKey
+        } else {
+            hostedNavigationConfigCache.removeValue(forKey: hostingID)
+        }
+    }
+
+    private func findFirstNavigationController(
+        in controller: UIViewController
+    ) -> UINavigationController? {
+        if let navController = controller as? UINavigationController {
+            return navController
+        }
+        for child in controller.children {
+            if let found = findFirstNavigationController(in: child) {
+                return found
+            }
+        }
+        return nil
     }
 
     private func makeViewTransparentIfNeeded(_ targetView: UIView) {

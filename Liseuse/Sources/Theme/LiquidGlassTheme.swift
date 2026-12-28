@@ -587,16 +587,6 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
     /// preserving a single structural view tree (and therefore SwiftUI view identity).
     private func translucentCardBody(_ content: Content) -> some View {
         content
-            .background {
-                if isReducedGlass {
-                    shape.fill(palette.reducedTransparencyCardBg)
-                } else {
-                    ZStack {
-                        shape.fill(Material.ultraThinMaterial)
-                        shape.fill(palette.glassTint)
-                    }
-                }
-            }
             .clipShape(shape)
             .overlay {
                 if isReducedGlass {
@@ -622,12 +612,24 @@ private struct LiquidGlassShapeModifier<S: InsettableShape>: ViewModifier {
                     .allowsHitTesting(false)
                 }
             }
-            .shadow(
-                color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
-                radius: shadowRadius,
-                x: 0,
-                y: shadowYOffset
-            )
+            .background {
+                Group {
+                    if isReducedGlass {
+                        shape.fill(palette.reducedTransparencyCardBg)
+                    } else {
+                        ZStack {
+                            shape.fill(Material.ultraThinMaterial)
+                            shape.fill(palette.glassTint)
+                        }
+                    }
+                }
+                .shadow(
+                    color: isReducedGlass ? palette.shadowColor.opacity(0.35) : palette.shadowColor,
+                    radius: shadowRadius,
+                    x: 0,
+                    y: shadowYOffset
+                )
+            }
     }
 
     /// Faithful iOS 18-25 translucent Liquid Glass fallback for floating chrome roles.

@@ -806,7 +806,6 @@ struct LibraryView: View {
             .padding(.vertical, 2)
         }
         .scrollClipDisabled()
-        .tabSwipeExclusionZone()
     }
 
     private var sortMenuChip: some View {
