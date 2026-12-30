@@ -14,6 +14,7 @@ struct SettingsView: View {
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
     @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
@@ -88,51 +89,50 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
 
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("scroll-top-anchor")
-
-                        VStack(alignment: .leading, spacing: 24) {
-                            appearanceSection
-                            readingSection
-                            publicSourcesSection
-                            authorizedSourcesSection
-                            securitySection
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, tabBarScrollClearance)
-                        .frame(maxWidth: 720)
-                        .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 24) {
+                        appearanceSection
+                        readingSection
+                        publicSourcesSection
+                        authorizedSourcesSection
+                        securitySection
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, tabBarScrollClearance)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
                 }
-                .onChange(of: scrollToTopTrigger) { _, _ in
-                    if reduceMotion {
+            }
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .background(Color.clear)
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
                         scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.28)) {
-                            scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                        }
                     }
                 }
             }
         }
+        .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.reglages.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: SettingsNavigationRoute.self) { route in
             switch route {
             case .authorizedSources:
                 AuthorizedSourcesSettingsView(store: webSourcesStore)
             }
-        }
-        .onAppear {
-            webSourcesStore.reload()
         }
         .alert("Action impossible", isPresented: isErrorAlertPresented) {
             Button("OK", role: .cancel) {
@@ -183,17 +183,28 @@ struct SettingsView: View {
 
                 hairlineDivider
 
+                backgroundPresetPicker
+
+                hairlineDivider
+
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("Effet verre réduit", isOn: reducedGlassBinding)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.textPrimary)
                         .tint(palette.accentFill)
-                        .accessibilityHint("Active des surfaces plus sobres avec moins d'effets de transparence")
+                        .accessibilityHint("Remplace les surfaces translucides Liquid Glass par des fonds opaques et mats")
 
-                    Text("Allège la transparence et les reflets de verre pour un rendu plus sobre et plus fluide sur les iPhone plus anciens.")
+                    Text("Remplace la transparence et les reflets Liquid Glass par des surfaces opaques mates pour un rendu plus sobre et plus fluide.")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if systemReduceTransparency {
+                        Text("Activé automatiquement par le réglage iOS « Réduire la transparence ».")
+                            .font(.caption)
+                            .foregroundStyle(palette.accentText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 hairlineDivider
@@ -207,11 +218,92 @@ struct SettingsView: View {
                     hairlineColor: palette.hairline,
                     showsHeader: true
                 )
-                .tabSwipeExclusionZone()
             }
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }
+    }
+
+    private var backgroundPresetPicker: some View {
+        let columnCount = dynamicTypeSize.isAccessibilitySize ? 2 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Couleur de fond")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.textPrimary)
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(AppBackgroundColorPreset.allCases) { preset in
+                    backgroundPresetButton(preset)
+                }
+            }
+
+            Text("Couleur unie appliquée en arrière-plan de l'application, adaptée aux modes Clair et Sombre.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func backgroundPresetButton(_ preset: AppBackgroundColorPreset) -> some View {
+        let isSelected = appearanceStore.backgroundPreset == preset
+        let swatch = preset.swatchColor(for: appearanceStore.mode)
+        let checkmarkColor: Color = palette.isDark ? .white : palette.textPrimary
+
+        return Button {
+            if reduceMotion {
+                appearanceStore.backgroundPreset = preset
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    appearanceStore.backgroundPreset = preset
+                }
+            }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(palette.accentFill, lineWidth: 2.5)
+                            .frame(width: 44, height: 44)
+                    }
+
+                    Circle()
+                        .fill(swatch)
+                        .frame(width: 36, height: 36)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    palette.isDark
+                                        ? Color.white.opacity(0.24)
+                                        : Color.black.opacity(0.14),
+                                    lineWidth: 1
+                                )
+                        }
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(checkmarkColor)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(width: 44, height: 44)
+
+                Text(preset.displayName)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.70)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Couleur de fond \(preset.displayName)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Applique la couleur unie \(preset.displayName) à l'arrière-plan de l'application")
     }
 
     private func appearanceModeButton(
@@ -243,7 +335,11 @@ struct SettingsView: View {
                 if isSelected {
                     let pillShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
                     pillShape
-                        .fill(palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
+                        .fill(
+                            isReducedGlass
+                                ? palette.reducedTransparencyActivePillBg
+                                : (palette.isDark ? palette.glassActivePillBg : palette.segmentedActiveBg)
+                        )
                         .overlay(
                             pillShape
                                 .strokeBorder(
@@ -263,7 +359,7 @@ struct SettingsView: View {
                                 )
                         )
                         .shadow(
-                            color: palette.shadowColor.opacity(isReducedGlass ? 0.35 : 0.65),
+                            color: palette.shadowColor.opacity(isReducedGlass ? 0.30 : 0.65),
                             radius: isReducedGlass ? 2 : 4,
                             x: 0,
                             y: isReducedGlass ? 1 : 2
@@ -291,7 +387,6 @@ struct SettingsView: View {
                 hairlineColor: palette.hairline,
                 showsHeader: false
             )
-            .tabSwipeExclusionZone()
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         }

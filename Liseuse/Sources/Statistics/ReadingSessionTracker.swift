@@ -8,6 +8,13 @@ final class ReadingSessionTracker {
         private let lock = NSLock()
         private var task: Task<Void, Never>?
 
+        var isRunning: Bool {
+            lock.lock()
+            let active = task != nil
+            lock.unlock()
+            return active
+        }
+
         func replace(with newTask: Task<Void, Never>?) {
             lock.lock()
             let previous = task
@@ -21,12 +28,16 @@ final class ReadingSessionTracker {
         }
     }
 
-    static let defaultInactivityTimeoutSeconds: TimeInterval = 120.0
-    static let defaultHeartbeatIntervalSeconds: TimeInterval = 15.0
+    nonisolated static let defaultInactivityTimeoutSeconds: TimeInterval = 120.0
+    nonisolated static let defaultHeartbeatIntervalSeconds: TimeInterval = 15.0
 
     private(set) var isTracking: Bool = false
     private(set) var isPausedForInactivity: Bool = false
     private(set) var currentSessionActiveSeconds: TimeInterval = 0
+
+    internal var isHeartbeatRunning: Bool {
+        heartbeatBox.isRunning
+    }
 
     let bookID: UUID
     let inactivityTimeout: TimeInterval
@@ -51,7 +62,7 @@ final class ReadingSessionTracker {
         bookID: UUID,
         inactivityTimeout: TimeInterval = ReadingSessionTracker.defaultInactivityTimeoutSeconds,
         enableHeartbeat: Bool = true,
-        nowProvider: @escaping @MainActor () -> Date = { Date() },
+        nowProvider: (@MainActor () -> Date)? = nil,
         persistSession: @escaping @MainActor (
             _ bookID: UUID,
             _ startedAt: Date,
@@ -64,7 +75,7 @@ final class ReadingSessionTracker {
             ? inactivityTimeout
             : Self.defaultInactivityTimeoutSeconds
         self.enableHeartbeat = enableHeartbeat
-        self.nowProvider = nowProvider
+        self.nowProvider = nowProvider ?? { Date() }
         self.persistSession = persistSession
     }
 
@@ -73,7 +84,7 @@ final class ReadingSessionTracker {
         store: LibraryStore,
         inactivityTimeout: TimeInterval = ReadingSessionTracker.defaultInactivityTimeoutSeconds,
         enableHeartbeat: Bool = true,
-        nowProvider: @escaping @MainActor () -> Date = { Date() }
+        nowProvider: (@MainActor () -> Date)? = nil
     ) {
         self.init(
             bookID: bookID,
@@ -102,12 +113,12 @@ final class ReadingSessionTracker {
 
         let now = nowProvider()
         hasStarted = true
-        isTracking = true
-        isPausedForInactivity = false
+        setTracking(true)
+        setPausedForInactivity(false)
         segmentStartedAt = now
         lastActivityAt = now
         lastTickAt = now
-        currentSessionActiveSeconds = 0
+        setCurrentSessionActiveSeconds(0)
         startHeartbeatIfNeeded()
     }
 
@@ -118,13 +129,22 @@ final class ReadingSessionTracker {
 
         let now = nowProvider()
         _ = settleElapsedTime(upTo: now)
+        let wasPaused = isPausedForInactivity
         lastActivityAt = now
         lastTickAt = now
-        isPausedForInactivity = false
+        setPausedForInactivity(false)
+        if wasPaused || !heartbeatBox.isRunning {
+            startHeartbeatIfNeeded()
+        }
     }
 
     func evaluateInactivity() {
         guard isTracking else {
+            return
+        }
+
+        if isPausedForInactivity {
+            cancelHeartbeat()
             return
         }
 
@@ -145,12 +165,12 @@ final class ReadingSessionTracker {
         let effectiveEnd = settleElapsedTime(upTo: now)
         flushCurrentSegment(endedAt: effectiveEnd)
 
-        isTracking = false
-        isPausedForInactivity = false
+        setTracking(false)
+        setPausedForInactivity(false)
         segmentStartedAt = nil
         lastActivityAt = nil
         lastTickAt = nil
-        currentSessionActiveSeconds = 0
+        setCurrentSessionActiveSeconds(0)
         cancelHeartbeat()
     }
 
@@ -164,12 +184,12 @@ final class ReadingSessionTracker {
         }
 
         let now = nowProvider()
-        isTracking = true
-        isPausedForInactivity = false
+        setTracking(true)
+        setPausedForInactivity(false)
         segmentStartedAt = now
         lastActivityAt = now
         lastTickAt = now
-        currentSessionActiveSeconds = 0
+        setCurrentSessionActiveSeconds(0)
         startHeartbeatIfNeeded()
     }
 
@@ -185,16 +205,34 @@ final class ReadingSessionTracker {
         }
 
         isPermanentlyStopped = true
-        isTracking = false
-        isPausedForInactivity = false
+        setTracking(false)
+        setPausedForInactivity(false)
         segmentStartedAt = nil
         lastActivityAt = nil
         lastTickAt = nil
-        currentSessionActiveSeconds = 0
+        setCurrentSessionActiveSeconds(0)
         cancelHeartbeat()
     }
 
     // MARK: - Private Helpers
+
+    private func setTracking(_ newValue: Bool) {
+        if isTracking != newValue {
+            isTracking = newValue
+        }
+    }
+
+    private func setPausedForInactivity(_ newValue: Bool) {
+        if isPausedForInactivity != newValue {
+            isPausedForInactivity = newValue
+        }
+    }
+
+    private func setCurrentSessionActiveSeconds(_ newValue: TimeInterval) {
+        if currentSessionActiveSeconds != newValue {
+            currentSessionActiveSeconds = newValue
+        }
+    }
 
     @discardableResult
     private func settleElapsedTime(upTo now: Date) -> Date {
@@ -207,7 +245,10 @@ final class ReadingSessionTracker {
         let effectiveEnd = min(now, inactivityCutoff)
 
         if !isPausedForInactivity, effectiveEnd > lastTick {
-            currentSessionActiveSeconds += effectiveEnd.timeIntervalSince(lastTick)
+            let delta = effectiveEnd.timeIntervalSince(lastTick)
+            if delta > 0 {
+                setCurrentSessionActiveSeconds(currentSessionActiveSeconds + delta)
+            }
         }
 
         if now > lastTick {
@@ -215,7 +256,8 @@ final class ReadingSessionTracker {
         }
 
         if now >= inactivityCutoff {
-            isPausedForInactivity = true
+            setPausedForInactivity(true)
+            cancelHeartbeat()
         }
 
         if let startedAt = segmentStartedAt {
@@ -233,12 +275,12 @@ final class ReadingSessionTracker {
         }
 
         let clampedEndedAt = max(startedAt, endedAt)
-        currentSessionActiveSeconds = 0
+        setCurrentSessionActiveSeconds(0)
         persistSession(bookID, startedAt, clampedEndedAt, duration)
     }
 
     private func startHeartbeatIfNeeded() {
-        guard enableHeartbeat else {
+        guard enableHeartbeat, isTracking, !isPausedForInactivity else {
             return
         }
         cancelHeartbeat()
@@ -249,10 +291,13 @@ final class ReadingSessionTracker {
                 guard !Task.isCancelled else {
                     break
                 }
-                guard let self, self.isTracking else {
+                guard let self, self.isTracking, !self.isPausedForInactivity else {
                     break
                 }
                 self.evaluateInactivity()
+                if self.isPausedForInactivity {
+                    break
+                }
             }
         }
         heartbeatBox.replace(with: task)

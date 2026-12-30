@@ -1,4 +1,23 @@
+import Foundation
 import SwiftUI
+
+struct StatisticsBookMetadataSnapshot: Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let author: String?
+    let format: BookFormat
+
+    static func make(from books: [Book]) -> [StatisticsBookMetadataSnapshot] {
+        books.map {
+            StatisticsBookMetadataSnapshot(
+                id: $0.id,
+                title: $0.title,
+                author: $0.author,
+                format: $0.format
+            )
+        }
+    }
+}
 
 /// Local-only reading statistics tab rendered in Liseuse's iOS Liquid Glass style.
 /// All metrics are computed on-device from `LibraryStore.readingSessions`.
@@ -9,9 +28,13 @@ struct StatisticsView: View {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
+    @State private var hasFrozenLibraryForReader: Bool = false
+    @State private var cachedSummary: ReadingStatisticsSummary? = nil
+    @State private var existingBookIDs: Set<UUID> = []
 
     private let metricColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .top)
@@ -31,35 +54,103 @@ struct StatisticsView: View {
         appearanceStore.palette
     }
 
-    private var summary: ReadingStatisticsSummary {
-        ReadingStatisticsCalculator.summarize(
+    private func setExternalReaderPresentationFrozen(_ isFrozen: Bool) {
+        if isFrozen {
+            guard !hasFrozenLibraryForReader else {
+                return
+            }
+            hasFrozenLibraryForReader = true
+            store.beginExternalReaderPresentation()
+        } else {
+            guard hasFrozenLibraryForReader else {
+                return
+            }
+            hasFrozenLibraryForReader = false
+            store.endExternalReaderPresentation()
+        }
+    }
+
+    private func refreshSummary() {
+        let currentBooks = store.books
+        let updatedBookIDs = Set(currentBooks.map(\.id))
+        if updatedBookIDs != existingBookIDs {
+            existingBookIDs = updatedBookIDs
+        }
+        if let openBook = bookToOpen, !updatedBookIDs.contains(openBook.id) {
+            bookToOpen = nil
+        }
+        let updatedSummary = ReadingStatisticsCalculator.summarize(
             sessions: store.readingSessions,
-            books: store.books
+            books: currentBooks
         )
+        if updatedSummary != cachedSummary {
+            cachedSummary = updatedSummary
+        }
     }
 
     var body: some View {
-        let currentSummary = summary
+        let currentSummary = cachedSummary ?? ReadingStatisticsCalculator.summarize(
+            sessions: store.readingSessions,
+            books: store.books
+        )
+        let activeBookIDs = cachedSummary != nil
+            ? existingBookIDs
+            : Set(currentSummary.perBookStats.map(\.bookID))
 
         ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
-
             if currentSummary.isEmpty {
                 emptyStateView
             } else {
-                populatedContent(summary: currentSummary)
+                populatedContent(
+                    summary: currentSummary,
+                    activeBookIDs: activeBookIDs
+                )
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.statistiques.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
-        .fullScreenCover(item: $bookToOpen) { book in
-            readerDestination(for: book)
-        }
-        .onChange(of: store.books) { _, updatedBooks in
-            if let openBook = bookToOpen,
-               !updatedBooks.contains(where: { $0.id == openBook.id }) {
-                bookToOpen = nil
+        .fullScreenCover(
+            item: $bookToOpen,
+            onDismiss: {
+                setExternalReaderPresentationFrozen(false)
             }
+        ) { book in
+            readerDestination(for: book)
+                .onAppear {
+                    setExternalReaderPresentationFrozen(true)
+                }
+                .onDisappear {
+                    setExternalReaderPresentationFrozen(false)
+                }
+        }
+        .onChange(of: bookToOpen != nil) { _, isPresented in
+            setExternalReaderPresentationFrozen(isPresented)
+        }
+        .onAppear {
+            refreshSummary()
+        }
+        .onDisappear {
+            if bookToOpen == nil {
+                setExternalReaderPresentationFrozen(false)
+            }
+        }
+        .onChange(of: store.readingSessions) { _, _ in
+            refreshSummary()
+        }
+        .onChange(of: store.bookMetadataRevision) { _, _ in
+            refreshSummary()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshSummary()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshSummary()
         }
     }
 
@@ -107,12 +198,13 @@ struct StatisticsView: View {
                         localPrivacyFooter
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 24)
+                    .padding(.top, 10)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
                 }
             }
+            .scrollIndicators(.hidden)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
@@ -127,7 +219,10 @@ struct StatisticsView: View {
 
     // MARK: - Populated Content
 
-    private func populatedContent(summary: ReadingStatisticsSummary) -> some View {
+    private func populatedContent(
+        summary: ReadingStatisticsSummary,
+        activeBookIDs: Set<UUID>
+    ) -> some View {
         let maxBookDuration = max(summary.perBookStats.first?.totalDurationSeconds ?? 1.0, 1.0)
 
         return ScrollViewReader { scrollProxy in
@@ -143,19 +238,21 @@ struct StatisticsView: View {
                         if !summary.perBookStats.isEmpty {
                             perBookSection(
                                 stats: summary.perBookStats,
-                                maxDuration: maxBookDuration
+                                maxDuration: maxBookDuration,
+                                activeBookIDs: activeBookIDs
                             )
                         }
 
                         localPrivacyFooter
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 20)
+                    .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
                     .frame(maxWidth: 720)
                     .frame(maxWidth: .infinity)
                 }
             }
+            .scrollIndicators(.hidden)
             .onChange(of: scrollToTopTrigger) { _, _ in
                 if reduceMotion {
                     scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
@@ -253,7 +350,8 @@ struct StatisticsView: View {
 
     private func perBookSection(
         stats: [BookReadingStatistic],
-        maxDuration: TimeInterval
+        maxDuration: TimeInterval,
+        activeBookIDs: Set<UUID>
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Temps passé par livre")
@@ -265,11 +363,15 @@ struct StatisticsView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
-                    let matchingBook = store.books.first { $0.id == stat.bookID }
+                    let isExistingBook = activeBookIDs.contains(stat.bookID)
                     let ratio = min(max(stat.totalDurationSeconds / maxDuration, 0.04), 1.0)
 
-                    if let matchingBook {
+                    if isExistingBook {
                         Button {
+                            guard let matchingBook = store.books.first(where: { $0.id == stat.bookID }) else {
+                                refreshSummary()
+                                return
+                            }
                             if let onOpenBook {
                                 onOpenBook(matchingBook)
                             } else {
@@ -327,17 +429,17 @@ struct StatisticsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            GeometryReader { barGeometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(palette.glassSubtleBg)
-                        .frame(height: 4)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(palette.glassSubtleBg)
+                    .frame(height: 4)
 
-                    Capsule()
-                        .fill(palette.accentFill)
-                        .frame(width: max(4, barGeometry.size.width * ratio), height: 4)
-                }
+                Capsule()
+                    .fill(palette.accentFill)
+                    .frame(height: 4)
+                    .scaleEffect(x: CGFloat(ratio), y: 1, anchor: .leading)
             }
+            .clipShape(Capsule())
             .frame(height: 4)
             .accessibilityHidden(true)
         }

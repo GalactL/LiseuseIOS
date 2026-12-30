@@ -331,9 +331,11 @@ private struct BookActionsMenuSheet: View {
     private var menuStack: some View {
         let current = liveBook
 
-        return VStack(spacing: 10) {
-            actionCard(for: current)
-            cancelButton
+        return LiquidGlassContainer(spacing: 10) {
+            VStack(spacing: 10) {
+                actionCard(for: current)
+                cancelButton
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
@@ -563,6 +565,7 @@ private struct SingleBookMoveShelvesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     @State private var selectedShelfIDs: Set<UUID>
 
@@ -583,6 +586,11 @@ private struct SingleBookMoveShelvesSheet: View {
 
     private var appPalette: LiquidGlassPalette {
         appearanceStore?.palette ?? .light
+    }
+
+    private var isReducedGlass: Bool {
+        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+            ?? systemReduceTransparency
     }
 
     private var readerPalette: ReaderGlassPalette? {
@@ -647,9 +655,17 @@ private struct SingleBookMoveShelvesSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 18)
                 }
+                .scrollIndicators(.hidden)
             }
             .navigationTitle("Déplacer")
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(
+                BookMoveSheetScrollHeaderModifier(
+                    readerTheme: readerTheme,
+                    appPalette: appPalette,
+                    isReducedGlass: isReducedGlass
+                )
+            )
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Annuler") {
@@ -805,5 +821,23 @@ private struct SingleBookMoveShelvesSheet: View {
             .filter { selectedShelfIDs.contains($0) }
         store.setShelves(orderedIDs, forBook: book.id)
         dismiss()
+    }
+}
+
+private struct BookMoveSheetScrollHeaderModifier: ViewModifier {
+    let readerTheme: ReadingTheme?
+    let appPalette: LiquidGlassPalette
+    let isReducedGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let readerTheme {
+            content.readerSheetScrollHeader(
+                opaqueColor: readerTheme.backgroundColor,
+                isReducedGlass: isReducedGlass
+            )
+        } else {
+            content.liquidGlassScrollHeader(palette: appPalette)
+        }
     }
 }

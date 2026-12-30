@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 
 /// Pure geometric & gesture-commit math for continuous horizontal tab swiping
 /// and bottom-bar finger scrubbing across the main application tabs.
@@ -152,5 +153,195 @@ enum TabSwipeEngine: Sendable {
         }
         let rounded = Int(progress.rounded())
         return min(max(rounded, 0), tabCount - 1)
+    }
+}
+
+/// Deterministic post-slide interaction guard ("slide invincibility") that blocks accidental
+/// taps, toggles, or book opens while a horizontal tab swipe or tab-bar scrub is active
+/// and during a short cooldown window immediately after it settles.
+enum TabSwipeInvincibilityPolicy: Sendable {
+    /// Post-slide cooldown duration (240 ms) after horizontal dragging, deceleration,
+    /// or tab-bar scrubbing ends.
+    static let cooldownDuration: TimeInterval = 0.24
+
+    /// Returns whether page content interactions should be blocked right now.
+    ///
+    /// - Stationary taps (`lastSlideEndedAt == nil` with no active drag/deceleration/scrub)
+    ///   are never delayed (`false`).
+    /// - Active dragging, deceleration, or tab-bar scrubbing always blocks (`true`).
+    /// - After a slide or scrub ends, interactions stay blocked until `cooldown` seconds have
+    ///   elapsed (`0 <= now - lastSlideEndedAt < cooldown`).
+    /// - Non-finite values or negative elapsed time (`now < lastSlideEndedAt` from a clock
+    ///   anomaly) safely fail open (`false`) so the UI can never lock up.
+    static func isInteractionBlocked(
+        isDragging: Bool,
+        isDecelerating: Bool,
+        isScrubbing: Bool,
+        lastSlideEndedAt: TimeInterval?,
+        now: TimeInterval,
+        cooldown: TimeInterval = cooldownDuration
+    ) -> Bool {
+        if isDragging || isDecelerating || isScrubbing {
+            return true
+        }
+        return remainingCooldown(
+            lastSlideEndedAt: lastSlideEndedAt,
+            now: now,
+            cooldown: cooldown
+        ) > 0
+    }
+
+    /// Returns the remaining invincibility cooldown in seconds (`0` when no cooldown is active).
+    static func remainingCooldown(
+        lastSlideEndedAt: TimeInterval?,
+        now: TimeInterval,
+        cooldown: TimeInterval = cooldownDuration
+    ) -> TimeInterval {
+        guard
+            let lastSlideEndedAt,
+            lastSlideEndedAt.isFinite,
+            now.isFinite,
+            cooldown.isFinite,
+            cooldown > 0
+        else {
+            return 0
+        }
+
+        let deadline = lastSlideEndedAt + cooldown
+        guard deadline.isFinite, now >= lastSlideEndedAt, now < deadline else {
+            return 0
+        }
+
+        return deadline - now
+    }
+}
+
+/// Isolated 120 Hz observable channel for live horizontal tab-pager drag and bottom-bar scrub progress.
+///
+/// Updating `interactiveProgress` or `scrubProgress` notifies only views that read these properties
+/// (such as the floating glass tab pill) without invalidating `RootShellView.body` on every frame.
+@MainActor
+@Observable
+final class TabPagerLiveProgress {
+    var interactiveProgress: CGFloat?
+    var scrubProgress: CGFloat?
+    private(set) var pendingCommit: TabPagerPendingCommit? = nil
+    @ObservationIgnored private var pendingCommitEpoch: UInt64 = 0
+    @ObservationIgnored var onLiveScrubChanged: ((CGFloat?) -> Void)?
+
+    init(
+        interactiveProgress: CGFloat? = nil,
+        scrubProgress: CGFloat? = nil
+    ) {
+        self.interactiveProgress = interactiveProgress
+        self.scrubProgress = scrubProgress
+    }
+
+    func setScrubProgress(_ progress: CGFloat?) {
+        guard scrubProgress != progress else {
+            return
+        }
+        scrubProgress = progress
+        onLiveScrubChanged?(progress)
+    }
+
+    func commitPendingIndex(_ targetIndex: Int, previousSelectedIndex: Int) {
+        if targetIndex != previousSelectedIndex {
+            pendingCommitEpoch &+= 1
+            pendingCommit = TabPagerPendingCommit(
+                targetIndex: targetIndex,
+                previousSelectedIndex: previousSelectedIndex,
+                epoch: pendingCommitEpoch
+            )
+        } else if pendingCommit != nil {
+            pendingCommit = nil
+        }
+    }
+
+    func reconcileParentSelection(_ incomingSelectedIndex: Int) {
+        guard let pending = pendingCommit else {
+            return
+        }
+        switch TabPagerSelectionReconciler.reconcile(
+            incomingSelectedIndex: incomingSelectedIndex,
+            pendingCommit: pending
+        ) {
+        case .caughtUp, .overrideWithNewSelection:
+            pendingCommit = nil
+        case .ignoreStale:
+            break
+        }
+    }
+
+    func clearPendingCommit() {
+        if pendingCommit != nil {
+            pendingCommit = nil
+        }
+    }
+
+    func resolvedRestIndex(parentSelectedIndex: Int, tabCount: Int) -> Int {
+        guard tabCount > 0 else {
+            return 0
+        }
+        let clampedParent = min(max(parentSelectedIndex, 0), tabCount - 1)
+        if let pending = pendingCommit {
+            switch TabPagerSelectionReconciler.reconcile(
+                incomingSelectedIndex: clampedParent,
+                pendingCommit: pending
+            ) {
+            case .ignoreStale:
+                return min(max(pending.targetIndex, 0), tabCount - 1)
+            case .caughtUp, .overrideWithNewSelection:
+                return clampedParent
+            }
+        }
+        return clampedParent
+    }
+
+    func resolvedBubbleProgress(selectedIndex: Int, tabCount: Int) -> CGFloat {
+        guard tabCount > 0 else {
+            return 0
+        }
+        let restIndex = resolvedRestIndex(
+            parentSelectedIndex: selectedIndex,
+            tabCount: tabCount
+        )
+        let raw = scrubProgress ?? interactiveProgress ?? CGFloat(restIndex)
+        let finiteRaw = raw.isFinite ? raw : CGFloat(restIndex)
+        let maxIndex = CGFloat(max(0, tabCount - 1))
+        return min(max(finiteRaw, 0), maxIndex)
+    }
+}
+
+/// Tracks a user-initiated swipe commit waiting for the parent SwiftUI binding to propagate.
+struct TabPagerPendingCommit: Equatable, Sendable {
+    let targetIndex: Int
+    let previousSelectedIndex: Int
+    let epoch: UInt64
+}
+
+/// Outcome of reconciling an incoming parent `selectedIndex` against an active `TabPagerPendingCommit`.
+enum TabPagerPendingCommitResolution: Equatable, Sendable {
+    /// Parent binding caught up to `targetIndex`; clear the pending commit with no scroll jump.
+    case caughtUp
+    /// Parent binding delivered the stale `previousSelectedIndex`; ignore it to prevent rollback.
+    case ignoreStale
+    /// Parent binding delivered a different selection (e.g. direct tap); clear and scroll to it.
+    case overrideWithNewSelection
+}
+
+/// Pure state-reconciliation rules for eliminating stale-binding rollbacks in `TabPagerViewController`.
+enum TabPagerSelectionReconciler: Sendable {
+    static func reconcile(
+        incomingSelectedIndex: Int,
+        pendingCommit: TabPagerPendingCommit
+    ) -> TabPagerPendingCommitResolution {
+        if incomingSelectedIndex == pendingCommit.targetIndex {
+            return .caughtUp
+        }
+        if incomingSelectedIndex == pendingCommit.previousSelectedIndex {
+            return .ignoreStale
+        }
+        return .overrideWithNewSelection
     }
 }

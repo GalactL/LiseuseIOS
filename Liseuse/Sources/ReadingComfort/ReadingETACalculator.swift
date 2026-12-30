@@ -115,7 +115,63 @@ enum ReadingETACalculator {
     private static let minObservedPDFPages: Int = 2
 
     static func wordCount(inPlainText text: String) -> Int {
-        text.split(whereSeparator: \.isWhitespace).count
+        var count = 0
+        var inWord = false
+        for scalar in text.unicodeScalars {
+            let isSpace: Bool
+            if scalar.isASCII {
+                let v = scalar.value
+                isSpace = v == 0x20 || (v >= 0x09 && v <= 0x0D)
+            } else {
+                isSpace = scalar.properties.isWhitespace
+            }
+            if isSpace {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                count += 1
+            }
+        }
+        return count
+    }
+
+    static func sortedPDFChapterPageIndices(
+        from outlineItems: [ReaderOutlineItem],
+        pageCount: Int
+    ) -> [Int] {
+        guard pageCount >= 2, !outlineItems.isEmpty else {
+            return []
+        }
+
+        var seenPages = Set<Int>()
+        var pageIndices: [Int] = []
+        pageIndices.reserveCapacity(outlineItems.count)
+
+        for item in outlineItems {
+            guard case let .pdfPage(pageIndex) = item.destination,
+                  pageIndex >= 0,
+                  pageIndex < pageCount,
+                  seenPages.insert(pageIndex).inserted else {
+                continue
+            }
+            pageIndices.append(pageIndex)
+        }
+
+        guard pageIndices.count >= 2 else {
+            return []
+        }
+        pageIndices.sort()
+        return pageIndices
+    }
+
+    static func prefixWordCounts(for chapterWordCounts: [Int]) -> [Int] {
+        var prefix = Array(repeating: 0, count: chapterWordCounts.count + 1)
+        var runningTotal = 0
+        for (index, count) in chapterWordCounts.enumerated() {
+            runningTotal += max(0, count)
+            prefix[index + 1] = runningTotal
+        }
+        return prefix
     }
 
     static func estimateEPUB(
@@ -123,11 +179,20 @@ enum ReadingETACalculator {
         currentChapterIndex: Int,
         chapterProgressFraction: Double,
         recentSessions: [ReadingSession],
-        book: Book
+        book: Book,
+        prefixWordCounts: [Int]? = nil
     ) -> ReadingETAEstimate {
-        let sanitizedCounts = chapterWordCounts.map { max(0, $0) }
-        let totalBookWords = sanitizedCounts.reduce(0, +)
-        guard !sanitizedCounts.isEmpty, totalBookWords > 0 else {
+        let chapterCount = chapterWordCounts.count
+        let usePrefixSums = prefixWordCounts?.count == chapterCount + 1
+
+        let totalBookWords: Int
+        if usePrefixSums, let prefixWordCounts {
+            totalBookWords = max(0, prefixWordCounts[chapterCount])
+        } else {
+            totalBookWords = chapterWordCounts.reduce(0) { $0 + max(0, $1) }
+        }
+
+        guard chapterCount > 0, totalBookWords > 0 else {
             return ReadingETAEstimate(
                 chapterRemainingSeconds: nil,
                 bookRemainingSeconds: nil,
@@ -136,11 +201,32 @@ enum ReadingETACalculator {
             )
         }
 
-        let clampedChapter = min(max(currentChapterIndex, 0), sanitizedCounts.count - 1)
+        let clampedChapter = min(max(currentChapterIndex, 0), chapterCount - 1)
         let clampedFraction = clampProgress(chapterProgressFraction)
 
-        let wordsReadBeforeCurrent = sanitizedCounts.prefix(clampedChapter).reduce(0, +)
-        let currentChapterWords = sanitizedCounts[clampedChapter]
+        let wordsReadBeforeCurrent: Int
+        let currentChapterWords: Int
+        let remainingSubsequentWords: Int
+        if usePrefixSums, let prefixWordCounts {
+            wordsReadBeforeCurrent = max(0, prefixWordCounts[clampedChapter])
+            currentChapterWords = max(0, chapterWordCounts[clampedChapter])
+            remainingSubsequentWords = max(0, totalBookWords - prefixWordCounts[clampedChapter + 1])
+        } else {
+            var before = 0
+            for idx in 0..<clampedChapter {
+                before += max(0, chapterWordCounts[idx])
+            }
+            wordsReadBeforeCurrent = before
+            currentChapterWords = max(0, chapterWordCounts[clampedChapter])
+            var after = 0
+            if clampedChapter + 1 < chapterCount {
+                for idx in (clampedChapter + 1)..<chapterCount {
+                    after += max(0, chapterWordCounts[idx])
+                }
+            }
+            remainingSubsequentWords = after
+        }
+
         let wordsReadInCurrent = Double(currentChapterWords) * clampedFraction
         let totalWordsRead = Double(wordsReadBeforeCurrent) + wordsReadInCurrent
 
@@ -161,12 +247,6 @@ enum ReadingETACalculator {
         }
 
         let remainingChapterWords = max(0.0, Double(currentChapterWords) * (1.0 - clampedFraction))
-        let remainingSubsequentWords: Int
-        if clampedChapter + 1 < sanitizedCounts.count {
-            remainingSubsequentWords = sanitizedCounts[(clampedChapter + 1)...].reduce(0, +)
-        } else {
-            remainingSubsequentWords = 0
-        }
         let remainingBookWords = remainingChapterWords + Double(remainingSubsequentWords)
 
         let chapterRemainingSeconds = (remainingChapterWords / effectiveWPM) * 60.0
@@ -184,6 +264,7 @@ enum ReadingETACalculator {
         currentPageIndex: Int,
         pageCount: Int,
         outlineItems: [ReaderOutlineItem],
+        sortedChapterPageIndices: [Int]? = nil,
         recentSessions: [ReadingSession],
         book: Book
     ) -> ReadingETAEstimate {
@@ -217,16 +298,12 @@ enum ReadingETACalculator {
         let bookRemainingPages = max(0, pageCount - 1 - clampedPageIndex)
         let bookRemainingSeconds = Double(bookRemainingPages) * effectiveSPP
 
-        let segments = ChapterScrubberSegment.forPDF(
-            outlineItems: outlineItems,
-            pageCount: pageCount
-        )
+        let chapterPageIndices = sortedChapterPageIndices
+            ?? sortedPDFChapterPageIndices(from: outlineItems, pageCount: pageCount)
         let chapterRemainingSeconds: TimeInterval?
-        if segments.count >= 2 {
-            let nextChapterStartPage = segments
-                .compactMap(\.targetPageIndex)
-                .filter { $0 > clampedPageIndex }
-                .min() ?? (pageCount - 1)
+        if chapterPageIndices.count >= 2 {
+            let nextChapterStartPage = chapterPageIndices.first(where: { $0 > clampedPageIndex })
+                ?? (pageCount - 1)
             let chapterRemainingPages = max(0, nextChapterStartPage - clampedPageIndex)
             chapterRemainingSeconds = Double(chapterRemainingPages) * effectiveSPP
         } else {

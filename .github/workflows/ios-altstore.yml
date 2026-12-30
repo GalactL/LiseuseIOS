@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Test Simulator & Build Unsigned AltStore IPA
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: read
     defaults:
@@ -28,7 +28,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure Xcode 16+ is selected
+      - name: Ensure Xcode 26+ is selected
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -52,41 +52,41 @@ jobs:
           )
           current_ver = parse_xcode_version(current.stdout) if current.returncode == 0 else ()
 
-          if not current_ver or current_ver[0] < 16:
-              candidates = []
-              discovered = []
-              for app_str in sorted(glob.glob("/Applications/Xcode*.app")):
-                  app_path = Path(app_str)
-                  plist_path = app_path / "Contents" / "Info.plist"
-                  ver = ()
-                  if plist_path.is_file():
-                      try:
-                          with plist_path.open("rb") as f:
-                              info = plistlib.load(f)
-                          short_ver = str(info.get("CFBundleShortVersionString", "")).strip()
-                          if short_ver:
-                              ver = tuple(int(part) for part in re.findall(r"\d+", short_ver))
-                      except Exception:
-                          ver = ()
-                  discovered.append((app_str, ver))
-                  if ver and ver[0] >= 16:
-                      candidates.append((ver, app_str))
+          candidates = []
+          discovered = []
+          for app_str in sorted(glob.glob("/Applications/Xcode*.app")):
+              app_path = Path(app_str)
+              plist_path = app_path / "Contents" / "Info.plist"
+              ver = ()
+              if plist_path.is_file():
+                  try:
+                      with plist_path.open("rb") as f:
+                          info = plistlib.load(f)
+                      short_ver = str(info.get("CFBundleShortVersionString", "")).strip()
+                      if short_ver:
+                          ver = tuple(int(part) for part in re.findall(r"\d+", short_ver))
+                  except Exception:
+                      ver = ()
+              discovered.append((app_str, ver))
+              if ver and ver[0] >= 26:
+                  candidates.append((ver, app_str))
 
-              if not candidates:
-                  print(
-                      "ERROR: No Xcode 16+ installation found on runner. "
-                      f"Current: {current.stdout.strip()!r}. "
-                      f"Available /Applications/Xcode*.app: {discovered}",
-                      file=sys.stderr,
-                  )
-                  sys.exit(1)
-
+          if candidates:
               candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
               selected_ver, selected_app = candidates[0]
-              dev_dir = f"{selected_app}/Contents/Developer"
-              version_str = ".".join(str(part) for part in selected_ver)
-              print(f"Switching Xcode to {selected_app} (version {version_str})")
-              subprocess.run(["sudo", "xcode-select", "-s", dev_dir], check=True)
+              if not current_ver or current_ver[0] < 26 or selected_ver > current_ver:
+                  dev_dir = f"{selected_app}/Contents/Developer"
+                  version_str = ".".join(str(part) for part in selected_ver)
+                  print(f"Switching Xcode to {selected_app} (version {version_str})")
+                  subprocess.run(["sudo", "xcode-select", "-s", dev_dir], check=True)
+          elif not current_ver or current_ver[0] < 26:
+              print(
+                  "ERROR: No Xcode 26+ installation found on runner. "
+                  f"Current: {current.stdout.strip()!r}. "
+                  f"Available /Applications/Xcode*.app: {discovered}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
           subprocess.run(["xcodebuild", "-version"], check=True)
           PY

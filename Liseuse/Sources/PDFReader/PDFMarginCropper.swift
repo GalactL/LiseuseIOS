@@ -1,8 +1,16 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 final class PDFMarginCropper: @unchecked Sendable {
+    enum CachedCropResult: Equatable, Sendable {
+        case hit(CGRect?)
+        case miss
+    }
+
     static let maxAnalysisWidth: Int = 240
     static let whiteLuminanceThreshold: UInt8 = 245
     static let breathingMarginFraction: CGFloat = 0.02
@@ -19,6 +27,7 @@ final class PDFMarginCropper: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [Int: CacheEntry] = [:]
     private var cacheOrder: [Int] = []
+    private var memoryWarningObserver: NSObjectProtocol?
 
     internal var cachedEntryCount: Int {
         lock.lock()
@@ -26,13 +35,39 @@ final class PDFMarginCropper: @unchecked Sendable {
         return cache.count
     }
 
-    init() {}
+    init() {
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearCache()
+        }
+        #endif
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
 
     func clearCache() {
         lock.lock()
         cache.removeAll()
         cacheOrder.removeAll()
         lock.unlock()
+    }
+
+    /// O(1) synchronous cache lookup for `pageIndex` that never performs pixel rendering.
+    func cachedCropRect(forPageIndex pageIndex: Int) -> CachedCropResult {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = cache[pageIndex] {
+            return .hit(entry.cropRect)
+        }
+        return .miss
     }
 
     /// Analyzes a top-down 8-bit grayscale bitmap buffer (`row = 0` at top, `row = height - 1` at bottom)
@@ -129,6 +164,24 @@ final class PDFMarginCropper: @unchecked Sendable {
         }
 
         let computed = computeCropRect(for: page)
+        storeCacheEntry(CacheEntry(cropRect: computed), for: pageIndex)
+        return computed
+    }
+
+    /// Computes or retrieves the cached white-margin crop rectangle for an isolated `CGPDFPage`
+    /// in `mediaBox` PDF coordinates, safe to call off the main actor.
+    func cropRect(for cgPage: CGPDFPage, pageIndex: Int) -> CGRect? {
+        if let cached = cachedEntry(for: pageIndex) {
+            return cached.cropRect
+        }
+
+        let mediaBox = cgPage.getBoxRect(.mediaBox).standardized
+        guard mediaBox.width > 0, mediaBox.height > 0 else {
+            storeCacheEntry(CacheEntry(cropRect: nil), for: pageIndex)
+            return nil
+        }
+
+        let computed = computeCropRectFromCGPDFPage(cgPage, mediaBox: mediaBox)
         storeCacheEntry(CacheEntry(cropRect: computed), for: pageIndex)
         return computed
     }

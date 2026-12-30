@@ -396,6 +396,188 @@ final class ReadingStatisticsTests: XCTestCase {
         XCTAssertEqual(ReadingDurationFormatter.formatStreak(7), "7 jours")
     }
 
+    // MARK: - 4. Summary Equality Stability for Memoization
+
+    func testStatisticsSummaryEqualityIgnoresUnrelatedBookProgressChangesAndReflectsRenames() {
+        let calendar = makeCalendar()
+        let refDate = makeDate(year: 2025, month: 4, day: 10, hour: 15, calendar: calendar)
+        var book = Book(
+            title: "Essai Initial",
+            author: "Camille",
+            sha256: String(repeating: "c", count: 64),
+            fileSizeBytes: 1_024,
+            format: .pdf,
+            pageCount: 120,
+            currentPageIndex: 5
+        )
+        let sessions = [
+            makeSession(bookID: book.id, date: refDate, seconds: 600)
+        ]
+
+        let initialSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+
+        // Page turns and lastOpenedAt updates do not alter the memoized summary value
+        book.currentPageIndex = 42
+        book.lastOpenedAt = refDate.addingTimeInterval(30)
+        let afterPageTurnSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+        XCTAssertEqual(afterPageTurnSummary, initialSummary)
+
+        // Book rename produces an unequal summary so StatisticsView refreshes
+        book.title = "Essai Renommé"
+        let afterRenameSummary = ReadingStatisticsCalculator.summarize(
+            sessions: sessions,
+            books: [book],
+            referenceDate: refDate,
+            calendar: calendar
+        )
+        XCTAssertNotEqual(afterRenameSummary, initialSummary)
+        XCTAssertEqual(afterRenameSummary.perBookStats.first?.title, "Essai Renommé")
+    }
+
+    func testStatisticsBookMetadataSnapshotIgnoresReadingProgressAndDetectsMetadataChanges() {
+        let baseDate = Date(timeIntervalSince1970: 1_745_000_000)
+        var book = Book(
+            title: "Roman d'Origine",
+            author: "Camille",
+            sha256: String(repeating: "d", count: 64),
+            fileSizeBytes: 2_048,
+            format: .epub,
+            pageCount: 20,
+            currentPageIndex: 1,
+            chapterProgressFraction: 0.1,
+            status: .toRead,
+            lastOpenedAt: baseDate
+        )
+        let secondBook = Book(
+            title: "Autre Livre",
+            author: "Laurent",
+            sha256: String(repeating: "e", count: 64),
+            fileSizeBytes: 1_024,
+            format: .pdf,
+            pageCount: 50
+        )
+
+        let baseline = StatisticsBookMetadataSnapshot.make(from: [book])
+
+        // Reading progress and session metadata changes must not alter the snapshot
+        book.currentPageIndex = 12
+        book.chapterProgressFraction = 0.85
+        book.lastOpenedAt = baseDate.addingTimeInterval(120)
+        book.status = .reading
+        XCTAssertEqual(StatisticsBookMetadataSnapshot.make(from: [book]), baseline)
+
+        book.status = .finished
+        XCTAssertEqual(StatisticsBookMetadataSnapshot.make(from: [book]), baseline)
+
+        // Title change is detected
+        var renamedTitleBook = book
+        renamedTitleBook.title = "Roman Renommé"
+        XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: [renamedTitleBook]), baseline)
+
+        // Author change is detected
+        var renamedAuthorBook = book
+        renamedAuthorBook.author = "Nouvel Auteur"
+        XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: [renamedAuthorBook]), baseline)
+
+        var clearedAuthorBook = book
+        clearedAuthorBook.author = nil
+        XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: [clearedAuthorBook]), baseline)
+
+        // Book list membership change (addition / removal) is detected
+        XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: [book, secondBook]), baseline)
+        XCTAssertNotEqual(StatisticsBookMetadataSnapshot.make(from: []), baseline)
+    }
+
+    @MainActor
+    func testSessionTrackerStopsHeartbeatWhenPausedForInactivityAndRestartsOnActivity() {
+        let bookID = UUID()
+        var currentTime = Date(timeIntervalSince1970: 1_745_100_000)
+
+        let tracker = ReadingSessionTracker(
+            bookID: bookID,
+            inactivityTimeout: 120.0,
+            enableHeartbeat: true,
+            nowProvider: { currentTime },
+            persistSession: { _, _, _, _ in }
+        )
+        defer { tracker.stopAndFlush() }
+
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+
+        tracker.start()
+        XCTAssertTrue(tracker.isTracking)
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Still active before inactivity cutoff -> heartbeat keeps running
+        currentTime = currentTime.addingTimeInterval(60)
+        tracker.evaluateInactivity()
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Past inactivity cutoff -> pauses and stops 15s heartbeat timer to save battery
+        currentTime = currentTime.addingTimeInterval(120)
+        tracker.evaluateInactivity()
+        XCTAssertTrue(tracker.isPausedForInactivity)
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+
+        // New user activity resumes tracking and cleanly restarts the heartbeat timer
+        currentTime = currentTime.addingTimeInterval(30)
+        tracker.registerActivity()
+        XCTAssertFalse(tracker.isPausedForInactivity)
+        XCTAssertTrue(tracker.isHeartbeatRunning)
+
+        // Stopping cancels the heartbeat timer
+        tracker.stopAndFlush()
+        XCTAssertFalse(tracker.isHeartbeatRunning)
+    }
+
+    @MainActor
+    func testBookMetadataRevisionIgnoresReadingProgressAndBumpsOnMetadataChanges() throws {
+        let store = makeStore()
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 10, title: "Revision Test"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let baselineRevision = store.bookMetadataRevision
+
+        // Reading progress and status mutations must not bump bookMetadataRevision
+        store.markBookOpened(id: book.id)
+        store.savePDFReadingState(
+            bookID: book.id,
+            currentPageIndex: 3,
+            preferredTheme: .sepia,
+            autoCropMargins: true,
+            didAdvancePosition: true
+        )
+        store.toggleFavorite(id: book.id)
+        store.setStatus(.paused, for: book.id)
+        store.updateProgress(for: book.id, pageIndex: 4)
+        XCTAssertEqual(store.bookMetadataRevision, baselineRevision)
+
+        // Metadata rename bumps bookMetadataRevision
+        store.renameBook(id: book.id, title: "Revision Renommée", author: "Auteur")
+        let afterRenameRevision = store.bookMetadataRevision
+        XCTAssertNotEqual(afterRenameRevision, baselineRevision)
+
+        // Deleting book bumps bookMetadataRevision
+        store.deleteBook(id: book.id)
+        XCTAssertNotEqual(store.bookMetadataRevision, afterRenameRevision)
+    }
+
     // MARK: - Helpers
 
     private func makeSession(bookID: UUID, date: Date, seconds: TimeInterval) -> ReadingSession {

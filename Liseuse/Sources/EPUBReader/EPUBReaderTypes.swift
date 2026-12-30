@@ -218,6 +218,28 @@ struct EPUBReadingMetrics: Equatable, Sendable {
         return "Chapitre \(chapterIndex + 1) / \(chapterCount)"
     }
 
+    var sectionDisplayTitle: String {
+        if let trimmed = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmed.isEmpty {
+            return trimmed
+        }
+        guard chapterCount > 0 else {
+            return "Section 0 / 0"
+        }
+        return "Section \(chapterIndex + 1) / \(chapterCount)"
+    }
+
+    var compactFooterLabel: String {
+        if let trimmed = chapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmed.isEmpty {
+            return trimmed
+        }
+        guard chapterCount > 0 else {
+            return "Section 0"
+        }
+        return "Section \(chapterIndex + 1)"
+    }
+
     var chapterPageText: String {
         "Page \(currentPageInChapter + 1) / \(totalPagesInChapter)"
     }

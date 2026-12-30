@@ -13,14 +13,13 @@ struct WebSourcesView: View {
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var activeBrowserSource: WebSource? = nil
+    @State private var hasCheckedInitialLoad: Bool = false
 
     init(
         store: WebSourcesStore,
-        onOpenSettings: (() -> Void)? = nil,
         scrollToTopTrigger: Int = 0
     ) {
         self._store = Bindable(wrappedValue: store)
-        _ = onOpenSettings
         self.scrollToTopTrigger = scrollToTopTrigger
     }
 
@@ -41,57 +40,60 @@ struct WebSourcesView: View {
     }
 
     var body: some View {
-        ZStack {
-            LiquidGlassCanvasBackground(palette: palette)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("scroll-top-anchor")
 
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("scroll-top-anchor")
-
-                        VStack(alignment: .leading, spacing: 20) {
-                            if store.isKeyMismatch {
-                                keyMismatchCard
-                            }
-
-                            if let status = store.statusMessage,
-                               let importedBook = store.lastImportedBook {
-                                importSuccessBanner(message: status, book: importedBook)
-                            }
-
-                            if let errorMessage = store.errorMessage, !store.isKeyMismatch {
-                                errorBanner(message: errorMessage)
-                            }
-
-                            directImportCard
-
-                            if store.isInternetArchiveEnabled {
-                                internetArchiveCard
-                            }
-
-                            authorizedSourcesCard
+                    VStack(alignment: .leading, spacing: 20) {
+                        if store.isKeyMismatch {
+                            keyMismatchCard
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 20)
-                        .padding(.bottom, tabBarScrollClearance)
-                        .frame(maxWidth: 680)
-                        .frame(maxWidth: .infinity)
+
+                        if let status = store.statusMessage,
+                           let importedBook = store.lastImportedBook {
+                            importSuccessBanner(message: status, book: importedBook)
+                        }
+
+                        if let errorMessage = store.errorMessage, !store.isKeyMismatch {
+                            errorBanner(message: errorMessage)
+                        }
+
+                        directImportCard
+
+                        if store.isInternetArchiveEnabled {
+                            internetArchiveCard
+                        }
+
+                        authorizedSourcesCard
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, tabBarScrollClearance)
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
                 }
-                .onChange(of: scrollToTopTrigger) { _, _ in
-                    if reduceMotion {
+            }
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .background(Color.clear)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: scrollToTopTrigger) { _, _ in
+                if reduceMotion {
+                    scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
+                } else {
+                    withAnimation(.easeOut(duration: 0.28)) {
                         scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.28)) {
-                            scrollProxy.scrollTo("scroll-top-anchor", anchor: .top)
-                        }
                     }
                 }
             }
         }
+        .background(Color.clear)
+        .containerBackground(.clear, for: .navigation)
         .navigationTitle(AppSection.sources.title)
+        .navigationBarTitleDisplayMode(.inline)
         .liquidGlassScrollHeader(palette: palette)
         .navigationDestination(for: WebSourcesNavigationRoute.self) { route in
             switch route {
@@ -100,7 +102,12 @@ struct WebSourcesView: View {
             }
         }
         .onAppear {
-            store.reload()
+            if !hasCheckedInitialLoad {
+                hasCheckedInitialLoad = true
+                if store.webSources.isEmpty && !store.isKeyMismatch {
+                    store.reload()
+                }
+            }
         }
         .fullScreenCover(item: $activeBrowserSource) { source in
             SandboxedWebBrowserView(source: source, store: store)
@@ -178,7 +185,7 @@ struct WebSourcesView: View {
             .accessibilityLabel("Fermer la confirmation d'import")
         }
         .padding(14)
-        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
     }
 
     private func errorBanner(message: String) -> some View {
@@ -207,7 +214,7 @@ struct WebSourcesView: View {
             .accessibilityLabel("Fermer le message d'erreur")
         }
         .padding(14)
-        .liquidGlassSurface(.elevated, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
         .overlay(
             RoundedRectangle(cornerRadius: LiquidGlassRadii.sectionCard, style: .continuous)
                 .stroke(palette.destructive.opacity(0.40), lineWidth: 1)

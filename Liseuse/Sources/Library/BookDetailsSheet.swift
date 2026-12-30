@@ -110,7 +110,7 @@ struct BookDetailsSheet: View {
         let total = max(1, liveBook.pageCount)
         switch liveBook.format {
         case .epub:
-            let unit = total == 1 ? "1 chapitre" : "\(total) chapitres"
+            let unit = total == 1 ? "1 section" : "\(total) sections"
             return "EPUB · \(unit) · \(progressPercentageText)"
         case .pdf:
             let unit = total == 1 ? "1 page" : "\(total) pages"
@@ -123,7 +123,7 @@ struct BookDetailsSheet: View {
         switch liveBook.format {
         case .epub:
             let current = min(max(liveBook.currentChapterIndex + 1, 1), total)
-            return "Chapitre \(current) sur \(total)"
+            return "Section \(current) sur \(total)"
         case .pdf:
             let current = min(max(liveBook.currentPageIndex + 1, 1), total)
             return "Page \(current) sur \(total)"
@@ -233,8 +233,8 @@ struct BookDetailsSheet: View {
                     .ignoresSafeArea()
             } else {
                 ZStack {
-                    Rectangle().fill(.regularMaterial)
-                    readerPalette.sheetTint
+                    Rectangle().fill(.ultraThinMaterial)
+                    readerPalette.cardTint
                 }
                 .ignoresSafeArea()
             }
@@ -244,8 +244,8 @@ struct BookDetailsSheet: View {
                     .ignoresSafeArea()
             } else {
                 ZStack {
-                    Rectangle().fill(.regularMaterial)
-                    appPalette.glassElevatedTint
+                    Rectangle().fill(.ultraThinMaterial)
+                    appPalette.glassTint
                 }
                 .ignoresSafeArea()
             }
@@ -296,7 +296,7 @@ struct BookDetailsSheet: View {
         HStack(alignment: .top, spacing: 16) {
             BookCoverView(
                 book: liveBook,
-                thumbnailData: store.thumbnailData(for: liveBook.id),
+                store: store,
                 isCompact: true,
                 showBadges: false
             )

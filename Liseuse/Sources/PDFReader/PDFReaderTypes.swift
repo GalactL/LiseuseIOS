@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 extension PageTransitionStyle {
     var displayName: String {
@@ -45,11 +46,13 @@ extension PDFTouchZone {
         containerWidth: CGFloat,
         isZoomed: Bool
     ) -> ReaderTapAction {
-        guard !isZoomed else { return .none }
         switch resolve(tapX: tapX, containerWidth: containerWidth) {
-        case .previousPage: return .previousPage
-        case .nextPage: return .nextPage
-        case .toggleHUD: return .none
+        case .toggleHUD:
+            return .toggleHUD
+        case .previousPage:
+            return isZoomed ? .none : .previousPage
+        case .nextPage:
+            return isZoomed ? .none : .nextPage
         }
     }
 
@@ -169,5 +172,34 @@ struct PDFReadingMetrics: Equatable, Sendable {
             return .reading
         }
         return .toRead
+    }
+}
+
+/// Subtle one-time floating pill shown on first reader open explaining the center-tap HUD gesture.
+/// Strictly non-interactive so it never intercepts page turns or HUD toggles.
+struct ReaderCenterTapHintPill: View {
+    static let hintText = "Touchez le centre pour afficher les menus"
+
+    let glass: ReaderGlassPalette
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "hand.tap")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(glass.accentText)
+                .accessibilityHidden(true)
+
+            Text(Self.hintText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(glass.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .readerGlassCapsule(.hud, palette: glass)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.hintText)
     }
 }

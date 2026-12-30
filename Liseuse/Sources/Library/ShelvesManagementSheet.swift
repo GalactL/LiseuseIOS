@@ -26,8 +26,16 @@ struct ShelvesManagementSheet: View {
             ?? reduceTransparency
     }
 
-    private var rowBackgroundColor: Color {
-        isReducedGlass ? palette.reducedTransparencyCardBg : palette.glassTint
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isReducedGlass {
+            palette.reducedTransparencyCardBg
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.glassTint
+            }
+        }
     }
 
     private var canCreateShelf: Bool {
@@ -113,7 +121,7 @@ struct ShelvesManagementSheet: View {
                         Text("Nouvelle étagère")
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .listRowBackground(rowBackgroundColor)
+                    .listRowBackground(rowBackground)
                     .listRowSeparatorTint(palette.hairline)
 
                     Section {
@@ -139,13 +147,16 @@ struct ShelvesManagementSheet: View {
                         Text("Vos étagères")
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .listRowBackground(rowBackgroundColor)
+                    .listRowBackground(rowBackground)
                     .listRowSeparatorTint(palette.hairline)
                 }
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("Étagères")
             .navigationBarTitleDisplayMode(.inline)
+            .liquidGlassScrollHeader(palette: palette)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") {

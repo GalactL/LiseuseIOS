@@ -352,8 +352,8 @@ final class LiseuseScreenshotTests: XCTestCase {
     }
 
     @MainActor
-    private func doubleTapCenter(of app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+    private func tapCenter(of app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     @MainActor
@@ -363,7 +363,7 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
         for _ in 0..<3 {
-            doubleTapCenter(of: app)
+            tapCenter(of: app)
             if settingsButton.waitForExistence(timeout: 4) {
                 return
             }
@@ -383,14 +383,14 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
 
-        doubleTapCenter(of: app)
+        tapCenter(of: app)
         let firstDeadline = Date().addingTimeInterval(1.5)
         while settingsButton.exists && Date() < firstDeadline {
             pause(0.15)
         }
 
         if settingsButton.exists {
-            doubleTapCenter(of: app)
+            tapCenter(of: app)
             let retryDeadline = Date().addingTimeInterval(2.5)
             while settingsButton.exists && Date() < retryDeadline {
                 pause(0.15)
@@ -405,7 +405,7 @@ final class LiseuseScreenshotTests: XCTestCase {
             return
         }
         for _ in 0..<3 {
-            doubleTapCenter(of: app)
+            tapCenter(of: app)
             if autoCropButton.waitForExistence(timeout: 4) {
                 return
             }

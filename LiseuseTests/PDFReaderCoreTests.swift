@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+import UIKit
 import XCTest
 @testable import Liseuse
 
@@ -86,22 +87,22 @@ final class PDFReaderCoreTests: XCTestCase {
     func testSingleAndDoubleTapActionResolution() {
         let width: CGFloat = 400
 
-        // Unzoomed single-tap: left/right turn pages, center is strictly a no-op
+        // Unzoomed single-tap: left/right turn pages, center toggles HUD
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 40, containerWidth: width, isZoomed: false),
             .previousPage
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 100, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 300, containerWidth: width, isZoomed: false),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 360, containerWidth: width, isZoomed: false),
@@ -109,17 +110,17 @@ final class PDFReaderCoreTests: XCTestCase {
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 50, containerWidth: 0, isZoomed: false),
-            .none
+            .toggleHUD
         )
 
-        // Zoomed single-tap: all zones are no-ops
+        // Zoomed single-tap: edges are no-ops, center still toggles HUD
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 20, containerWidth: width, isZoomed: true),
             .none
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 200, containerWidth: width, isZoomed: true),
-            .none
+            .toggleHUD
         )
         XCTAssertEqual(
             PDFTouchZone.resolveSingleTapAction(tapX: 380, containerWidth: width, isZoomed: true),
@@ -526,25 +527,29 @@ final class PDFReaderCoreTests: XCTestCase {
         state.goToPage(2)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Single-tap center is a strict no-op when unzoomed
-        state.handleTap(at: 200, containerWidth: 400)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        XCTAssertFalse(state.isHUDVisible)
-
-        // Double-tap toggles HUD when unzoomed
+        // Single-tap center toggles HUD immediately when unzoomed
         let hintSuiteName = "com.galactl.liseuse.tests.pdf-double-tap-hint.\(UUID().uuidString)"
         let hintDefaults = try XCTUnwrap(UserDefaults(suiteName: hintSuiteName))
         defer { hintDefaults.removePersistentDomain(forName: hintSuiteName) }
         let displayPrefs = ReadingDisplayPreferencesStore(userDefaults: hintDefaults)
         XCTAssertTrue(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
 
-        state.handleDoubleTap()
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertFalse(displayPrefs.shouldShowDoubleTapHint(isScreenshotMode: false, isHUDVisible: state.isHUDVisible))
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Double-tap also toggles HUD when unzoomed
+        state.handleDoubleTap()
+        XCTAssertTrue(state.isHUDVisible)
         state.handleDoubleTap()
         XCTAssertFalse(state.isHUDVisible)
 
-        // While zoomed, all single-taps (left, center, right) are no-ops
+        // While zoomed, left/right edge single-taps are no-ops, but center single-tap still toggles HUD
         state.isZoomed = true
         state.handleTap(at: 20, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -553,6 +558,10 @@ final class PDFReaderCoreTests: XCTestCase {
         state.handleTap(at: 380, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
+
+        state.handleTap(at: 200, containerWidth: 400)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
 
         state.handleTap(at: 200, containerWidth: 400)
         XCTAssertEqual(state.currentPageIndex, 2)
@@ -764,12 +773,14 @@ final class PDFReaderCoreTests: XCTestCase {
 
     @MainActor
     func testFastTapConstantsAndSnappyPDFTransitionDurations() {
-        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(FastReaderTapConstants.doubleTapWindow, 0.25, accuracy: 0.0001)
         XCTAssertEqual(FastReaderTapConstants.maxDoubleTapDistance, 44, accuracy: 0.0001)
-        XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.18, accuracy: 0.0001)
-        XCTAssertLessThanOrEqual(PDFPageCanvasView.curlTransitionDuration, 0.18)
-        XCTAssertGreaterThan(PDFPageCanvasView.slideTransitionDuration, 0.0)
-        XCTAssertLessThanOrEqual(PDFPageCanvasView.slideTransitionDuration, 0.18)
+        XCTAssertEqual(PDFPageCanvasView.curlTransitionDuration, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(PDFPageCanvasView.slideTransitionDuration, 0.09, accuracy: 0.0001)
+        XCTAssertEqual(
+            ReaderCenterTapHintPill.hintText,
+            "Touchez le centre pour afficher les menus"
+        )
     }
 
     @MainActor
@@ -778,7 +789,7 @@ final class PDFReaderCoreTests: XCTestCase {
         let store = makeStore(keyStore: keyStore)
         let book = try XCTUnwrap(
             store.importData(
-                PDFTestFixture.makeValidPDF(pageCount: 5, title: "Tap Rapide PDF"),
+                PDFTestFixture.makeValidPDF(pageCount: 6, title: "Tap Rapide PDF"),
                 fileExtension: "pdf"
             )
         )
@@ -819,64 +830,781 @@ final class PDFReaderCoreTests: XCTestCase {
             }
         }
 
-        // Double-tap on left edge (x = 1) toggles HUD cleanly without turning a page
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.10)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        XCTAssertFalse(state.isHUDVisible)
-
-        dispatchTap(CGPoint(x: 1, y: 0))
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        scheduler.advance(by: 0.25)
-        XCTAssertTrue(state.isHUDVisible)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        // Single-tap on left edge turns previous page after 150 ms and hides HUD
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.14)
-        XCTAssertEqual(state.currentPageIndex, 2)
-        scheduler.advance(by: 0.01)
-        XCTAssertEqual(state.currentPageIndex, 1)
-        XCTAssertFalse(state.isHUDVisible)
-
-        // Single-tap on right edge turns next page after 150 ms
+        // Rapid consecutive right-edge taps advance immediately at 0 ms (never hijacked as HUD)
         dispatchTap(CGPoint(x: 360, y: 200))
-        scheduler.advance(by: 0.15)
-        XCTAssertEqual(state.currentPageIndex, 2)
-
-        // Single-tap center is a strict no-op
-        dispatchTap(CGPoint(x: 200, y: 200))
-        scheduler.advance(by: 0.15)
-        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertEqual(state.currentPageIndex, 3)
         XCTAssertFalse(state.isHUDVisible)
 
-        // Zoomed PDF: single-tap on left/right edges is suppressed, double-tap still toggles HUD
+        scheduler.advance(by: 0.05)
+        dispatchTap(CGPoint(x: 360, y: 200))
+        XCTAssertEqual(state.currentPageIndex, 4)
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Rapid consecutive left-edge taps turn backward immediately at 0 ms
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertEqual(state.currentPageIndex, 3)
+        scheduler.advance(by: 0.05)
+        dispatchTap(CGPoint(x: 1, y: 0))
+        XCTAssertEqual(state.currentPageIndex, 2)
+
+        // Single-tap center toggles HUD immediately (0 ms) and absorbs rapid 2nd tap within 250 ms
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertTrue(state.isHUDVisible)
+
+        scheduler.advance(by: 0.14)
+        dispatchTap(CGPoint(x: 204, y: 204))
+        XCTAssertTrue(state.isHUDVisible)
+
+        // Second center tap > 250 ms closes HUD
+        scheduler.advance(by: 0.26)
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertFalse(state.isHUDVisible)
+
+        // Zoomed PDF: left/right edge taps return .none immediately, center tap still toggles HUD
         state.isZoomed = true
         dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.15)
+        dispatchTap(CGPoint(x: 1, y: 0))
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
         dispatchTap(CGPoint(x: 380, y: 200))
-        scheduler.advance(by: 0.15)
         XCTAssertEqual(state.currentPageIndex, 2)
         XCTAssertFalse(state.isHUDVisible)
 
-        dispatchTap(CGPoint(x: 1, y: 0))
-        scheduler.advance(by: 0.09)
-        dispatchTap(CGPoint(x: 1, y: 0))
+        // Center single-tap toggles HUD while zoomed and absorbs rapid 2nd tap
+        dispatchTap(CGPoint(x: 200, y: 200))
         XCTAssertTrue(state.isHUDVisible)
         XCTAssertEqual(state.currentPageIndex, 2)
 
-        // Cancelling pending tap prevents stale page turn
-        state.isZoomed = false
-        dispatchTap(CGPoint(x: 1, y: 0))
-        resolver.cancel()
-        scheduler.advance(by: 0.25)
-        XCTAssertEqual(state.currentPageIndex, 2)
+        scheduler.advance(by: 0.10)
+        dispatchTap(CGPoint(x: 204, y: 204))
+        XCTAssertTrue(state.isHUDVisible)
+
+        scheduler.advance(by: 0.26)
+        dispatchTap(CGPoint(x: 200, y: 200))
+        XCTAssertFalse(state.isHUDVisible)
 
         state.closeSession()
+    }
+
+    // MARK: - 9. Jump-Back History Integration
+
+    @MainActor
+    func testPDFReaderStateJumpHistoryRecordsOutlineSearchScrubberAndAutoClears() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 12, title: "Sauts PDF"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Outline/Bookmark jump records pre-jump page index
+        state.recordJumpBeforeNavigating(toPageIndex: 9)
+        state.goToPage(9, persist: true)
+        XCTAssertEqual(state.currentPageIndex, 9)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+        XCTAssertEqual(state.jumpReturnPoint?.buttonLabel, "Revenir à p. 3")
+
+        // Chained search jump keeps original anchor (page 2)
+        state.jumpToSearchResult(
+            pageIndex: 6,
+            matchRangeLocation: 0,
+            matchRangeLength: 4,
+            query: "test"
+        )
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        // Return restores exact previous page and clears pill
+        state.returnToPreviousJumpPosition()
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Scrubber preview (persist: false) + commit (persist: true) records pre-scrub anchor
+        state.goToPage(5, persist: false)
+        state.goToPage(8, persist: false)
+        XCTAssertNil(state.jumpReturnPoint)
+        state.goToPage(8, persist: true)
+        XCTAssertEqual(state.currentPageIndex, 8)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        // Sequential page turns auto-clear after 2 turns
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 9)
+        XCTAssertNotNil(state.jumpReturnPoint)
+
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 10)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Dismiss clears manually
+        state.recordJumpBeforeNavigating(toPageIndex: 1)
+        state.goToPage(1, persist: true)
+        XCTAssertNotNil(state.jumpReturnPoint)
+        state.dismissJumpReturnPoint()
+        XCTAssertNil(state.jumpReturnPoint)
+
+        state.closeSession()
+    }
+
+    // MARK: - 10. Isolated CGPDFDocument Lookahead Auto-Crop & Scrubber Edge Cases
+
+    private func makeMarginPDFData(
+        pageCount: Int,
+        pageSize: CGSize = CGSize(width: 612, height: 792),
+        contentRect: CGRect = CGRect(x: 150, y: 180, width: 312, height: 432)
+    ) -> Data {
+        let pageBounds = CGRect(origin: .zero, size: pageSize)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
+        return renderer.pdfData { context in
+            for _ in 0..<max(1, pageCount) {
+                context.beginPage()
+                UIColor.white.setFill()
+                context.fill(pageBounds)
+                UIColor.black.setFill()
+                context.fill(contentRect)
+            }
+        }
+    }
+
+    func testDecryptedPDFSessionIsolatedCGPDFDocumentLifecycleAndEphemeralCloseCoordination() throws {
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Session Isolée")
+        let document = try XCTUnwrap(PDFDocument(data: pdfData))
+
+        // Direct .inMemory session with inMemoryData exposes an isolated CGPDFDocument until closed
+        let directInMemorySession = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .inMemory,
+            inMemoryData: pdfData
+        )
+        let directCGDocument = try XCTUnwrap(directInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(directCGDocument.numberOfPages, 3)
+
+        directInMemorySession.close()
+        XCTAssertTrue(directInMemorySession.isClosed)
+        XCTAssertNil(directInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertNil(directInMemorySession.acquireIsolatedCGPDFDocument())
+
+        // Backward-compatible initializer with default nil inMemoryData safely returns nil
+        let sessionWithoutData = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .inMemory
+        )
+        XCTAssertNil(sessionWithoutData.makeIsolatedCGPDFDocument())
+        sessionWithoutData.close()
+
+        // Direct .ephemeralFile session without a backing file URL safely returns nil
+        let directEphemeralSessionWithoutURL = DecryptedPDFSession(
+            bookID: UUID(),
+            document: document,
+            storageMode: .ephemeralFile,
+            ephemeralFileURL: nil,
+            inMemoryData: pdfData
+        )
+        XCTAssertNil(directEphemeralSessionWithoutURL.makeIsolatedCGPDFDocument())
+        directEphemeralSessionWithoutURL.close()
+
+        // EncryptedVault.openPDF(bookID:) populates inMemoryData for .inMemory sessions
+        let inMemoryVault = try EncryptedVault(
+            rootDirectory: vaultDirectory,
+            keyStore: InMemoryVaultKeyStore(),
+            inMemoryThresholdBytes: EncryptedVault.defaultInMemoryThresholdBytes
+        )
+        let inMemoryBook = try inMemoryVault.importPDF(data: pdfData)
+        let vaultInMemorySession = try inMemoryVault.openPDF(bookID: inMemoryBook.id)
+        XCTAssertEqual(vaultInMemorySession.storageMode, .inMemory)
+
+        let vaultCGDocument = try XCTUnwrap(vaultInMemorySession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultCGDocument.numberOfPages, 3)
+
+        vaultInMemorySession.close()
+        XCTAssertNil(vaultInMemorySession.makeIsolatedCGPDFDocument())
+
+        // EncryptedVault.openPDF(bookID:) supports safe isolated CGPDFDocument(url) for .ephemeralFile
+        // and defers temp-file unlink while an active handle is in use so the file is never read after deletion
+        let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-session-vault", isDirectory: true)
+        defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
+        let ephemeralVault = try EncryptedVault(
+            rootDirectory: ephemeralVaultDir,
+            keyStore: InMemoryVaultKeyStore(),
+            inMemoryThresholdBytes: 1
+        )
+        let ephemeralBook = try ephemeralVault.importPDF(data: pdfData)
+        let vaultEphemeralSession = try ephemeralVault.openPDF(bookID: ephemeralBook.id)
+        XCTAssertEqual(vaultEphemeralSession.storageMode, .ephemeralFile)
+
+        let ephemeralFileURL = try XCTUnwrap(vaultEphemeralSession.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+
+        let handle = try XCTUnwrap(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 1)
+        XCTAssertEqual(handle.withDocument { $0.numberOfPages }, 3)
+
+        // Closing the session marks it closed immediately, prevents new readers, keeps
+        // activeEphemeralFileURL non-nil while an active reader holds the handle, and
+        // defers file removal until all active borrows finish.
+        vaultEphemeralSession.close()
+        XCTAssertTrue(vaultEphemeralSession.isClosed)
+        XCTAssertNil(vaultEphemeralSession.document)
+        XCTAssertNil(vaultEphemeralSession.acquireIsolatedCGPDFDocument())
+        XCTAssertNil(vaultEphemeralSession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralFileURL, ephemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+
+        // Borrow-counted release deferral: calling handle.release() while inside withDocument
+        // keeps the borrowed document valid and defers reader decrement & unlink until exit.
+        let pageValidDuringRelease: Bool? = handle.withDocument { cgDocument in
+            handle.release()
+            XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 1)
+            XCTAssertEqual(vaultEphemeralSession.activeEphemeralFileURL, ephemeralFileURL)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+            XCTAssertNil(handle.withDocument { $0.numberOfPages })
+            return cgDocument.page(at: 1) != nil
+        }
+        XCTAssertEqual(pageValidDuringRelease, true)
+
+        // Once the active borrow exits, CGPDFDocument is dropped and the ephemeral file is unlinked
+        XCTAssertNil(handle.withDocument { $0.numberOfPages })
+        XCTAssertEqual(vaultEphemeralSession.activeEphemeralReaderCount, 0)
+        XCTAssertNil(vaultEphemeralSession.activeEphemeralFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ephemeralFileURL.path))
+
+        // makeIsolatedCGPDFDocument() for .ephemeralFile uses an unlink-safe POSIX fd + pread
+        // CGDataProvider, so reads remain valid even after close() removes the directory entry.
+        let secondEphemeralSession = try ephemeralVault.openPDF(bookID: ephemeralBook.id)
+        let secondEphemeralURL = try XCTUnwrap(secondEphemeralSession.activeEphemeralFileURL)
+        let detachedEphemeralCGDoc = try XCTUnwrap(secondEphemeralSession.makeIsolatedCGPDFDocument())
+        XCTAssertEqual(secondEphemeralSession.activeEphemeralReaderCount, 0)
+        secondEphemeralSession.close()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondEphemeralURL.path))
+        XCTAssertEqual(detachedEphemeralCGDoc.numberOfPages, 3)
+        XCTAssertNotNil(detachedEphemeralCGDoc.page(at: 1))
+    }
+
+    func testPDFMarginCropperCGPDFPageMatchesPDFPageAndPopulatesCache() throws {
+        let pdfData = makeMarginPDFData(pageCount: 2)
+        let pdfDocument = try XCTUnwrap(PDFDocument(data: pdfData))
+        let pdfPage = try XCTUnwrap(pdfDocument.page(at: 0))
+
+        let provider = try XCTUnwrap(CGDataProvider(data: pdfData as CFData))
+        let cgDocument = try XCTUnwrap(CGPDFDocument(provider))
+        let cgPage = try XCTUnwrap(cgDocument.page(at: 1))
+
+        let cropperA = PDFMarginCropper()
+        let cropperB = PDFMarginCropper()
+
+        let cgCropRect = try XCTUnwrap(cropperA.cropRect(for: cgPage, pageIndex: 0))
+        let pdfCropRect = try XCTUnwrap(cropperB.cropRect(for: pdfPage, pageIndex: 0))
+
+        XCTAssertEqual(cgCropRect.minX, pdfCropRect.minX, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.minY, pdfCropRect.minY, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.width, pdfCropRect.width, accuracy: 0.01)
+        XCTAssertEqual(cgCropRect.height, pdfCropRect.height, accuracy: 0.01)
+        XCTAssertEqual(cropperA.cachedEntryCount, 1)
+        XCTAssertEqual(cropperB.cachedEntryCount, 1)
+
+        // Second lookup hits the cache without adding duplicate entries
+        let cachedCGRect = try XCTUnwrap(cropperA.cropRect(for: cgPage, pageIndex: 0))
+        XCTAssertEqual(cachedCGRect, cgCropRect)
+        XCTAssertEqual(cropperA.cachedEntryCount, 1)
+    }
+
+    @MainActor
+    func testPDFReaderStateCommitScrubVoiceOverAndInterruptedDragCleanup() throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore)
+        let book = try XCTUnwrap(
+            store.importData(
+                PDFTestFixture.makeValidPDF(pageCount: 12, title: "Scrubber Edge Cases"),
+                fileExtension: "pdf"
+            )
+        )
+
+        let state = PDFReaderState(book: book, store: store)
+        state.open()
+        state.goToPage(2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Direct commitScrub (e.g. VoiceOver adjustable action without prior persist: false) records jump-back
+        state.commitScrub(toPageIndex: 8)
+        XCTAssertEqual(state.currentPageIndex, 8)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 2))
+
+        state.returnToPreviousJumpPosition()
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Interrupted drag followed by nextPage() clears pendingScrubOriginPageIndex with no spurious jump pill
+        state.goToPage(6, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        state.nextPage()
+        XCTAssertEqual(state.currentPageIndex, 7)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Interrupted drag followed by previousPage() also clears pendingScrubOriginPageIndex cleanly
+        state.goToPage(4, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 4)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        state.previousPage()
+        XCTAssertEqual(state.currentPageIndex, 3)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Interrupted drag followed by native PDFView swipe clears pendingScrubOriginPageIndex cleanly
+        let document = try XCTUnwrap(state.document)
+        let container = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let coordinator = PDFPageCanvasView.Coordinator(state: state)
+        coordinator.attach(to: container)
+        defer { coordinator.tearDown() }
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: state.currentPageIndex,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        state.goToPage(6, persist: false)
+        XCTAssertEqual(state.currentPageIndex, 6)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 6,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        let swipedPage = try XCTUnwrap(document.page(at: 7))
+        container.pdfView.go(to: swipedPage)
+        NotificationCenter.default.post(name: .PDFViewPageChanged, object: container.pdfView)
+        XCTAssertEqual(state.currentPageIndex, 7)
+        XCTAssertNil(state.jumpReturnPoint)
+
+        // Normal drag preview + commitScrub preserves the pre-drag origin
+        state.goToPage(9, persist: false)
+        XCTAssertNil(state.jumpReturnPoint)
+        state.commitScrub(toPageIndex: 10)
+        XCTAssertEqual(state.currentPageIndex, 10)
+        XCTAssertEqual(state.jumpReturnPoint?.origin, .pdf(pageIndex: 7))
+
+        state.closeSession()
+    }
+
+    @MainActor
+    func testPDFPageCanvasCoordinatorOffMainActorAutoCropForInMemoryAndEphemeralSessions() async throws {
+        let marginPDFData = makeMarginPDFData(pageCount: 5)
+
+        // 1. .inMemory session: enabling Auto-Crop offloads ALL pixel analysis (visible + lookahead) off MainActor
+        let inMemoryStore = makeStore(keyStore: InMemoryVaultKeyStore())
+        let inMemoryBook = try XCTUnwrap(inMemoryStore.importData(marginPDFData, fileExtension: "pdf"))
+        let state = PDFReaderState(book: inMemoryBook, store: inMemoryStore)
+        state.open()
+        state.goToPage(1)
+
+        XCTAssertEqual(state.session?.storageMode, .inMemory)
+        let document = try XCTUnwrap(state.document)
+        let mediaBox = try XCTUnwrap(document.page(at: 0)?.bounds(for: .mediaBox))
+
+        let container = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let coordinator = PDFPageCanvasView.Coordinator(state: state)
+        coordinator.attach(to: container)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 0)
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        // Zero synchronous pixel analysis on MainActor; background task analyzes visible + lookahead
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 0)
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+
+        await coordinator.waitForLookaheadCropCompletion()
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+
+        // Visible page 1 + lookahead pages [2, 3, 0] are cached and cropped; page 4 stays uncropped
+        XCTAssertEqual(state.marginCropper.cachedEntryCount, 4)
+        for croppedIndex in [0, 1, 2, 3] {
+            let bounds = try XCTUnwrap(document.page(at: croppedIndex)?.bounds(for: .cropBox))
+            XCTAssertLessThan(bounds.width, mediaBox.width, "Expected page \(croppedIndex) to be cropped")
+            XCTAssertLessThan(bounds.height, mediaBox.height, "Expected page \(croppedIndex) to be cropped")
+        }
+        XCTAssertEqual(document.page(at: 4)?.bounds(for: .cropBox), mediaBox)
+
+        // Toggling Auto-Crop OFF restores all original crop boxes
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+
+        // Immediate toggle OFF cancels in-flight task cleanly without re-cropping pages
+        state.marginCropper.clearCache()
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: false,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+        await coordinator.waitForLookaheadCropCompletion()
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+
+        // tearDown() cancels task and restores all crop boxes
+        state.marginCropper.clearCache()
+        coordinator.apply(
+            document: document,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+        XCTAssertTrue(coordinator.isLookaheadTaskActive)
+        coordinator.tearDown()
+        XCTAssertFalse(coordinator.isLookaheadTaskActive)
+        await coordinator.waitForLookaheadCropCompletion()
+        for index in 0..<5 {
+            XCTAssertEqual(document.page(at: index)?.bounds(for: .cropBox), mediaBox)
+        }
+        state.closeSession()
+
+        // 2. .ephemeralFile session: ALSO runs ALL auto-crop analysis off MainActor via coordinated CGPDFDocument(url)
+        let ephemeralVaultDir = tempRootDirectory.appendingPathComponent("ephemeral-lookahead-vault", isDirectory: true)
+        defer { EncryptedVault.purgeEphemeralFiles(in: ephemeralVaultDir) }
+        let ephemeralKeyStore = InMemoryVaultKeyStore()
+        let ephemeralStore = LibraryStore(
+            vaultFactory: {
+                try EncryptedVault(
+                    rootDirectory: ephemeralVaultDir,
+                    keyStore: ephemeralKeyStore,
+                    inMemoryThresholdBytes: 1
+                )
+            },
+            vaultResetter: {
+                try EncryptedVault.resetVault(at: ephemeralVaultDir, keyStore: ephemeralKeyStore)
+            }
+        )
+        let ephemeralBook = try XCTUnwrap(ephemeralStore.importData(marginPDFData, fileExtension: "pdf"))
+        let ephemeralState = PDFReaderState(book: ephemeralBook, store: ephemeralStore)
+        ephemeralState.open()
+        ephemeralState.goToPage(1)
+
+        XCTAssertEqual(ephemeralState.session?.storageMode, .ephemeralFile)
+        XCTAssertNotNil(ephemeralState.session?.makeIsolatedCGPDFDocument())
+        let ephemeralDocument = try XCTUnwrap(ephemeralState.document)
+
+        let ephemeralContainer = PDFCanvasContainerView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let ephemeralCoordinator = PDFPageCanvasView.Coordinator(state: ephemeralState)
+        ephemeralCoordinator.attach(to: ephemeralContainer)
+
+        ephemeralCoordinator.apply(
+            document: ephemeralDocument,
+            currentPageIndex: 1,
+            theme: .papier,
+            autoCropMargins: true,
+            transitionStyle: .slide,
+            spreadMode: .singlePage,
+            searchHighlight: nil,
+            zoomResetTrigger: 0,
+            previousPageTrigger: 0
+        )
+
+        XCTAssertTrue(ephemeralCoordinator.isLookaheadTaskActive)
+        await ephemeralCoordinator.waitForLookaheadCropCompletion()
+        XCTAssertFalse(ephemeralCoordinator.isLookaheadTaskActive)
+
+        // Visible page 1 + adjacent pages [2, 3, 0] are cropped asynchronously off MainActor
+        XCTAssertEqual(ephemeralState.marginCropper.cachedEntryCount, 4)
+        for croppedIndex in [0, 1, 2, 3] {
+            let bounds = try XCTUnwrap(ephemeralDocument.page(at: croppedIndex)?.bounds(for: .cropBox))
+            XCTAssertLessThan(bounds.width, mediaBox.width)
+            XCTAssertLessThan(bounds.height, mediaBox.height)
+        }
+        XCTAssertEqual(ephemeralDocument.page(at: 4)?.bounds(for: .cropBox), mediaBox)
+
+        ephemeralCoordinator.tearDown()
+        ephemeralState.closeSession()
+    }
+
+    @MainActor
+    func testAsyncPDFOpenLoadsSessionOffMainActorAndCleansUpOnClose() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 4, title: "PDF Asynchrone")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        let state = PDFReaderState(book: book, store: store)
+        state.openAsync()
+        await state.waitForOpenCompletion()
+
+        XCTAssertNil(state.errorMessage)
+        XCTAssertEqual(state.pageCount, 4)
+        let session = try XCTUnwrap(state.session)
+        XCTAssertEqual(session.storageMode, .ephemeralFile)
+        XCTAssertFalse(session.isClosed)
+
+        state.closeSession()
+        XCTAssertTrue(session.isClosed)
+        XCTAssertNil(state.session)
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+    }
+
+    private final class AsyncOpenGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var callCount = 0
+        private var continuation: CheckedContinuation<DecryptedPDFSession, Error>? = nil
+
+        func nextCallIndex() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            callCount += 1
+            return callCount
+        }
+
+        func store(_ continuation: CheckedContinuation<DecryptedPDFSession, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func takeContinuation() -> CheckedContinuation<DecryptedPDFSession, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            let stored = continuation
+            continuation = nil
+            return stored
+        }
+    }
+
+    @MainActor
+    func testHandleScenePhaseBackgroundCancelsInFlightOpenClosesSessionAndAllowsForegroundReopen() async throws {
+        let keyStore = InMemoryVaultKeyStore()
+        let store = makeStore(keyStore: keyStore, inMemoryThresholdBytes: 1)
+        store.readingStateSaveDebounceInterval = 30.0
+
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 4, title: "PDF Arrière-plan")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+        let tmpDirectory = vaultDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let gate = AsyncOpenGate()
+
+        let state = PDFReaderState(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            pageCount: book.pageCount,
+            openSession: { bookID in
+                try store.openPDFSession(for: bookID)
+            },
+            openSessionAsync: { bookID in
+                if gate.nextCallIndex() == 1 {
+                    return try await withCheckedThrowingContinuation { continuation in
+                        gate.store(continuation)
+                    }
+                }
+                return try await store.openPDFSessionAsync(for: bookID)
+            },
+            flushPendingSaves: {
+                store.flushPendingReadingStateSaves()
+            },
+            persistBookState: { bookID, pageIndex, theme, autoCropMargins, openedAt, didAdvancePosition in
+                store.savePDFReadingState(
+                    bookID: bookID,
+                    currentPageIndex: pageIndex,
+                    preferredTheme: theme,
+                    autoCropMargins: autoCropMargins,
+                    openedAt: openedAt,
+                    didAdvancePosition: didAdvancePosition
+                )
+            },
+            persistPreferences: { _, _, _ in }
+        )
+
+        let initialGeneration = state.sessionLifecycleGeneration
+        state.openAsync()
+        XCTAssertEqual(state.sessionLifecycleGeneration, initialGeneration + 1)
+        XCTAssertTrue(state.isOpenTaskInFlight)
+
+        var pendingContinuation: CheckedContinuation<DecryptedPDFSession, Error>? = nil
+        for _ in 0..<40 {
+            if let captured = gate.takeContinuation() {
+                pendingContinuation = captured
+                break
+            }
+            await Task.yield()
+        }
+        let continuation = try XCTUnwrap(pendingContinuation)
+
+        // Backgrounding while openAsync() is in flight bumps generation, cancels/nils task,
+        // and preserves isClosedByUser == false.
+        let generationBeforeBackground = state.sessionLifecycleGeneration
+        state.handleScenePhaseBackground()
+        XCTAssertEqual(state.sessionLifecycleGeneration, generationBeforeBackground + 1)
+        XCTAssertFalse(state.isOpenTaskInFlight)
+        XCTAssertNil(state.session)
+
+        // Late completion of the cancelled background open must immediately close the stale
+        // session and never attach it to state.
+        let staleSession = try store.openPDFSession(for: book.id)
+        XCTAssertFalse(staleSession.isClosed)
+        continuation.resume(returning: staleSession)
+
+        for _ in 0..<40 where !staleSession.isClosed {
+            await Task.yield()
+        }
+        XCTAssertTrue(staleSession.isClosed)
+        XCTAssertNil(state.session)
+        XCTAssertNil(state.errorMessage)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+
+        // Foregrounding reopens cleanly because isClosedByUser remained false
+        state.handleScenePhaseActiveAsync()
+        await state.waitForOpenCompletion()
+
+        let activeSession = try XCTUnwrap(state.session)
+        XCTAssertFalse(activeSession.isClosed)
+        XCTAssertEqual(activeSession.storageMode, .ephemeralFile)
+        XCTAssertEqual(state.pageCount, 4)
+        XCTAssertNil(state.errorMessage)
+
+        // Advancing page (debounced) then backgrounding persists, flushes, closes & nils session
+        state.goToPage(2)
+        XCTAssertTrue(store.hasPendingReadingStateSaves)
+
+        let generationBeforeSecondBackground = state.sessionLifecycleGeneration
+        state.handleScenePhaseBackground()
+        XCTAssertEqual(state.sessionLifecycleGeneration, generationBeforeSecondBackground + 1)
+        XCTAssertTrue(activeSession.isClosed)
+        XCTAssertNil(state.session)
+        XCTAssertFalse(store.hasPendingReadingStateSaves)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+
+        let directVault = try EncryptedVault(rootDirectory: vaultDirectory, keyStore: keyStore)
+        let persistedCatalog = try directVault.loadCatalog()
+        XCTAssertEqual(persistedCatalog.books.first { $0.id == book.id }?.currentPageIndex, 2)
+
+        // Returning to foreground reopens transparently at page 2
+        state.handleScenePhaseActiveAsync()
+        await state.waitForOpenCompletion()
+
+        let reopenedSession = try XCTUnwrap(state.session)
+        XCTAssertFalse(reopenedSession === activeSession)
+        XCTAssertFalse(reopenedSession.isClosed)
+        XCTAssertEqual(state.currentPageIndex, 2)
+        XCTAssertEqual(state.document?.pageCount, 4)
+
+        state.closeSession()
+        XCTAssertTrue(reopenedSession.isClosed)
+        XCTAssertTrue(
+            try FileManager.default.contentsOfDirectory(at: tmpDirectory, includingPropertiesForKeys: nil).isEmpty
+        )
+    }
+
+    @MainActor
+    func testEphemeralPDFFileIsUnlinkedWhenHandleReleasesAfterSessionCloseAndDeinit() throws {
+        let store = makeStore(keyStore: InMemoryVaultKeyStore(), inMemoryThresholdBytes: 1)
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 2, title: "PDF Éphémère")
+        let book = try XCTUnwrap(store.importData(pdfData, fileExtension: "pdf"))
+
+        var session: DecryptedPDFSession? = try store.openPDFSession(for: book.id)
+        XCTAssertEqual(session?.storageMode, .ephemeralFile)
+
+        let ephemeralURL = try XCTUnwrap(session?.activeEphemeralFileURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralURL.path))
+
+        let handle = try XCTUnwrap(session?.acquireIsolatedCGPDFDocument())
+        XCTAssertEqual(session?.activeEphemeralReaderCount, 1)
+
+        // Closing the session and dropping the owner's reference while an isolated handle
+        // is still active must keep the backing file until the handle releases, then unlink it.
+        session?.close()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ephemeralURL.path))
+        session = nil
+
+        XCTAssertEqual(handle.withDocument { $0.numberOfPages }, 2)
+        handle.release()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ephemeralURL.path))
     }
 }

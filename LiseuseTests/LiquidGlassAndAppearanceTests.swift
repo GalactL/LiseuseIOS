@@ -144,32 +144,36 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         XCTAssertFalse(light.isDark)
         XCTAssertTrue(dark.isDark)
 
-        assertColor(light.canvasBg, matchesHex: 0xF2F4F8)
+        assertColor(light.canvasBg, matchesHex: 0xE6ECF4)
         assertColor(light.textPrimary, matchesHex: 0x1D1D1F)
-        assertColor(light.textSecondary, matchesHex: 0x4E525B)
+        assertColor(light.textSecondary, matchesHex: 0x464A54)
         assertColor(light.accentFill, matchesHex: 0x007AFF)
         assertColor(light.accentButtonBg, matchesHex: 0x0066D6)
         assertColor(light.accentButtonText, matchesHex: 0xFFFFFF)
-        assertColor(light.accentText, matchesHex: 0x0055B8)
-        assertColor(light.destructive, matchesHex: 0xB92618)
+        assertColor(light.accentText, matchesHex: 0x00469E)
+        assertColor(light.destructive, matchesHex: 0x9C190C)
         assertColor(light.favoriteStar, matchesHex: 0xF5B800)
         assertColor(light.favoriteStarStroke, matchesHex: 0xC98A00)
         assertColor(light.bookmarkGold, matchesHex: 0x875C0C)
-        assertColor(light.reducedTransparencyBg, matchesHex: 0xF6F8FC)
+        assertColor(light.reducedTransparencyBg, matchesHex: 0xF2F2F7)
         assertColor(light.reducedTransparencyCardBg, matchesHex: 0xFFFFFF)
+        assertColor(light.reducedTransparencyNavBg, matchesHex: 0xFFFFFF)
+        assertColor(light.reducedTransparencyActivePillBg, matchesHex: 0xDCE9FA)
 
-        assertColor(dark.canvasBg, matchesHex: 0x07080C)
+        assertColor(dark.canvasBg, matchesHex: 0x0E1117)
         assertColor(dark.textPrimary, matchesHex: 0xF5F5F7)
         assertColor(dark.textSecondary, matchesHex: 0xBFC0C7)
         assertColor(dark.accentFill, matchesHex: 0x0A84FF)
         assertColor(dark.accentButtonBg, matchesHex: 0x006CE6)
         assertColor(dark.accentButtonText, matchesHex: 0xFFFFFF)
         assertColor(dark.accentText, matchesHex: 0x64D2FF)
-        assertColor(dark.destructive, matchesHex: 0xFF8078)
+        assertColor(dark.destructive, matchesHex: 0xFF8C84)
         assertColor(dark.favoriteStar, matchesHex: 0xFFD60A)
         assertColor(dark.bookmarkGold, matchesHex: 0xE5B84B)
-        assertColor(dark.reducedTransparencyBg, matchesHex: 0x171920)
-        assertColor(dark.reducedTransparencyCardBg, matchesHex: 0x20232C)
+        assertColor(dark.reducedTransparencyBg, matchesHex: 0x14151A)
+        assertColor(dark.reducedTransparencyCardBg, matchesHex: 0x222530)
+        assertColor(dark.reducedTransparencyNavBg, matchesHex: 0x1E2028)
+        assertColor(dark.reducedTransparencyActivePillBg, matchesHex: 0x2A3244)
     }
 
     func testReaderGlassPaletteForAllThemes() {
@@ -312,42 +316,207 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         XCTAssertFalse(reloadedOff.effectiveReducedGlass(systemReduceTransparency: false))
     }
 
+    func testAppBackgroundColorPresetPropertiesAndCodableRoundTrip() throws {
+        let expected: [(AppBackgroundColorPreset, String, UInt32, UInt32)] = [
+            (.ardoise, "Ardoise", 0xE6ECF4, 0x0E1117),
+            (.neutre, "Neutre", 0xF2F2F7, 0x121214),
+            (.papier, "Papier", 0xF3EDE2, 0x1A1713),
+            (.azur, "Azur", 0xDCE8F8, 0x0C1524),
+            (.sauge, "Sauge", 0xE1EDE5, 0x0E1914),
+            (.lavande, "Lavande", 0xEAE4F6, 0x161221)
+        ]
+
+        XCTAssertEqual(AppBackgroundColorPreset.allCases.count, 6)
+        XCTAssertEqual(AppBackgroundColorPreset.allCases, expected.map(\.0))
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for (preset, displayName, lightHex, darkHex) in expected {
+            XCTAssertEqual(preset.id, preset.rawValue)
+            XCTAssertEqual(preset.displayName, displayName)
+            XCTAssertEqual(preset.lightHex, lightHex)
+            XCTAssertEqual(preset.darkHex, darkHex)
+            XCTAssertEqual(preset.hex(for: .light), lightHex)
+            XCTAssertEqual(preset.hex(for: .dark), darkHex)
+            assertColor(preset.color(for: .light), matchesHex: lightHex)
+            assertColor(preset.color(for: .dark), matchesHex: darkHex)
+            XCTAssertEqual(rgbaComponents(of: preset.swatchColor(for: .light)).a, 1.0, accuracy: 0.001)
+            XCTAssertEqual(rgbaComponents(of: preset.swatchColor(for: .dark)).a, 1.0, accuracy: 0.001)
+
+            let encoded = try encoder.encode(preset)
+            let decoded = try decoder.decode(AppBackgroundColorPreset.self, from: encoded)
+            XCTAssertEqual(decoded, preset)
+        }
+    }
+
+    @MainActor
+    func testBackgroundPresetPersistenceInAppAppearanceStore() {
+        XCTAssertEqual(AppAppearanceStore.backgroundPresetKey, "liseuse.appearance.backgroundPreset")
+
+        let store = AppAppearanceStore(userDefaults: userDefaults)
+        XCTAssertEqual(store.backgroundPreset, .ardoise)
+        assertColor(store.canvasBackgroundColor, matchesHex: 0xE6ECF4)
+
+        for preset in AppBackgroundColorPreset.allCases {
+            store.backgroundPreset = preset
+            XCTAssertEqual(
+                userDefaults.string(forKey: AppAppearanceStore.backgroundPresetKey),
+                preset.rawValue
+            )
+
+            let reloaded = AppAppearanceStore(userDefaults: userDefaults)
+            XCTAssertEqual(reloaded.backgroundPreset, preset)
+            assertColor(reloaded.canvasBackgroundColor, matchesHex: preset.lightHex)
+
+            reloaded.setMode(.dark)
+            assertColor(reloaded.canvasBackgroundColor, matchesHex: preset.darkHex)
+            reloaded.setMode(.light)
+        }
+
+        // Invalid persisted raw value gracefully falls back to .ardoise
+        userDefaults.set("invalide", forKey: AppAppearanceStore.backgroundPresetKey)
+        let fallbackStore = AppAppearanceStore(userDefaults: userDefaults)
+        XCTAssertEqual(fallbackStore.backgroundPreset, .ardoise)
+    }
+
+    func testAllSolidBackgroundPresetsWCAGAAContrast() {
+        for mode in AppAppearanceMode.allCases {
+            let palette = LiquidGlassPalette.forMode(mode)
+            let checkmarkColor: Color = palette.isDark ? .white : palette.textPrimary
+
+            for preset in AppBackgroundColorPreset.allCases {
+                let solidBg = preset.color(for: mode)
+                let glassCardBg = composite(palette.glassTint, over: solidBg)
+                let glassElevatedBg = composite(palette.glassElevatedTint, over: solidBg)
+                let glassNavBg = composite(palette.glassNavTint, over: solidBg)
+
+                for surface in [
+                    solidBg,
+                    glassCardBg,
+                    glassElevatedBg,
+                    glassNavBg,
+                    palette.reducedTransparencyBg,
+                    palette.reducedTransparencyCardBg,
+                    palette.reducedTransparencyNavBg,
+                    palette.reducedTransparencyActivePillBg
+                ] {
+                    XCTAssertGreaterThanOrEqual(
+                        contrastRatio(palette.textPrimary, surface),
+                        4.5,
+                        "textPrimary failed WCAG AA on \(preset.rawValue) (\(mode.rawValue))"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        contrastRatio(palette.textSecondary, surface),
+                        4.5,
+                        "textSecondary failed WCAG AA on \(preset.rawValue) (\(mode.rawValue))"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        contrastRatio(palette.accentText, surface),
+                        4.5,
+                        "accentText failed WCAG AA on \(preset.rawValue) (\(mode.rawValue))"
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        contrastRatio(palette.destructive, surface),
+                        4.5,
+                        "destructive failed WCAG AA on \(preset.rawValue) (\(mode.rawValue))"
+                    )
+                }
+
+                // Selected checkmark in Settings swatch picker must also meet WCAG AA
+                let swatchBg = preset.swatchColor(for: mode)
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio(checkmarkColor, swatchBg),
+                    4.5,
+                    "swatch checkmark failed WCAG AA on \(preset.rawValue) (\(mode.rawValue))"
+                )
+            }
+        }
+    }
+
     func testCrystallineLiquidGlassTokensAndWCAGAAContrast() {
         let light = LiquidGlassPalette.light
         let dark = LiquidGlassPalette.dark
 
-        // Crystalline calibrated translucency alphas & bubble tokens
-        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.58)
-        assertColor(light.glassElevatedTint, matchesHex: 0xFCFCFE, opacity: 0.72)
-        assertColor(light.glassNavTint, matchesHex: 0xFAFCFF, opacity: 0.66)
-        assertColor(light.glassBubbleTint, matchesHex: 0xFFFFFF, opacity: 0.78)
-        assertColor(light.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.96)
-        assertColor(light.glassBubbleBorder, matchesHex: 0x0066D6, opacity: 0.22)
+        // Crystal-clear translucent Liquid Glass alphas (strictly <= 0.34, never milky 0.58-0.78)
+        assertColor(light.glassTint, matchesHex: 0xFFFFFF, opacity: 0.20)
+        assertColor(light.glassElevatedTint, matchesHex: 0xFFFFFF, opacity: 0.30)
+        assertColor(light.glassNavTint, matchesHex: 0xFAFCFF, opacity: 0.26)
+        assertColor(light.glassBubbleTint, matchesHex: 0xFFFFFF, opacity: 0.32)
+        assertColor(light.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.92)
+        assertColor(light.glassBubbleBorder, matchesHex: 0x0066D6, opacity: 0.24)
+        assertColor(light.glassBorder, matchesHex: 0xFFFFFF, opacity: 0.85)
+        assertColor(light.glassOuterRim, matchesHex: 0x000000, opacity: 0.08)
 
-        assertColor(dark.glassTint, matchesHex: 0x242832, opacity: 0.48)
-        assertColor(dark.glassElevatedTint, matchesHex: 0x1E222C, opacity: 0.68)
-        assertColor(dark.glassNavTint, matchesHex: 0x181C26, opacity: 0.60)
-        assertColor(dark.glassBubbleTint, matchesHex: 0x0A84FF, opacity: 0.26)
-        assertColor(dark.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.36)
+        assertColor(dark.glassTint, matchesHex: 0x242A38, opacity: 0.24)
+        assertColor(dark.glassElevatedTint, matchesHex: 0x1E2432, opacity: 0.32)
+        assertColor(dark.glassNavTint, matchesHex: 0x181E2C, opacity: 0.28)
+        assertColor(dark.glassBubbleTint, matchesHex: 0x0A84FF, opacity: 0.24)
+        assertColor(dark.glassBubbleHighlight, matchesHex: 0xFFFFFF, opacity: 0.34)
         assertColor(dark.glassBubbleBorder, matchesHex: 0x64D2FF, opacity: 0.42)
+        assertColor(dark.glassBorder, matchesHex: 0xFFFFFF, opacity: 0.28)
+        assertColor(dark.glassOuterRim, matchesHex: 0xFFFFFF, opacity: 0.10)
 
-        // Verify WCAG AA (>= 4.5:1) across full glass & reduced-glass surfaces
+        // Prove substantial visual separation between Full Glass translucency (<= 0.34)
+        // and Reduced Glass 100% solid opaque surfaces (1.0).
         for palette in [light, dark] {
-            let glassCardBg = composite(palette.glassTint, over: palette.canvasBg)
-            let glassElevatedBg = composite(palette.glassElevatedTint, over: palette.canvasBg)
-            let glassNavBg = composite(palette.glassNavTint, over: palette.canvasBg)
-
-            for surface in [
-                glassCardBg,
-                glassElevatedBg,
-                glassNavBg,
-                palette.reducedTransparencyCardBg,
-                palette.reducedTransparencyNavBg
+            for fullGlassTint in [
+                palette.glassTint,
+                palette.glassElevatedTint,
+                palette.glassNavTint,
+                palette.glassBubbleTint
             ] {
-                XCTAssertGreaterThanOrEqual(contrastRatio(palette.textPrimary, surface), 4.5)
-                XCTAssertGreaterThanOrEqual(contrastRatio(palette.textSecondary, surface), 4.5)
-                XCTAssertGreaterThanOrEqual(contrastRatio(palette.accentText, surface), 4.5)
-                XCTAssertGreaterThanOrEqual(contrastRatio(palette.destructive, surface), 4.5)
+                XCTAssertLessThanOrEqual(rgbaComponents(of: fullGlassTint).a, 0.34 + 0.001)
+            }
+
+            for reducedSolidSurface in [
+                palette.reducedTransparencyBg,
+                palette.reducedTransparencyCardBg,
+                palette.reducedTransparencyNavBg,
+                palette.reducedTransparencyActivePillBg
+            ] {
+                XCTAssertEqual(rgbaComponents(of: reducedSolidSurface).a, 1.0, accuracy: 0.001)
+            }
+        }
+
+        // Verify two-layer Apple Liquid Glass tier classification:
+        // floating chrome uses native iOS 26 `.glassEffect`; scrolling cards use translucent glass beneath it.
+        XCTAssertFalse(LiquidGlassSurfaceTier.card.usesNativeLiquidGlass)
+        XCTAssertFalse(LiquidGlassSurfaceTier.card.isInteractiveByDefault)
+        XCTAssertTrue(LiquidGlassSurfaceTier.nav.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.floatingBar.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.pill.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.hud.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.sheet.usesNativeLiquidGlass)
+        XCTAssertTrue(LiquidGlassSurfaceTier.elevated.usesNativeLiquidGlass)
+
+        XCTAssertTrue(ReaderGlassSurfaceTier.hud.usesNativeLiquidGlass)
+        XCTAssertTrue(ReaderGlassSurfaceTier.sheet.usesNativeLiquidGlass)
+        XCTAssertFalse(ReaderGlassSurfaceTier.card.usesNativeLiquidGlass)
+
+        // Verify WCAG AA (>= 4.5:1) across full glass & reduced-glass surfaces over every solid preset
+        for palette in [light, dark] {
+            for preset in AppBackgroundColorPreset.allCases {
+                let solidCanvasBg = preset.color(for: palette.mode)
+                let glassCardBg = composite(palette.glassTint, over: solidCanvasBg)
+                let glassElevatedBg = composite(palette.glassElevatedTint, over: solidCanvasBg)
+                let glassNavBg = composite(palette.glassNavTint, over: solidCanvasBg)
+
+                for surface in [
+                    solidCanvasBg,
+                    glassCardBg,
+                    glassElevatedBg,
+                    glassNavBg,
+                    palette.reducedTransparencyBg,
+                    palette.reducedTransparencyCardBg,
+                    palette.reducedTransparencyNavBg,
+                    palette.reducedTransparencyActivePillBg
+                ] {
+                    XCTAssertGreaterThanOrEqual(contrastRatio(palette.textPrimary, surface), 4.5)
+                    XCTAssertGreaterThanOrEqual(contrastRatio(palette.textSecondary, surface), 4.5)
+                    XCTAssertGreaterThanOrEqual(contrastRatio(palette.accentText, surface), 4.5)
+                    XCTAssertGreaterThanOrEqual(contrastRatio(palette.destructive, surface), 4.5)
+                }
             }
 
             XCTAssertGreaterThanOrEqual(
@@ -356,7 +525,7 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
             )
         }
 
-        // Verify ReaderGlassPalette calibrated translucency & WCAG AA contrast
+        // Verify ReaderGlassPalette calibrated translucency (<= 0.34 vs 1.0 reduced) & WCAG AA contrast
         let readerCases: [(ReaderGlassPalette, Color)] = [
             (.papier, EditorialPalette.papier),
             (.sepia, EditorialPalette.sepia),
@@ -364,10 +533,16 @@ final class LiquidGlassAndAppearanceTests: XCTestCase {
         ]
 
         for (readerPalette, pageBase) in readerCases {
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.hudTint).a, 0.34 + 0.001)
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.sheetTint).a, 0.34 + 0.001)
+            XCTAssertLessThanOrEqual(rgbaComponents(of: readerPalette.cardTint).a, 0.34 + 0.001)
+            XCTAssertEqual(rgbaComponents(of: readerPalette.reducedTransparencyBg).a, 1.0, accuracy: 0.001)
+
             let hudBg = composite(readerPalette.hudTint, over: pageBase)
             let sheetBg = composite(readerPalette.sheetTint, over: pageBase)
+            let cardBg = composite(readerPalette.cardTint, over: pageBase)
 
-            for surface in [hudBg, sheetBg, readerPalette.reducedTransparencyBg] {
+            for surface in [hudBg, sheetBg, cardBg, readerPalette.reducedTransparencyBg] {
                 XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.textPrimary, surface), 4.5)
                 XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.textSecondary, surface), 4.5)
                 XCTAssertGreaterThanOrEqual(contrastRatio(readerPalette.accentText, surface), 4.5)
