@@ -25,6 +25,7 @@ struct PDFReaderView: View {
     @State private var doubleTapHintDismissTask: Task<Void, Never>? = nil
     @State private var isDismissing: Bool = false
     @State private var hasEnteredOrientationLock: Bool = false
+    @State private var hasEnteredIdleTimer: Bool = false
     @State private var brightnessGestureStart: Double? = nil
     @State private var previousPageTrigger: Int = 0
     @State private var leftEdgeTapResolver = FastReaderTapResolver()
@@ -35,6 +36,7 @@ struct PDFReaderView: View {
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
+    @Environment(ReaderIdleTimerController.self) private var idleTimer: ReaderIdleTimerController?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -54,6 +56,10 @@ struct PDFReaderView: View {
 
     private var activeOrientationLock: ReaderOrientationLockController {
         orientationLock ?? fallbackOrientationLock
+    }
+
+    private var activeIdleTimer: ReaderIdleTimerController {
+        idleTimer ?? ReaderIdleTimerController.shared
     }
 
     private var liveBook: Book {
@@ -131,7 +137,7 @@ struct PDFReaderView: View {
                         spreadMode: spreadMode,
                         previousPageTrigger: previousPageTrigger,
                         onRequestDictionaryLookup: { term in
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             dictionaryLookupRequest = DictionaryLookupRequest(term: term)
                         }
                     )
@@ -174,7 +180,7 @@ struct PDFReaderView: View {
                             textColor: glass.textPrimary,
                             isHUDVisible: readerState.isHUDVisible || readerState.isZoomed,
                             onCycleTap: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                             }
                         )
                         .padding(.bottom, 6)
@@ -185,29 +191,29 @@ struct PDFReaderView: View {
                     state: readerState,
                     onClose: closeReader,
                     onOpenDisplaySettings: {
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         dismissBookmarkToast()
                         isDisplaySettingsPresented = true
                     },
                     isCurrentPageBookmarked: isCurrentPageBookmarked,
                     onToggleBookmark: handleToggleBookmark,
                     onOpenBookmarks: {
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         dismissBookmarkToast()
                         activeNavigationTab = .bookmarks
                     },
                     onOpenOutline: {
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         dismissBookmarkToast()
                         activeNavigationTab = .outline
                     },
                     onOpenSearch: {
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         dismissBookmarkToast()
                         isSearchPresented = true
                     },
                     onOpenBookActions: {
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         dismissBookmarkToast()
                         if let liveBook = store.books.first(where: { $0.id == readerState.bookID }) {
                             actionMenuBook = liveBook
@@ -258,6 +264,7 @@ struct PDFReaderView: View {
                 isDismissing = true
                 leftEdgeTapResolver.cancel()
                 exitOrientationLockIfNeeded()
+                exitIdleTimerIfNeeded()
                 dismissBookmarkToast()
                 dismissDoubleTapHint()
                 searchCacheGeneration &+= 1
@@ -297,18 +304,18 @@ struct PDFReaderView: View {
                     currentEPUBChapterIndex: nil,
                     onSelectOutline: { destination in
                         if case .pdfPage(let pageIndex) = destination {
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             readerState.isHUDVisible = false
                             readerState.goToPage(pageIndex, persist: true)
                         }
                     },
                     onSelectBookmark: { bookmark in
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         readerState.isHUDVisible = false
                         readerState.goToPage(bookmark.pageIndex, persist: true)
                     },
                     onDeleteBookmark: { bookmarkID in
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         store.deleteBookmark(id: bookmarkID)
                     },
                     appliesEyeProtectionOverlay: false
@@ -323,7 +330,7 @@ struct PDFReaderView: View {
                 BookSearchSheet(
                     theme: readerState.theme,
                     performSearch: { query in
-                        sessionTracker.registerActivity()
+                        registerUserActivity()
                         let gen = searchCacheGeneration
                         let totalPages = readerState.pageCount
                         let state = readerState
@@ -351,7 +358,7 @@ struct PDFReaderView: View {
                     },
                     onSelectResult: { result in
                         if case .pdf(let pageIndex, let matchLocation, let matchLength) = result.target {
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             readerState.jumpToSearchResult(
                                 pageIndex: pageIndex,
                                 matchRangeLocation: matchLocation,
@@ -376,16 +383,22 @@ struct PDFReaderView: View {
             if isHUDVisible {
                 dismissDoubleTapHint()
             }
+            if !isDismissing {
+                activeIdleTimer.registerActivity()
+            }
         }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
+            enterIdleTimerIfNeeded()
             if let screen = activeScreen() {
                 readerState.brightness = Double(screen.brightness)
             }
             let tracker = sessionTracker
-            readerState.onUserActivity = { [weak tracker] in
+            let controller = activeIdleTimer
+            readerState.onUserActivity = { [weak tracker, weak controller] in
                 tracker?.registerActivity()
+                controller?.registerActivity()
             }
             readerState.open()
             sessionTracker.start()
@@ -397,6 +410,7 @@ struct PDFReaderView: View {
             isDismissing = true
             leftEdgeTapResolver.cancel()
             exitOrientationLockIfNeeded()
+            exitIdleTimerIfNeeded()
             dismissBookmarkToast()
             dismissDoubleTapHint()
             searchCacheGeneration &+= 1
@@ -416,6 +430,7 @@ struct PDFReaderView: View {
             switch newPhase {
             case .inactive:
                 leftEdgeTapResolver.cancel()
+                activeIdleTimer.handleScenePhaseInactiveOrBackground()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
@@ -423,6 +438,7 @@ struct PDFReaderView: View {
             case .background:
                 leftEdgeTapResolver.cancel()
                 dismissDoubleTapHint()
+                activeIdleTimer.handleScenePhaseInactiveOrBackground()
                 searchCacheGeneration &+= 1
                 pdfPageTextCache.removeAll()
                 if !readerState.didDeleteCurrentBook {
@@ -433,6 +449,7 @@ struct PDFReaderView: View {
                 if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActive()
                     sessionTracker.handleScenePhaseActive()
+                    activeIdleTimer.handleScenePhaseActive()
                 }
             @unknown default:
                 break
@@ -538,6 +555,7 @@ struct PDFReaderView: View {
             return
         }
 
+        activeIdleTimer.registerActivity()
         let startBrightness = brightnessGestureStart ?? readerState.brightness
         let trackHeight = max(containerHeight * 0.65, 220)
         let updated = PDFBrightnessGesture.updatedBrightness(
@@ -554,6 +572,7 @@ struct PDFReaderView: View {
         spreadMode: PDFSpreadMode
     ) {
         if readerState.isAdjustingBrightness {
+            activeIdleTimer.registerActivity()
             readerState.isAdjustingBrightness = false
             brightnessGestureStart = nil
             return
@@ -573,7 +592,7 @@ struct PDFReaderView: View {
 
     private var zoomResetPill: some View {
         Button {
-            sessionTracker.registerActivity()
+            registerUserActivity()
             readerState.requestZoomReset()
         } label: {
             HStack(spacing: 7) {
@@ -718,7 +737,7 @@ struct PDFReaderView: View {
     // MARK: - Bookmark Feedback & Helpers
 
     private func handleToggleBookmark() {
-        sessionTracker.registerActivity()
+        registerUserActivity()
         let saved = store.togglePDFBookmark(
             bookID: readerState.bookID,
             pageIndex: readerState.currentPageIndex,
@@ -794,7 +813,7 @@ struct PDFReaderView: View {
 
             if bookmarkFeedbackShowsViewAction {
                 Button {
-                    sessionTracker.registerActivity()
+                    registerUserActivity()
                     dismissBookmarkToast()
                     activeNavigationTab = .bookmarks
                 } label: {
@@ -851,10 +870,32 @@ struct PDFReaderView: View {
         activeOrientationLock.exitReader()
     }
 
+    private func enterIdleTimerIfNeeded() {
+        guard !hasEnteredIdleTimer else {
+            return
+        }
+        hasEnteredIdleTimer = true
+        activeIdleTimer.enterReader(isSceneActive: scenePhase == .active)
+    }
+
+    private func exitIdleTimerIfNeeded() {
+        guard hasEnteredIdleTimer else {
+            return
+        }
+        hasEnteredIdleTimer = false
+        activeIdleTimer.exitReader()
+    }
+
+    private func registerUserActivity() {
+        sessionTracker.registerActivity()
+        activeIdleTimer.registerActivity()
+    }
+
     private func closeReader() {
         isDismissing = true
         leftEdgeTapResolver.cancel()
         exitOrientationLockIfNeeded()
+        exitIdleTimerIfNeeded()
         dismissBookmarkToast()
         dismissDoubleTapHint()
         searchCacheGeneration &+= 1

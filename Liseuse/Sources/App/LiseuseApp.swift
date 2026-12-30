@@ -22,6 +22,7 @@ struct LiseuseApp: App {
     @State private var eyeProtection = EyeProtectionController()
     @State private var readingDisplayPrefs = ReadingDisplayPreferencesStore()
     @State private var orientationLock = ReaderOrientationLockController.shared
+    @State private var idleTimer = ReaderIdleTimerController.shared
     #if DEBUG
     @State private var screenshotWebSourcesStore: WebSourcesStore?
     private let screenshotVaultRootDirectory: URL?
@@ -54,6 +55,7 @@ struct LiseuseApp: App {
                 .environment(eyeProtection)
                 .environment(readingDisplayPrefs)
                 .environment(orientationLock)
+                .environment(idleTimer)
                 .eyeProtectionOverlay(
                     eyeProtection,
                     isDarkSurface: appearanceStore.mode == .dark

@@ -17,6 +17,7 @@ struct EPUBReaderHUDView: View {
     @State private var scrubbedProgress: Double? = nil
     @State private var isScrubbing: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(ReaderIdleTimerController.self) private var idleTimer: ReaderIdleTimerController?
 
     init(
         state: EPUBReaderState,
@@ -233,6 +234,7 @@ struct EPUBReaderHUDView: View {
                     }
                     isScrubbing = true
                     scrubbedProgress = min(max(progress, 0.0), 1.0)
+                    (idleTimer ?? ReaderIdleTimerController.shared).registerActivity()
                 },
                 onScrubEnded: { finalProgress, _ in
                     isScrubbing = false
