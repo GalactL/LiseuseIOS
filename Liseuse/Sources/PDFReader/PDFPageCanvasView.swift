@@ -908,6 +908,7 @@ extension PDFPageCanvasView {
                 && (previouslyZoomed != wasZoomed || abs(state.zoomScaleRatio - previousRatio) > 0.005)
             if !isApplyingProgrammaticChange && didChangeUserZoom {
                 tapResolver.cancel()
+                ReaderIdleTimerController.shared.registerActivity()
             }
         }
 
