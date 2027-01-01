@@ -1,0 +1,87 @@
+name: Build Windows Desktop App (.exe / .msi)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'windows/**'
+      - 'sync-protocol/**'
+      - '.github/workflows/windows-build.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'sync-protocol/**'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Test & Build Windows Installers (NSIS / MSI)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      COREPACK_ENABLE_STRICT: "0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+
+      - name: Setup stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+
+      - name: Verify sync-protocol cryptographic golden vectors
+        run: node sync-protocol/scripts/verify-vectors.mjs
+
+      - name: Install Windows frontend dependencies
+        run: pnpm --dir windows install --frozen-lockfile
+
+      - name: Typecheck Windows frontend
+        run: pnpm --dir windows run typecheck
+
+      - name: Run Windows frontend unit tests
+        run: pnpm --dir windows test
+
+      - name: Build Windows frontend bundle
+        run: pnpm --dir windows run build
+
+      - name: Run Rust backend tests
+        run: cargo test --manifest-path windows/src-tauri/Cargo.toml
+
+      - name: Build Windows desktop installer bundles (NSIS & MSI)
+        run: pnpm --dir windows tauri build --bundles nsis,msi
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Liseuse-windows-installers
+          path: |
+            windows/src-tauri/target/release/bundle/nsis/*.exe
+            windows/src-tauri/target/release/bundle/msi/*.msi
+          retention-days: 30
+          if-no-files-found: error
