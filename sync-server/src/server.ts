@@ -177,8 +177,16 @@ async function streamBlobToTempFile(
       settled = true;
       req.unpipe();
       writeStream.destroy();
-      void fsp.unlink(tempFilePath).catch(() => {});
-      reject(err);
+      const unlinkAndReject = async () => {
+        if (!writeStream.closed) {
+          await new Promise<void>((resolveClose) => {
+            writeStream.once("close", () => resolveClose());
+          });
+        }
+        await fsp.unlink(tempFilePath).catch(() => {});
+        reject(err);
+      };
+      void unlinkAndReject();
     };
 
     writeStream.on("error", (err) => {

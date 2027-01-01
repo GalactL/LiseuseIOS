@@ -567,4 +567,75 @@ describe("changes, blobs, reference counting, concurrency, and orphan GC", () =>
     assert.equal(oversizeRes.status, 413);
     assert.equal(((await oversizeRes.json()) as { error: string }).error, "payload_too_large");
   });
+
+  it("leaves zero .tmp files after first-chunk oversize 413 and aborted mid-upload socket", async () => {
+    const { host, port, dir } = await startInitializedServer({ maxBlobBytes: 256 });
+    const tmpDir = path.join(dir, "tmp");
+
+    // 1. Chunked PUT whose very first chunk exceeds maxBlobBytes -> 413 and zero leftover .tmp files
+    const oversizeBlobId = crypto.randomBytes(32).toString("hex");
+    const firstChunkStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: host,
+          port,
+          path: `/v1/blobs/${oversizeBlobId}`,
+          method: "PUT",
+          headers: {
+            ...AUTH,
+            "Content-Type": "application/octet-stream",
+            "Transfer-Encoding": "chunked"
+          }
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        }
+      );
+      req.on("error", (err) => {
+        if ((err as NodeJS.ErrnoException).code !== "ECONNRESET") {
+          reject(err);
+        }
+      });
+      req.write(crypto.randomBytes(512));
+      req.end();
+    });
+    assert.equal(firstChunkStatus, 413);
+    assert.deepEqual(fs.readdirSync(tmpDir), []);
+
+    // 2. Aborted mid-upload client socket -> zero leftover .tmp files
+    const abortedBlobId = crypto.randomBytes(32).toString("hex");
+    const abortReq = http.request({
+      hostname: host,
+      port,
+      path: `/v1/blobs/${abortedBlobId}`,
+      method: "PUT",
+      headers: {
+        ...AUTH,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": "256"
+      }
+    });
+    abortReq.on("error", () => {
+      // Expected when client destroys the socket mid-upload
+    });
+    abortReq.write(crypto.randomBytes(64));
+
+    // Wait until the server has created the temp file mid-upload
+    const waitForCondition = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    await waitForCondition(() => fs.readdirSync(tmpDir).length > 0);
+    assert.equal(fs.readdirSync(tmpDir).length, 1);
+
+    // Abort client socket mid-upload
+    abortReq.destroy();
+
+    await waitForCondition(() => fs.readdirSync(tmpDir).length === 0);
+    assert.deepEqual(fs.readdirSync(tmpDir), []);
+  });
 });

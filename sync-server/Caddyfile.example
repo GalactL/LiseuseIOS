@@ -2,7 +2,7 @@
     # Let's Encrypt HTTPS est géré automatiquement par Caddy.
     # Autorise le téléversement de gros fichiers PDF/EPUB chiffrés (aligné sur MAX_BLOB_BYTES).
     request_body {
-        max_size 520MB
+        max_size 520MiB
     }
 
     header {
