@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -46,6 +46,32 @@ export const SyncSettingsPanel: React.FC = () => {
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
   const [resetConfirmText, setResetConfirmText] = useState('');
+
+  useEffect(() => {
+    if (qrStep === 'closed' && !confirmDisconnect && resetStep === 0) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') {
+        return;
+      }
+      if (qrStep !== 'closed') {
+        e.preventDefault();
+        setQrStep('closed');
+        setQrDataUrl(null);
+        setQrUri(null);
+      } else if (confirmDisconnect) {
+        e.preventDefault();
+        setConfirmDisconnect(false);
+      } else if (resetStep > 0) {
+        e.preventDefault();
+        setResetStep(0);
+        setResetConfirmText('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDisconnect, qrStep, resetStep]);
 
   const handleGenerateKey = async () => {
     try {
@@ -535,6 +561,7 @@ export const SyncSettingsPanel: React.FC = () => {
                 </p>
                 <input
                   className="input"
+                  aria-label="Confirmation de réinitialisation (tapez REINITIALISER)"
                   value={resetConfirmText}
                   onChange={(e) => setResetConfirmText(e.target.value)}
                   placeholder="REINITIALISER"

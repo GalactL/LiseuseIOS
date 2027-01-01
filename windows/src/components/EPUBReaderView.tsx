@@ -19,9 +19,10 @@ import {
   wordCountInPlainText,
   type ReaderFooterDisplayMode,
 } from '../lib/eta';
+import { sanitizeAndHighlightEpubHtml } from '../lib/epubSanitize';
 import { computeBookProgressPercent } from '../lib/libraryHelpers';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
-import { EDITORIAL_THEMES } from '../lib/theme';
+import { EDITORIAL_THEMES, getReaderShellStyle } from '../lib/theme';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 import type {
   Book,
@@ -61,25 +62,6 @@ function lineHeightValue(spacing: ReaderLineSpacing): number {
     case 'relaxed':
       return 1.96;
   }
-}
-
-function highlightQueryInHtml(html: string, query: string): string {
-  const trimmed = query.trim();
-  if (!trimmed || trimmed.length < 2) {
-    return html;
-  }
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`(${escaped})`, 'gi');
-  // Highlight only text outside HTML tags
-  return html.replace(/(<[^>]+>)|([^<]+)/g, (match, tag: string | undefined, text: string | undefined) => {
-    if (tag) {
-      return tag;
-    }
-    if (!text) {
-      return match;
-    }
-    return text.replace(regex, '<mark>$1</mark>');
-  });
 }
 
 function flattenOutline(items: EpubOutlineItem[]): EpubOutlineItem[] {
@@ -135,12 +117,146 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const trackerRef = useRef<ActiveReadingSessionTracker | null>(null);
   const scrollSaveTimerRef = useRef<number | null>(null);
+  const isProgrammaticScrollRef = useRef(false);
+  const programmaticScrollSeqRef = useRef(0);
+  const chapterFractionRef = useRef(book.chapterProgressFraction);
+  const inFlightLocalSavesRef = useRef(0);
+  const lastLocalSavedPosRef = useRef<{ chapter: number; fraction: number } | null>(null);
+  const lastObservedRemoteRevisionRef = useRef<number | null>(
+    book.pendingRevert?.appliedRemoteRevision ?? null
+  );
+  const lastObservedBookPosRef = useRef({
+    chapter: book.currentChapterIndex,
+    fraction: book.chapterProgressFraction,
+  });
+  const lastBookIdRef = useRef(book.id);
 
   const prefs = localPrefs.readerPreferences;
   const effectiveTheme: ReadingTheme = book.preferredTheme ?? prefs.theme;
-  const themeTokens = EDITORIAL_THEMES[effectiveTheme];
+  const isReducedGlass =
+    localPrefs.appearance.reducedGlass ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reducedGlass === 'true');
+  const readerShellStyle = useMemo(
+    () => getReaderShellStyle(effectiveTheme, isReducedGlass) as React.CSSProperties,
+    [effectiveTheme, isReducedGlass]
+  );
 
   const totalChapters = Math.max(1, epubPkg?.chapters.length ?? book.pageCount);
+
+  const clearPendingScrollSave = useCallback(() => {
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = null;
+    }
+  }, []);
+
+  const applyProgrammaticScroll = useCallback((fraction: number, immediateIfMounted = false) => {
+    const clampedFrac = Math.max(0, Math.min(1, fraction));
+    const seq = ++programmaticScrollSeqRef.current;
+    isProgrammaticScrollRef.current = true;
+    if (immediateIfMounted && viewportRef.current) {
+      const vp = viewportRef.current;
+      const scrollable = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      vp.scrollTop = Math.round(scrollable * clampedFrac);
+    }
+    window.requestAnimationFrame(() => {
+      const vp = viewportRef.current;
+      if (vp) {
+        const scrollable = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        vp.scrollTop = Math.round(scrollable * clampedFrac);
+      }
+      window.requestAnimationFrame(() => {
+        if (programmaticScrollSeqRef.current === seq) {
+          isProgrammaticScrollRef.current = false;
+        }
+      });
+    });
+  }, []);
+
+  const applyExternalPosition = useCallback(
+    (nextChapterRaw: number, nextFractionRaw: number) => {
+      clearPendingScrollSave();
+      const maxIdx = Math.max(0, totalChapters - 1);
+      const nextChapter = Math.max(0, Math.min(nextChapterRaw, maxIdx));
+      const nextFraction = Math.max(0, Math.min(1, nextFractionRaw));
+      chapterFractionRef.current = nextFraction;
+      setChapterFraction(nextFraction);
+      if (nextChapter === chapterIndex) {
+        applyProgrammaticScroll(nextFraction, true);
+      } else {
+        setChapterIndex(nextChapter);
+      }
+    },
+    [applyProgrammaticScroll, chapterIndex, clearPendingScrollSave, totalChapters]
+  );
+
+  // Sync incoming remote jumps & external position updates without triggering a save
+  useEffect(() => {
+    if (book.conflict !== null) {
+      clearPendingScrollSave();
+    }
+
+    const remoteRev = book.pendingRevert?.appliedRemoteRevision ?? null;
+    if (book.id !== lastBookIdRef.current) {
+      lastBookIdRef.current = book.id;
+      lastObservedRemoteRevisionRef.current = remoteRev;
+      lastObservedBookPosRef.current = {
+        chapter: book.currentChapterIndex,
+        fraction: book.chapterProgressFraction,
+      };
+      lastLocalSavedPosRef.current = null;
+      chapterFractionRef.current = book.chapterProgressFraction;
+      setChapterIndex(Math.max(0, book.currentChapterIndex));
+      setChapterFraction(book.chapterProgressFraction);
+      return;
+    }
+
+    if (remoteRev !== null && remoteRev !== lastObservedRemoteRevisionRef.current) {
+      lastObservedRemoteRevisionRef.current = remoteRev;
+      lastObservedBookPosRef.current = {
+        chapter: book.currentChapterIndex,
+        fraction: book.chapterProgressFraction,
+      };
+      lastLocalSavedPosRef.current = null;
+      applyExternalPosition(book.currentChapterIndex, book.chapterProgressFraction);
+      return;
+    }
+    if (remoteRev === null) {
+      lastObservedRemoteRevisionRef.current = null;
+    }
+
+    const prev = lastObservedBookPosRef.current;
+    const positionChanged =
+      book.currentChapterIndex !== prev.chapter ||
+      Math.abs(book.chapterProgressFraction - prev.fraction) > 0.0005;
+
+    if (positionChanged) {
+      lastObservedBookPosRef.current = {
+        chapter: book.currentChapterIndex,
+        fraction: book.chapterProgressFraction,
+      };
+      const saved = lastLocalSavedPosRef.current;
+      const matchesLocalSave =
+        saved !== null &&
+        saved.chapter === book.currentChapterIndex &&
+        Math.abs(saved.fraction - book.chapterProgressFraction) <= 0.001;
+      if (matchesLocalSave) {
+        lastLocalSavedPosRef.current = null;
+        return;
+      }
+      if (inFlightLocalSavesRef.current === 0 && scrollSaveTimerRef.current === null) {
+        applyExternalPosition(book.currentChapterIndex, book.chapterProgressFraction);
+      }
+    }
+  }, [
+    applyExternalPosition,
+    book.chapterProgressFraction,
+    book.conflict,
+    book.currentChapterIndex,
+    book.id,
+    book.pendingRevert?.appliedRemoteRevision,
+    clearPendingScrollSave,
+  ]);
 
   const bookBookmarks = useMemo(
     () =>
@@ -247,13 +363,8 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
           next[chapterIndex] = wc;
           return next;
         });
-        // Restore approximate scroll position
-        window.requestAnimationFrame(() => {
-          const vp = viewportRef.current;
-          if (!vp) return;
-          const scrollable = Math.max(0, vp.scrollHeight - vp.clientHeight);
-          vp.scrollTop = Math.round(scrollable * chapterFraction);
-        });
+        // Restore approximate scroll position without triggering a progress save
+        applyProgrammaticScroll(chapterFractionRef.current);
       } catch (err) {
         if (!cancelled) {
           setLoadError(err instanceof Error ? err.message : String(err));
@@ -263,60 +374,82 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
     return () => {
       cancelled = true;
     };
-  }, [book.id, chapterIndex, epubPkg]);
+  }, [applyProgrammaticScroll, book.id, chapterIndex, epubPkg]);
 
   const persistProgress = useCallback(
     (nextChapter: number, nextFraction: number) => {
+      if (book.conflict !== null) {
+        return;
+      }
       const clampedFrac = Math.max(0, Math.min(1, nextFraction));
       const nextStatus =
         nextChapter >= totalChapters - 1 && clampedFrac >= 0.95 ? 'finished' : 'reading';
+      lastLocalSavedPosRef.current = { chapter: nextChapter, fraction: clampedFrac };
+      inFlightLocalSavesRef.current += 1;
       void saveReadingProgress({
         bookId: book.id,
         currentPageIndex: nextChapter,
         currentChapterIndex: nextChapter,
         chapterProgressFraction: clampedFrac,
         status: nextStatus,
+      }).finally(() => {
+        inFlightLocalSavesRef.current = Math.max(0, inFlightLocalSavesRef.current - 1);
       });
     },
-    [book.id, saveReadingProgress, totalChapters]
+    [book.conflict, book.id, saveReadingProgress, totalChapters]
   );
 
   const navigateToChapter = useCallback(
     (targetChapter: number, recordHistory = true, targetFraction = 0) => {
+      clearPendingScrollSave();
       const clamped = Math.max(0, Math.min(targetChapter, totalChapters - 1));
+      const clampedFrac = Math.max(0, Math.min(1, targetFraction));
       trackerRef.current?.recordActivity();
       if (recordHistory && clamped !== chapterIndex) {
         setHistoryBack((prev) => [...prev.slice(-24), chapterIndex]);
         setHistoryForward([]);
       }
-      setChapterIndex(clamped);
-      setChapterFraction(targetFraction);
-      persistProgress(clamped, targetFraction);
+      chapterFractionRef.current = clampedFrac;
+      setChapterFraction(clampedFrac);
+      if (clamped === chapterIndex) {
+        applyProgrammaticScroll(clampedFrac, true);
+      } else {
+        setChapterIndex(clamped);
+      }
+      persistProgress(clamped, clampedFrac);
     },
-    [chapterIndex, persistProgress, totalChapters]
+    [applyProgrammaticScroll, chapterIndex, clearPendingScrollSave, persistProgress, totalChapters]
   );
 
   const handleViewportScroll = () => {
+    if (isProgrammaticScrollRef.current) {
+      return;
+    }
     const vp = viewportRef.current;
     if (!vp) return;
     trackerRef.current?.recordActivity();
     const scrollable = vp.scrollHeight - vp.clientHeight;
     const frac = scrollable > 0 ? Math.min(1, Math.max(0, vp.scrollTop / scrollable)) : 0;
+    chapterFractionRef.current = frac;
     setChapterFraction(frac);
 
-    if (scrollSaveTimerRef.current !== null) {
-      window.clearTimeout(scrollSaveTimerRef.current);
+    if (book.conflict !== null) {
+      return;
     }
+    clearPendingScrollSave();
     scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null;
       persistProgress(chapterIndex, frac);
     }, 500);
   };
 
   const goHistoryBack = () => {
     if (historyBack.length === 0) return;
+    clearPendingScrollSave();
     const prevCh = historyBack[historyBack.length - 1];
     setHistoryBack((h) => h.slice(0, -1));
     setHistoryForward((f) => [...f, chapterIndex]);
+    chapterFractionRef.current = 0;
     setChapterIndex(prevCh);
     setChapterFraction(0);
     persistProgress(prevCh, 0);
@@ -324,9 +457,11 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
 
   const goHistoryForward = () => {
     if (historyForward.length === 0) return;
+    clearPendingScrollSave();
     const nextCh = historyForward[historyForward.length - 1];
     setHistoryForward((f) => f.slice(0, -1));
     setHistoryBack((b) => [...b, chapterIndex]);
+    chapterFractionRef.current = 0;
     setChapterIndex(nextCh);
     setChapterFraction(0);
     persistProgress(nextCh, 0);
@@ -406,8 +541,13 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   };
 
   const handleBookPositionApplied = (updated: Book) => {
-    setChapterIndex(Math.max(0, Math.min(updated.currentChapterIndex, totalChapters - 1)));
-    setChapterFraction(updated.chapterProgressFraction);
+    lastObservedBookPosRef.current = {
+      chapter: updated.currentChapterIndex,
+      fraction: updated.chapterProgressFraction,
+    };
+    lastObservedRemoteRevisionRef.current = null;
+    lastLocalSavedPosRef.current = null;
+    applyExternalPosition(updated.currentChapterIndex, updated.chapterProgressFraction);
   };
 
   const eta = useMemo(
@@ -437,17 +577,15 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
 
   const renderedHtml = useMemo(() => {
     if (!chapter) return '';
-    return activeHighlight ? highlightQueryInHtml(chapter.html, activeHighlight) : chapter.html;
+    return sanitizeAndHighlightEpubHtml(chapter.html, activeHighlight);
   }, [activeHighlight, chapter]);
 
   return (
     <div
-      className="reader-shell"
+      className={`reader-shell ${effectiveTheme}`}
+      data-reader-theme={effectiveTheme}
       data-testid="epub-reader-view"
-      style={{
-        backgroundColor: themeTokens.backgroundHex,
-        color: themeTokens.foregroundHex,
-      }}
+      style={readerShellStyle}
     >
       {/* Top Floating HUD */}
       {hudVisible && (
@@ -474,7 +612,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
               >
                 {book.title}
               </div>
-              <div style={{ fontSize: 12, opacity: 0.72 }}>
+              <div className="reader-hud-muted" style={{ fontSize: 12 }}>
                 {chapter?.title ?? `Chapitre ${chapterIndex + 1} sur ${totalChapters}`}
               </div>
             </div>
@@ -645,6 +783,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
           className="drawer-scrim"
           role="dialog"
           aria-modal="true"
+          aria-labelledby="epub-drawer-title"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setActiveDrawer('none');
@@ -653,7 +792,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
         >
           <div className="glass-sheet drawer-panel" style={{ color: 'var(--text-primary)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0, fontSize: 18 }}>
+              <h3 id="epub-drawer-title" style={{ margin: 0, fontSize: 18 }}>
                 {activeDrawer === 'toc'
                   ? 'Sommaire'
                   : activeDrawer === 'bookmarks'
@@ -736,6 +875,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
                     max={32}
                     step={1}
                     style={{ width: '100%' }}
+                    aria-label="Taille de la police"
                     value={Math.round(prefs.fontSizePoints)}
                     onChange={(e) =>
                       void updateLocalPrefs((prev) => ({
@@ -886,6 +1026,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
                   <input
                     ref={searchInputRef}
                     className="input"
+                    aria-label="Rechercher dans le livre"
                     placeholder="Rechercher dans le texte…"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}

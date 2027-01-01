@@ -102,7 +102,7 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
               <strong style={{ fontSize: 14 }}>
                 Conflit de progression détecté entre deux appareils
               </strong>
-              <div style={{ fontSize: 12.5, opacity: 0.82 }}>
+              <div className="reader-hud-muted" style={{ fontSize: 12.5 }}>
                 Deux lectures hors ligne ont divergé. Choisissez la position à conserver sur tous vos
                 appareils :
               </div>
@@ -119,7 +119,7 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
                 <span>Cet appareil ({conflict.local.deviceName})</span>
               </div>
               <div style={{ fontSize: 13 }}>{describePosition(book, conflict.local)}</div>
-              <div style={{ fontSize: 12, opacity: 0.78 }}>
+              <div className="reader-hud-muted" style={{ fontSize: 12 }}>
                 Statut : {statusLabelFr(conflict.local.status)} ·{' '}
                 {formatTimestampFr(conflict.local.updatedAt)}
               </div>
@@ -143,7 +143,7 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
                 <span>Appareil distant ({conflict.remote.deviceName})</span>
               </div>
               <div style={{ fontSize: 13 }}>{describePosition(book, conflict.remote)}</div>
-              <div style={{ fontSize: 12, opacity: 0.78 }}>
+              <div className="reader-hud-muted" style={{ fontSize: 12 }}>
                 Statut : {statusLabelFr(conflict.remote.status)} ·{' '}
                 {formatTimestampFr(conflict.remote.updatedAt)}
               </div>

@@ -148,6 +148,85 @@ export const EDITORIAL_THEMES: Record<ReadingTheme, EditorialThemeTokens> = {
   },
 };
 
+export interface ReaderGlassPaletteTokens {
+  theme: ReadingTheme;
+  isDark: boolean;
+  hudBg: string;
+  reducedHudBg: string;
+  hudBorder: string;
+  reducedHudBorder: string;
+  hudText: string;
+  hudMuted: string;
+  hudBtnBg: string;
+  cardBg: string;
+  reducedCardBg: string;
+}
+
+/**
+ * Mirrors iOS ReaderGlassPalette.papier / .sepia / .nuit so Reader HUD bars,
+ * "Revenir" toast, and Conflict Choice Banner always achieve >= 4.5:1 WCAG AA
+ * contrast regardless of app Clair/Sombre mode (including Sombre + Sépia and Clair + Nuit).
+ */
+export const READER_GLASS_PALETTES: Record<ReadingTheme, ReaderGlassPaletteTokens> = {
+  papier: {
+    theme: 'papier',
+    isDark: false,
+    hudBg: 'rgba(255, 255, 255, 0.88)',
+    reducedHudBg: '#FFFFFF',
+    hudBorder: 'rgba(28, 27, 24, 0.14)',
+    reducedHudBorder: 'rgba(28, 27, 24, 0.2)',
+    hudText: '#1C1B18',
+    hudMuted: '#54504A',
+    hudBtnBg: 'rgba(28, 27, 24, 0.07)',
+    cardBg: 'rgba(255, 255, 255, 0.82)',
+    reducedCardBg: '#FAF8F4',
+  },
+  sepia: {
+    theme: 'sepia',
+    isDark: false,
+    hudBg: 'rgba(250, 243, 227, 0.9)',
+    reducedHudBg: '#FAF3E3',
+    hudBorder: 'rgba(62, 46, 28, 0.18)',
+    reducedHudBorder: 'rgba(62, 46, 28, 0.24)',
+    hudText: '#1C1B18',
+    hudMuted: '#54504A',
+    hudBtnBg: 'rgba(62, 46, 28, 0.08)',
+    cardBg: 'rgba(255, 251, 241, 0.88)',
+    reducedCardBg: '#FFFBF1',
+  },
+  nuit: {
+    theme: 'nuit',
+    isDark: true,
+    hudBg: 'rgba(32, 32, 30, 0.88)',
+    reducedHudBg: '#222220',
+    hudBorder: 'rgba(255, 255, 255, 0.22)',
+    reducedHudBorder: 'rgba(255, 255, 255, 0.26)',
+    hudText: '#EDEAE2',
+    hudMuted: '#B8B5AE',
+    hudBtnBg: 'rgba(237, 234, 226, 0.1)',
+    cardBg: 'rgba(44, 44, 42, 0.88)',
+    reducedCardBg: '#2C2C2A',
+  },
+};
+
+export function getReaderShellStyle(
+  theme: ReadingTheme,
+  reducedGlass: boolean
+): Record<string, string> {
+  const editorial = EDITORIAL_THEMES[theme];
+  const glass = READER_GLASS_PALETTES[theme];
+  return {
+    backgroundColor: editorial.backgroundHex,
+    color: editorial.foregroundHex,
+    '--reader-hud-bg': reducedGlass ? glass.reducedHudBg : glass.hudBg,
+    '--reader-hud-border': reducedGlass ? glass.reducedHudBorder : glass.hudBorder,
+    '--reader-hud-text': glass.hudText,
+    '--reader-hud-muted': glass.hudMuted,
+    '--reader-hud-btn-bg': glass.hudBtnBg,
+    '--reader-card-bg': reducedGlass ? glass.reducedCardBg : glass.cardBg,
+  };
+}
+
 export function getCanvasColor(
   preset: AppBackgroundColorPreset,
   mode: AppAppearanceMode

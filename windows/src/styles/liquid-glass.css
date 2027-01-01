@@ -900,6 +900,72 @@ body,
   overflow: hidden;
 }
 
+/* Reader-theme-scoped chrome variables matching iOS ReaderGlassPalette */
+.reader-shell.papier {
+  --reader-hud-bg: rgba(255, 255, 255, 0.88);
+  --reader-hud-border: rgba(28, 27, 24, 0.14);
+  --reader-hud-text: #1c1b18;
+  --reader-hud-muted: #54504a;
+  --reader-hud-btn-bg: rgba(28, 27, 24, 0.07);
+  --reader-card-bg: rgba(255, 255, 255, 0.82);
+}
+
+.reader-shell.sepia {
+  --reader-hud-bg: rgba(250, 243, 227, 0.9);
+  --reader-hud-border: rgba(62, 46, 28, 0.18);
+  --reader-hud-text: #1c1b18;
+  --reader-hud-muted: #54504a;
+  --reader-hud-btn-bg: rgba(62, 46, 28, 0.08);
+  --reader-card-bg: rgba(255, 251, 241, 0.88);
+}
+
+.reader-shell.nuit {
+  --reader-hud-bg: rgba(32, 32, 30, 0.88);
+  --reader-hud-border: rgba(255, 255, 255, 0.22);
+  --reader-hud-text: #edeae2;
+  --reader-hud-muted: #b8b5ae;
+  --reader-hud-btn-bg: rgba(237, 234, 226, 0.1);
+  --reader-card-bg: rgba(44, 44, 42, 0.88);
+}
+
+:root[data-reduced-glass='true'] .reader-shell.papier {
+  --reader-hud-bg: #ffffff;
+  --reader-hud-border: rgba(28, 27, 24, 0.2);
+  --reader-card-bg: #faf8f4;
+}
+
+:root[data-reduced-glass='true'] .reader-shell.sepia {
+  --reader-hud-bg: #faf3e3;
+  --reader-hud-border: rgba(62, 46, 28, 0.24);
+  --reader-card-bg: #fffbf1;
+}
+
+:root[data-reduced-glass='true'] .reader-shell.nuit {
+  --reader-hud-bg: #222220;
+  --reader-hud-border: rgba(255, 255, 255, 0.26);
+  --reader-card-bg: #2c2c2a;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .reader-shell.papier {
+    --reader-hud-bg: #ffffff;
+    --reader-hud-border: rgba(28, 27, 24, 0.2);
+    --reader-card-bg: #faf8f4;
+  }
+
+  .reader-shell.sepia {
+    --reader-hud-bg: #faf3e3;
+    --reader-hud-border: rgba(62, 46, 28, 0.24);
+    --reader-card-bg: #fffbf1;
+  }
+
+  .reader-shell.nuit {
+    --reader-hud-bg: #222220;
+    --reader-hud-border: rgba(255, 255, 255, 0.26);
+    --reader-card-bg: #2c2c2a;
+  }
+}
+
 .reader-hud-top {
   position: relative;
   z-index: 15;
@@ -929,10 +995,38 @@ body,
 
 .reader-glass-surface {
   background: var(--reader-hud-bg, var(--glass-elevated-bg));
+  color: var(--reader-hud-text, var(--text-primary));
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--reader-border, var(--glass-border));
+  border: 1px solid var(--reader-hud-border, var(--glass-border));
   box-shadow: var(--glass-shadow-elevated);
+}
+
+.reader-glass-surface .btn:not(.btn-primary):not(.btn-destructive):not(.btn-destructive-solid) {
+  background: var(--reader-hud-btn-bg, var(--glass-elevated-bg));
+  color: var(--reader-hud-text, var(--text-primary));
+  border-color: var(--reader-hud-border, var(--hairline));
+}
+
+.reader-glass-surface .btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--reader-hud-muted, var(--text-secondary));
+}
+
+.reader-glass-surface .btn-ghost:hover:not(:disabled) {
+  background: var(--reader-hud-btn-bg, var(--glass-subtle-bg));
+  color: var(--reader-hud-text, var(--text-primary));
+}
+
+.reader-glass-surface .reader-hud-muted {
+  color: var(--reader-hud-muted, var(--text-secondary));
+}
+
+.reader-glass-surface .glass-card {
+  background: var(--reader-card-bg, var(--reader-hud-btn-bg));
+  color: var(--reader-hud-text, var(--text-primary));
+  border-color: var(--reader-hud-border, var(--glass-border));
 }
 
 .reader-viewport {

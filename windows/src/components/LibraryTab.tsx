@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   CloudDownload,
@@ -103,6 +103,33 @@ export const LibraryTab: React.FC = () => {
     () => (detailBookId ? books.find((b) => b.id === detailBookId) ?? null : null),
     [books, detailBookId]
   );
+
+  useEffect(() => {
+    if (!deleteTargetBook && !pendingDuplicate && !shelfManagerOpen && !detailBookId) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') {
+        return;
+      }
+      if (deleteTargetBook) {
+        e.preventDefault();
+        setDeleteTargetBook(null);
+      } else if (pendingDuplicate) {
+        e.preventDefault();
+        cancelDuplicate();
+      } else if (shelfManagerOpen) {
+        e.preventDefault();
+        setEditingShelfId(null);
+        setShelfManagerOpen(false);
+      } else if (detailBookId) {
+        e.preventDefault();
+        setDetailBookId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cancelDuplicate, deleteTargetBook, detailBookId, pendingDuplicate, shelfManagerOpen]);
 
   const openDetails = (book: BookView) => {
     setDetailBookId(book.id);
@@ -1030,6 +1057,7 @@ export const LibraryTab: React.FC = () => {
                     <>
                       <input
                         className="input"
+                        aria-label={`Renommer l'étagère ${shelf.name}`}
                         value={editingShelfName}
                         onChange={(e) => setEditingShelfName(e.target.value)}
                       />

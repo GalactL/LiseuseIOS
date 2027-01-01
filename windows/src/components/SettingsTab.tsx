@@ -7,6 +7,7 @@ import {
   getSwatchColor,
   isEyeProtectionScheduleActive,
   parseScheduleTime,
+  syncBookPreferredTheme,
   syncDefaultReaderTheme,
 } from '../lib/theme';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
@@ -19,7 +20,7 @@ import type {
 import { SyncSettingsPanel } from './SyncSettingsPanel';
 
 export const SettingsTab: React.FC = () => {
-  const { localPrefs, updateLocalPrefs } = useLiseuseStore();
+  const { books, localPrefs, updateLocalPrefs, updateBookLocalOverrides } = useLiseuseStore();
   const { appearance, eyeProtection, readerPreferences } = localPrefs;
 
   const setAppearanceMode = (mode: AppAppearanceMode) => {
@@ -31,6 +32,12 @@ export const SettingsTab: React.FC = () => {
         theme: syncDefaultReaderTheme(mode, prev.readerPreferences.theme),
       },
     }));
+    for (const book of books) {
+      const nextTheme = syncBookPreferredTheme(mode, book.preferredTheme);
+      if (nextTheme !== book.preferredTheme) {
+        void updateBookLocalOverrides({ bookId: book.id, preferredTheme: nextTheme });
+      }
+    }
   };
 
   const intensityPercent = Math.round(clampEyeProtectionIntensity(eyeProtection.intensity) * 100);

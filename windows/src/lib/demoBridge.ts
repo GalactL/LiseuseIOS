@@ -415,6 +415,15 @@ function makeDemoEpubFleursDuMal(): DemoEpubContent {
   };
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function makeUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID().toLowerCase();
@@ -941,7 +950,7 @@ export function createDemoBridge(): DemoBridgeController {
             index: 0,
             title: 'Chapitre 1',
             plainText: `Texte importé pour ${baseName}.`,
-            html: `<h1>${baseName}</h1><p>Contenu importé localement dans votre bibliothèque chiffrée Liseuse.</p>`,
+            html: `<h1>${escapeHtml(baseName)}</h1><p>Contenu importé localement dans votre bibliothèque chiffrée Liseuse.</p>`,
           },
         ],
       });

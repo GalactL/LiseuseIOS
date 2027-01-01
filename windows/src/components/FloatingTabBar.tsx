@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { BarChart3, BookOpen, Globe, Settings } from 'lucide-react';
 import type { AppSection } from '../lib/types';
 
@@ -24,14 +24,24 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
   onSelect,
   unresolvedConflictsCount,
 }) => {
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const idx = TABS.findIndex((t) => t.id === activeSection);
+    let nextIdx: number | null = null;
     if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      onSelect(TABS[(idx + 1) % TABS.length].id);
+      nextIdx = (idx + 1) % TABS.length;
     } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = TABS.length - 1;
+    }
+    if (nextIdx !== null) {
       e.preventDefault();
-      onSelect(TABS[(idx - 1 + TABS.length) % TABS.length].id);
+      onSelect(TABS[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
     }
   };
 
@@ -43,13 +53,17 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
         aria-label="Sections principales"
         onKeyDown={handleKeyDown}
       >
-        {TABS.map(({ id, label, Icon }) => {
+        {TABS.map(({ id, label, Icon }, tabIndex) => {
           const isSelected = activeSection === id;
           return (
             <button
               key={id}
+              ref={(el) => {
+                tabRefs.current[tabIndex] = el;
+              }}
               type="button"
               role="tab"
+              tabIndex={isSelected ? 0 : -1}
               aria-selected={isSelected}
               aria-controls={`panel-${id}`}
               id={`tab-${id}`}

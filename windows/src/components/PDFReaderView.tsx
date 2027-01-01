@@ -25,7 +25,7 @@ import {
 } from '../lib/eta';
 import { computeBookProgressPercent } from '../lib/libraryHelpers';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
-import { EDITORIAL_THEMES } from '../lib/theme';
+import { getReaderShellStyle } from '../lib/theme';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 import type { Book, BookView } from '../lib/types';
 import { ReaderSyncOverlays } from './ReaderSyncOverlays';
@@ -39,6 +39,28 @@ interface PdfOutlineEntry {
 interface PdfSearchHit {
   pageIndex: number;
   excerpt: string;
+}
+
+function renderHighlightedExcerpt(excerpt: string, query: string): React.ReactNode {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return excerpt;
+  }
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = excerpt.split(new RegExp(`(${escaped})`, 'gi'));
+  if (parts.length <= 1) {
+    return excerpt;
+  }
+  const lower = trimmed.toLowerCase();
+  return parts.map((part, idx) =>
+    part.toLowerCase() === lower ? (
+      <mark key={idx} className="pdf-search-highlight">
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
 }
 
 function cropCanvasMargins(source: HTMLCanvasElement, target: HTMLCanvasElement): void {
@@ -114,9 +136,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [totalPages, setTotalPages] = useState(Math.max(1, book.pageCount));
-  const [currentPageIndex, setCurrentPageIndex] = useState(
-    Math.max(0, Math.min(book.currentPageIndex, Math.max(0, book.pageCount - 1)))
-  );
+  const [currentPageIndex, setCurrentPageIndex] = useState(Math.max(0, book.currentPageIndex));
   const [zoom, setZoom] = useState(1.15);
   const [twoPageSpread, setTwoPageSpread] = useState(
     localPrefs.readerPreferences.twoPageSpreadOnPadLandscape
@@ -133,6 +153,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'toc' | 'bookmarks' | 'search'>('none');
   const [outline, setOutline] = useState<PdfOutlineEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -145,9 +166,70 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const trackerRef = useRef<ActiveReadingSessionTracker | null>(null);
   const thumbnailCapturedRef = useRef(book.hasThumbnail);
+  const inFlightLocalSavesRef = useRef(0);
+  const lastLocalSavedPageRef = useRef<number | null>(null);
+  const lastObservedRemoteRevisionRef = useRef<number | null>(
+    book.pendingRevert?.appliedRemoteRevision ?? null
+  );
+  const lastObservedBookPageRef = useRef<number>(book.currentPageIndex);
+  const lastBookIdRef = useRef<string>(book.id);
 
   const effectiveTheme = book.preferredTheme ?? localPrefs.readerPreferences.theme;
-  const themeTokens = EDITORIAL_THEMES[effectiveTheme];
+  const isReducedGlass =
+    localPrefs.appearance.reducedGlass ||
+    (typeof document !== 'undefined' && document.documentElement.dataset.reducedGlass === 'true');
+  const readerShellStyle = useMemo(
+    () => getReaderShellStyle(effectiveTheme, isReducedGlass) as React.CSSProperties,
+    [effectiveTheme, isReducedGlass]
+  );
+
+  const clampPdfPage = useCallback(
+    (page: number) => {
+      if (pdfDoc && pdfDoc.numPages > 0) {
+        return Math.max(0, Math.min(page, pdfDoc.numPages - 1));
+      }
+      if (book.pageCount > 0) {
+        return Math.max(0, Math.min(page, book.pageCount - 1));
+      }
+      return Math.max(0, page);
+    },
+    [book.pageCount, pdfDoc]
+  );
+
+  // Sync incoming remote jumps & external position updates without triggering a save
+  useEffect(() => {
+    const remoteRev = book.pendingRevert?.appliedRemoteRevision ?? null;
+    if (book.id !== lastBookIdRef.current) {
+      lastBookIdRef.current = book.id;
+      lastObservedRemoteRevisionRef.current = remoteRev;
+      lastObservedBookPageRef.current = book.currentPageIndex;
+      lastLocalSavedPageRef.current = null;
+      setCurrentPageIndex(Math.max(0, book.currentPageIndex));
+      return;
+    }
+
+    if (remoteRev !== null && remoteRev !== lastObservedRemoteRevisionRef.current) {
+      lastObservedRemoteRevisionRef.current = remoteRev;
+      lastObservedBookPageRef.current = book.currentPageIndex;
+      lastLocalSavedPageRef.current = null;
+      setCurrentPageIndex(clampPdfPage(book.currentPageIndex));
+      return;
+    }
+    if (remoteRev === null) {
+      lastObservedRemoteRevisionRef.current = null;
+    }
+
+    if (book.currentPageIndex !== lastObservedBookPageRef.current) {
+      lastObservedBookPageRef.current = book.currentPageIndex;
+      if (lastLocalSavedPageRef.current === book.currentPageIndex) {
+        lastLocalSavedPageRef.current = null;
+        return;
+      }
+      if (inFlightLocalSavesRef.current === 0) {
+        setCurrentPageIndex(clampPdfPage(book.currentPageIndex));
+      }
+    }
+  }, [book.currentPageIndex, book.id, book.pendingRevert?.appliedRemoteRevision, clampPdfPage]);
 
   const bookBookmarks = useMemo(
     () =>
@@ -221,8 +303,10 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
           return;
         }
         setPdfDoc(loadedDoc);
-        setTotalPages(loadedDoc.numPages);
-        setCurrentPageIndex((prev) => Math.max(0, Math.min(prev, loadedDoc!.numPages - 1)));
+        if (loadedDoc.numPages > 0) {
+          setTotalPages(loadedDoc.numPages);
+          setCurrentPageIndex((prev) => Math.max(0, Math.min(prev, loadedDoc!.numPages - 1)));
+        }
 
         if (loadedDoc.numPages > 0 && loadedDoc.numPages !== book.pageCount) {
           void updateBookMetadata({
@@ -360,18 +444,25 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   // Persist reading progress cleanly
   const persistPage = useCallback(
     (pageIdx: number) => {
+      if (book.conflict !== null) {
+        return;
+      }
       const clamped = Math.max(0, Math.min(pageIdx, Math.max(0, totalPages - 1)));
       const nextStatus =
         clamped >= totalPages - 1 && totalPages > 1 ? 'finished' : 'reading';
+      lastLocalSavedPageRef.current = clamped;
+      inFlightLocalSavesRef.current += 1;
       void saveReadingProgress({
         bookId: book.id,
         currentPageIndex: clamped,
         currentChapterIndex: 0,
         chapterProgressFraction: 0,
         status: nextStatus,
+      }).finally(() => {
+        inFlightLocalSavesRef.current = Math.max(0, inFlightLocalSavesRef.current - 1);
       });
     },
-    [book.id, saveReadingProgress, totalPages]
+    [book.conflict, book.id, saveReadingProgress, totalPages]
   );
 
   const navigateToPage = useCallback(
@@ -470,13 +561,16 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pdfDoc || !searchQuery.trim()) {
+    const trimmedQuery = searchQuery.trim();
+    if (!pdfDoc || !trimmedQuery) {
       setSearchHits([]);
+      setSubmittedSearchQuery('');
       return;
     }
     setSearching(true);
+    setSubmittedSearchQuery(trimmedQuery);
     try {
-      const needle = searchQuery.trim().toLowerCase();
+      const needle = trimmedQuery.toLowerCase();
       const hits: PdfSearchHit[] = [];
       for (let i = 0; i < pdfDoc.numPages; i += 1) {
         const page = await pdfDoc.getPage(i + 1);
@@ -501,7 +595,10 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   };
 
   const handleBookPositionApplied = (updated: Book) => {
-    setCurrentPageIndex(Math.max(0, Math.min(updated.currentPageIndex, totalPages - 1)));
+    lastObservedBookPageRef.current = updated.currentPageIndex;
+    lastObservedRemoteRevisionRef.current = null;
+    lastLocalSavedPageRef.current = null;
+    setCurrentPageIndex(clampPdfPage(updated.currentPageIndex));
   };
 
   const sortedOutlinePages = useMemo(
@@ -533,12 +630,10 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
 
   return (
     <div
-      className="reader-shell"
+      className={`reader-shell ${effectiveTheme}`}
+      data-reader-theme={effectiveTheme}
       data-testid="pdf-reader-view"
-      style={{
-        backgroundColor: themeTokens.backgroundHex,
-        color: themeTokens.foregroundHex,
-      }}
+      style={readerShellStyle}
     >
       {/* Top Floating HUD */}
       {hudVisible && (
@@ -565,7 +660,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
               >
                 {book.title}
               </div>
-              <div style={{ fontSize: 12, opacity: 0.72 }}>
+              <div className="reader-hud-muted" style={{ fontSize: 12 }}>
                 Page {currentPageIndex + 1} sur {totalPages}
               </div>
             </div>
@@ -766,6 +861,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
           className="drawer-scrim"
           role="dialog"
           aria-modal="true"
+          aria-labelledby="pdf-drawer-title"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setActiveDrawer('none');
@@ -774,7 +870,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
         >
           <div className="glass-sheet drawer-panel" style={{ color: 'var(--text-primary)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0, fontSize: 18 }}>
+              <h3 id="pdf-drawer-title" style={{ margin: 0, fontSize: 18 }}>
                 {activeDrawer === 'toc'
                   ? 'Sommaire'
                   : activeDrawer === 'bookmarks'
@@ -876,6 +972,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
                   <input
                     ref={searchInputRef}
                     className="input"
+                    aria-label="Rechercher dans le PDF"
                     placeholder="Mot ou expression…"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -911,7 +1008,9 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
                         <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent-text)' }}>
                           Page {hit.pageIndex + 1}
                         </div>
-                        <div style={{ fontSize: 13, marginTop: 2 }}>…{hit.excerpt}…</div>
+                        <div style={{ fontSize: 13, marginTop: 2 }}>
+                          …{renderHighlightedExcerpt(hit.excerpt, submittedSearchQuery)}…
+                        </div>
                       </button>
                     ))}
                   </div>
