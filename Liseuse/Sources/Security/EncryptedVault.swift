@@ -655,6 +655,106 @@ final class EncryptedVault: @unchecked Sendable {
         try Self.removeItemIfExists(at: thumbnailFileURL(for: id), fileManager: fileManager)
     }
 
+    /// Removes the book, its local encrypted files, thumbnail, and bookmarks while
+    /// preserving all historical `ReadingSession` rows so cumulative reading time and streaks remain accurate.
+    func deleteBookPreservingSessions(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var catalog = try loadCatalogLocked()
+        catalog.books.removeAll { $0.id == id }
+        catalog.bookmarks.removeAll { $0.bookID == id }
+        try saveCatalogLocked(catalog)
+
+        let fileManager = FileManager.default
+        try Self.removeItemIfExists(at: pdfFileURL(for: id), fileManager: fileManager)
+        try Self.removeItemIfExists(at: epubFileURL(for: id), fileManager: fileManager)
+        try Self.removeItemIfExists(at: thumbnailFileURL(for: id), fileManager: fileManager)
+    }
+
+    /// Deletes only the local encrypted PDF/EPUB file for `id`, preserving the catalog entry and cover thumbnail.
+    func evictBookFile(id: UUID) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let fileManager = FileManager.default
+        try Self.removeItemIfExists(at: pdfFileURL(for: id), fileManager: fileManager)
+        try Self.removeItemIfExists(at: epubFileURL(for: id), fileManager: fileManager)
+    }
+
+    func hasLocalBookFile(bookID: UUID, format: BookFormat) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let targetURL = format == .pdf ? pdfFileURL(for: bookID) : epubFileURL(for: bookID)
+        return FileManager.default.fileExists(atPath: targetURL.path)
+    }
+
+    func restoreEvictedBookFile(bookID: UUID, format: BookFormat, data: Data) throws {
+        guard !data.isEmpty else {
+            throw VaultError.emptyData
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let targetURL: URL
+        let aad: Data
+        switch format {
+        case .pdf:
+            targetURL = pdfFileURL(for: bookID)
+            aad = Self.pdfAAD(for: bookID)
+        case .epub:
+            targetURL = epubFileURL(for: bookID)
+            aad = Self.epubAAD(for: bookID)
+        }
+
+        let sealed = try AESGCMCipher.seal(
+            data,
+            using: masterKey,
+            authenticating: aad
+        )
+        try writeProtectedAtomically(sealed, to: targetURL)
+    }
+
+    func loadRawBookPlaintextData(bookID: UUID, format: BookFormat) throws -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let targetURL: URL
+        let aad: Data
+        switch format {
+        case .pdf:
+            targetURL = pdfFileURL(for: bookID)
+            aad = Self.pdfAAD(for: bookID)
+        case .epub:
+            targetURL = epubFileURL(for: bookID)
+            aad = Self.epubAAD(for: bookID)
+        }
+
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            throw VaultError.fileNotFound
+        }
+
+        let sealedData: Data
+        do {
+            sealedData = try Data(contentsOf: targetURL)
+        } catch {
+            VaultLogger.error("Failed to read encrypted book blob for sync", code: "sync_book_read")
+            throw VaultError.ioFailure
+        }
+
+        return try AESGCMCipher.open(
+            sealedData,
+            using: masterKey,
+            authenticating: aad
+        )
+    }
+
+    func loadRawThumbnailData(bookID: UUID) throws -> Data? {
+        try loadThumbnail(for: bookID)
+    }
+
     func updateBook(_ book: Book) throws {
         lock.lock()
         defer { lock.unlock() }
