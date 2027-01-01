@@ -2,6 +2,7 @@ import SwiftUI
 
 enum SettingsNavigationRoute: Hashable, Sendable {
     case authorizedSources
+    case sync
 }
 
 struct SettingsView: View {
@@ -12,6 +13,7 @@ struct SettingsView: View {
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -99,6 +101,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         appearanceSection
                         readingSection
+                        syncSection
                         publicSourcesSection
                         authorizedSourcesSection
                         securitySection
@@ -132,6 +135,10 @@ struct SettingsView: View {
             switch route {
             case .authorizedSources:
                 AuthorizedSourcesSettingsView(store: webSourcesStore)
+            case .sync:
+                if let syncStore {
+                    SyncSettingsView(syncStore: syncStore)
+                }
             }
         }
         .alert("Action impossible", isPresented: isErrorAlertPresented) {
@@ -389,6 +396,63 @@ struct SettingsView: View {
             )
             .padding(16)
             .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+        }
+    }
+
+    // MARK: - Section 2b: Synchronisation
+
+    private var syncStatusSummary: String {
+        guard let syncStore else {
+            return "Désactivée"
+        }
+        return syncStore.status.displayLabel
+    }
+
+    private var syncSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Synchronisation")
+
+            NavigationLink(value: SettingsNavigationRoute.sync) {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.body)
+                        .foregroundStyle(palette.accentText)
+                        .accessibilityHidden(true)
+
+                    Text("Synchronisation")
+                        .font(.body)
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+
+                    Text(syncStatusSummary)
+                        .font(.subheadline)
+                        .foregroundStyle(
+                            syncStore?.isConfigured == true
+                                ? palette.accentText
+                                : palette.textSecondary
+                        )
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(syncStore == nil)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+            .accessibilityLabel("Synchronisation, \(syncStatusSummary)")
+            .accessibilityHint("Configurer votre serveur VPS chiffré de bout en bout et synchroniser vos appareils")
+
+            Text("Synchronisez votre bibliothèque, vos livres, marque-pages et statistiques entre iOS et Windows via votre propre serveur HTTPS chiffré de bout en bout.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
         }
     }
 

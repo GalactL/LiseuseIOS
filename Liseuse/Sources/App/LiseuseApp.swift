@@ -18,6 +18,7 @@ struct LiseuseApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryStore: LibraryStore
     @State private var webSourcesStore: WebSourcesStore
+    @State private var syncStore: SyncStore
     @State private var selectedSection: AppSection = .bibliotheque
     @State private var appearanceStore = AppAppearanceStore()
     @State private var eyeProtection = EyeProtectionController()
@@ -35,6 +36,14 @@ struct LiseuseApp: App {
             )
             _libraryStore = State(initialValue: bootstrap.libraryStore)
             _webSourcesStore = State(initialValue: bootstrap.webSourcesStore)
+            _syncStore = State(
+                initialValue: SyncStore(
+                    libraryStore: bootstrap.libraryStore,
+                    webSourcesStore: bootstrap.webSourcesStore,
+                    credentialsStore: InMemorySyncCredentialsStore(),
+                    stateFileURL: bootstrap.rootDirectory.appendingPathComponent("sync-state.json")
+                )
+            )
             screenshotVaultRootDirectory = bootstrap.rootDirectory
             return
         }
@@ -43,11 +52,16 @@ struct LiseuseApp: App {
 
         EncryptedVault.purgeEphemeralFiles()
         let store = LibraryStore()
+        let webStore = WebSourcesStore(
+            libraryStore: store,
+            loadImmediately: false
+        )
         _libraryStore = State(initialValue: store)
-        _webSourcesStore = State(
-            initialValue: WebSourcesStore(
+        _webSourcesStore = State(initialValue: webStore)
+        _syncStore = State(
+            initialValue: SyncStore(
                 libraryStore: store,
-                loadImmediately: false
+                webSourcesStore: webStore
             )
         )
     }
@@ -60,12 +74,14 @@ struct LiseuseApp: App {
                 .environment(eyeProtection)
                 .environment(readingDisplayPrefs)
                 .environment(orientationLock)
+                .environment(syncStore)
                 .eyeProtectionOverlay(
                     eyeProtection,
                     isDarkSurface: appearanceStore.mode == .dark
                 )
                 .onAppear {
                     eyeProtection.startPeriodicEvaluation()
+                    syncStore.triggerAutomaticSync()
                 }
                 .onOpenURL { url in
                     if selectedSection != .bibliotheque {
@@ -77,6 +93,7 @@ struct LiseuseApp: App {
                     switch newPhase {
                     case .active:
                         eyeProtection.startPeriodicEvaluation()
+                        syncStore.triggerAutomaticSync()
                     case .background:
                         eyeProtection.stopPeriodicEvaluation()
                         purgeActiveVaultEphemeralFiles()

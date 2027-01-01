@@ -160,6 +160,13 @@ final class LibraryStore {
     var errorMessage: String? = nil
     private(set) var isKeyMismatch: Bool = false
 
+    // MARK: - Sync State Bridge
+    var evictedBookIDs: Set<UUID> = []
+    var pendingRemoteJumpReverts: [UUID: PendingRemoteJumpRevert] = [:]
+    var readingConflicts: [UUID: ReadingProgressConflict] = [:]
+    @ObservationIgnored var onSyncableMutation: (@MainActor (SyncableLocalMutation) -> Void)? = nil
+    @ObservationIgnored private var isSuppressingSyncNotifications: Bool = false
+
     @ObservationIgnored private var vault: EncryptedVault?
     @ObservationIgnored private let userDefaults: UserDefaults
     private let vaultFactory: () throws -> EncryptedVault
@@ -473,6 +480,8 @@ final class LibraryStore {
                let thumbnail = try? vault.loadThumbnail(for: importedBook.id) {
                 cacheThumbnailData(thumbnail, for: importedBook.id)
             }
+            evictedBookIDs.remove(importedBook.id)
+            notifySyncableMutation(.bookImported(bookID: importedBook.id, isIntentionalDuplicate: allowDuplicate))
             VaultLogger.info("Imported book into encrypted vault")
             return importedBook
         } catch let VaultError.duplicateBook(existingID, sha256) {
@@ -583,18 +592,21 @@ final class LibraryStore {
             book.author = normalizedAuthor
         }
         updateBookMetadataRevisionIfNeeded()
+        notifySyncableMutation(.bookMetadataUpdated(bookID: id))
     }
 
     func toggleFavorite(id: UUID) {
         mutateBook(id: id) { book in
             book.isFavorite.toggle()
         }
+        notifySyncableMutation(.bookMetadataUpdated(bookID: id))
     }
 
     func setStatus(_ status: ReadingStatus, for bookID: UUID) {
         mutateBook(id: bookID) { book in
             book.status = status
         }
+        notifySyncableMutation(.bookProgressUpdated(bookID: bookID))
     }
 
     func updateProgress(
@@ -615,6 +627,7 @@ final class LibraryStore {
             }
             book = LibraryStatusTransition.applyingAutomaticStatus(to: book)
         }
+        notifySyncableMutation(.bookProgressUpdated(bookID: bookID))
     }
 
     func syncReadingThemes(for mode: AppAppearanceMode) {
@@ -676,19 +689,31 @@ final class LibraryStore {
         openedAt: Date = Date(),
         didAdvancePosition: Bool = false
     ) {
+        let previousBook = books.first(where: { $0.id == bookID })
+        var didProgressChange = didAdvancePosition
         mutateBookDebounced(id: bookID) { book in
             let clampedPage = min(max(currentPageIndex, 0), max(0, book.pageCount - 1))
+            if book.currentPageIndex != clampedPage {
+                didProgressChange = true
+            }
             book.currentPageIndex = clampedPage
             book.preferredTheme = preferredTheme
             book.autoCropMargins = autoCropMargins
             book.lastOpenedAt = openedAt
             if didAdvancePosition {
-                book.status = PDFReadingMetrics.automaticStatus(
+                let newStatus = PDFReadingMetrics.automaticStatus(
                     currentPageIndex: clampedPage,
                     pageCount: book.pageCount,
                     hasBeenOpened: true
                 )
+                if book.status != newStatus {
+                    didProgressChange = true
+                }
+                book.status = newStatus
             }
+        }
+        if didProgressChange && previousBook != nil {
+            notifySyncableMutation(.bookProgressUpdated(bookID: bookID))
         }
     }
 
@@ -720,23 +745,36 @@ final class LibraryStore {
         openedAt: Date = Date(),
         didAdvancePosition: Bool = false
     ) {
+        let previousBook = books.first(where: { $0.id == bookID })
+        var didProgressChange = didAdvancePosition
         mutateBookDebounced(id: bookID) { book in
             let clampedChapter = min(max(currentChapterIndex, 0), max(0, book.pageCount - 1))
             let clampedFraction = chapterProgressFraction.isFinite
                 ? min(max(chapterProgressFraction, 0.0), 1.0)
                 : 0.0
+            if book.currentChapterIndex != clampedChapter
+                || abs(book.chapterProgressFraction - clampedFraction) > 0.0005 {
+                didProgressChange = true
+            }
             book.currentChapterIndex = clampedChapter
             book.chapterProgressFraction = clampedFraction
             book.preferredTheme = preferredTheme
             book.lastOpenedAt = openedAt
             if didAdvancePosition {
-                book.status = EPUBReadingMetrics.automaticStatus(
+                let newStatus = EPUBReadingMetrics.automaticStatus(
                     chapterIndex: clampedChapter,
                     chapterCount: book.pageCount,
                     chapterProgressFraction: clampedFraction,
                     hasBeenOpened: true
                 )
+                if book.status != newStatus {
+                    didProgressChange = true
+                }
+                book.status = newStatus
             }
+        }
+        if didProgressChange && previousBook != nil {
+            notifySyncableMutation(.bookProgressUpdated(bookID: bookID))
         }
     }
 
@@ -794,6 +832,104 @@ final class LibraryStore {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to persist reader preferences", code: "update_reader_preferences")
         }
+    }
+
+    func isBookEvicted(_ bookID: UUID) -> Bool {
+        evictedBookIDs.contains(bookID)
+    }
+
+    func evictBookFile(id: UUID) {
+        pendingReadingStateBooks.removeValue(forKey: id)
+        flushPendingReadingStateSaves()
+        guard let vault else {
+            return
+        }
+        do {
+            try vault.evictBookFile(id: id)
+            evictedBookIDs.insert(id)
+            if presentedReaderBook?.id == id {
+                presentedReaderBook = nil
+            }
+            if selectedBookToOpen?.id == id {
+                selectedBookToOpen = nil
+            }
+            errorMessage = nil
+            VaultLogger.info("Evicted local encrypted book file while keeping catalog entry and thumbnail")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to evict local book file", code: "evict_book")
+        }
+    }
+
+    func deleteBookEverywhere(id: UUID) {
+        pendingReadingStateBooks.removeValue(forKey: id)
+        flushPendingReadingStateSaves()
+        guard let vault else {
+            return
+        }
+        do {
+            try vault.deleteBookPreservingSessions(id: id)
+            thumbnailGenerationByBookID[id, default: 0] &+= 1
+            removeCachedThumbnail(for: id)
+            BookCoverImageCache.shared.removeImages(for: id)
+            missingThumbnailIDs.remove(id)
+            evictedBookIDs.remove(id)
+            pendingRemoteJumpReverts.removeValue(forKey: id)
+            readingConflicts.removeValue(forKey: id)
+            if presentedReaderBook?.id == id {
+                presentedReaderBook = nil
+            }
+            if selectedBookToOpen?.id == id {
+                selectedBookToOpen = nil
+            }
+            if pendingDuplicate?.existingBook.id == id {
+                pendingDuplicate = nil
+            }
+            errorMessage = nil
+            reload()
+            VaultLogger.info("Deleted book everywhere while preserving reading sessions")
+        } catch {
+            errorMessage = Self.localizedMessage(for: error)
+            VaultLogger.error("Failed to delete book everywhere", code: "delete_book_everywhere")
+        }
+    }
+
+    func applySyncedCatalogUpdate(
+        _ catalog: LibraryCatalog,
+        evictedBookIDs updatedEvictedIDs: Set<UUID>,
+        pendingReverts: [UUID: PendingRemoteJumpRevert],
+        conflicts: [UUID: ReadingProgressConflict]
+    ) throws {
+        flushPendingReadingStateSaves()
+        guard let vault else {
+            throw isKeyMismatch ? VaultError.keyMismatch : VaultError.ioFailure
+        }
+
+        isSuppressingSyncNotifications = true
+        defer { isSuppressingSyncNotifications = false }
+
+        try vault.saveCatalog(catalog)
+        evictedBookIDs = updatedEvictedIDs
+        pendingRemoteJumpReverts = pendingReverts
+        readingConflicts = conflicts
+        missingThumbnailIDs.removeAll()
+        books = catalog.books
+        updateBookMetadataRevisionIfNeeded()
+        shelves = catalog.shelves.sorted { lhs, rhs in
+            if lhs.sortOrder != rhs.sortOrder {
+                return lhs.sortOrder < rhs.sortOrder
+            }
+            return lhs.createdAt < rhs.createdAt
+        }
+        bookmarks = catalog.bookmarks
+        if readingSessions != catalog.readingSessions {
+            readingSessions = catalog.readingSessions
+        }
+        if let selectedShelfID,
+           !shelves.contains(where: { $0.id == selectedShelfID }) {
+            self.selectedShelfID = nil
+        }
+        errorMessage = nil
     }
 
     func deleteBook(id: UUID) {
@@ -966,6 +1102,7 @@ final class LibraryStore {
                 if errorMessage != nil {
                     errorMessage = nil
                 }
+                notifySyncableMutation(.bookmarkDeleted(bookmark: existing))
             } catch {
                 errorMessage = Self.localizedMessage(for: error)
                 VaultLogger.error("Failed to remove PDF bookmark", code: "remove_pdf_bookmark")
@@ -990,6 +1127,7 @@ final class LibraryStore {
             if errorMessage != nil {
                 errorMessage = nil
             }
+            notifySyncableMutation(.bookmarkChanged(bookmarkID: saved.id))
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1029,6 +1167,7 @@ final class LibraryStore {
                 if errorMessage != nil {
                     errorMessage = nil
                 }
+                notifySyncableMutation(.bookmarkDeleted(bookmark: existing))
             } catch {
                 errorMessage = Self.localizedMessage(for: error)
                 VaultLogger.error("Failed to remove EPUB bookmark", code: "remove_epub_bookmark")
@@ -1061,6 +1200,7 @@ final class LibraryStore {
             if errorMessage != nil {
                 errorMessage = nil
             }
+            notifySyncableMutation(.bookmarkChanged(bookmarkID: saved.id))
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1074,11 +1214,15 @@ final class LibraryStore {
         guard let vault else {
             return
         }
+        let existing = bookmarks.first { $0.id == id }
         do {
             try vault.deleteBookmark(id: id)
             bookmarks.removeAll { $0.id == id }
             if errorMessage != nil {
                 errorMessage = nil
+            }
+            if let existing {
+                notifySyncableMutation(.bookmarkDeleted(bookmark: existing))
             }
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1118,6 +1262,7 @@ final class LibraryStore {
             if errorMessage != nil {
                 errorMessage = nil
             }
+            notifySyncableMutation(.readingSessionRecorded(sessionID: saved.id))
             return saved
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1139,6 +1284,7 @@ final class LibraryStore {
             let shelf = try vault.createShelf(name: trimmedName)
             errorMessage = nil
             reload()
+            notifySyncableMutation(.shelfChanged(shelfID: shelf.id))
             return shelf
         } catch {
             errorMessage = Self.localizedMessage(for: error)
@@ -1157,6 +1303,7 @@ final class LibraryStore {
             _ = try vault.renameShelf(id: id, name: trimmedName)
             errorMessage = nil
             reload()
+            notifySyncableMutation(.shelfChanged(shelfID: id))
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to rename shelf", code: "rename_shelf")
@@ -1168,6 +1315,8 @@ final class LibraryStore {
         guard let vault else {
             return
         }
+        let existingShelf = shelves.first { $0.id == id }
+        let affectedBookIDs = books.filter { $0.shelfIDs.contains(id) }.map(\.id)
         do {
             try vault.deleteShelf(id: id)
             if selectedShelfID == id {
@@ -1175,6 +1324,12 @@ final class LibraryStore {
             }
             errorMessage = nil
             reload()
+            if let existingShelf {
+                notifySyncableMutation(.shelfDeleted(shelf: existingShelf))
+            }
+            for bookID in affectedBookIDs {
+                notifySyncableMutation(.bookMetadataUpdated(bookID: bookID))
+            }
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to delete shelf", code: "delete_shelf")
@@ -1197,6 +1352,7 @@ final class LibraryStore {
             _ = try vault.setShelves(updatedShelfIDs, forBook: bookID)
             errorMessage = nil
             reload()
+            notifySyncableMutation(.bookMetadataUpdated(bookID: bookID))
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to update shelves for book", code: "toggle_shelf")
@@ -1212,6 +1368,7 @@ final class LibraryStore {
             _ = try vault.setShelves(shelfIDs, forBook: bookID)
             errorMessage = nil
             reload()
+            notifySyncableMutation(.bookMetadataUpdated(bookID: bookID))
         } catch {
             errorMessage = Self.localizedMessage(for: error)
             VaultLogger.error("Failed to set shelves for book", code: "set_shelves")
@@ -1265,6 +1422,9 @@ final class LibraryStore {
             try vault.saveCatalog(catalog)
             errorMessage = nil
             reload()
+            for id in bookIDs {
+                notifySyncableMutation(.bookMetadataUpdated(bookID: id))
+            }
         } catch VaultError.keyMismatch {
             isKeyMismatch = true
             errorMessage = VaultError.keyMismatch.localizedDescription
@@ -1451,6 +1611,13 @@ final class LibraryStore {
     }
 
     // MARK: - Private Helpers
+
+    private func notifySyncableMutation(_ mutation: SyncableLocalMutation) {
+        guard !isSuppressingSyncNotifications else {
+            return
+        }
+        onSyncableMutation?(mutation)
+    }
 
     private func updateBookMetadataRevisionIfNeeded() {
         let snapshot = StatisticsBookMetadataSnapshot.make(from: books)

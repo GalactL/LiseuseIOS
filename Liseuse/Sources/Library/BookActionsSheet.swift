@@ -61,6 +61,7 @@ private struct BookActionsHostModifier: ViewModifier {
     let onDidRename: ((Book) -> Void)?
     let onDidDelete: (() -> Void)?
 
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @State private var pendingFollowUp: BookActionFollowUp? = nil
     @State private var bookForDetails: Book? = nil
     @State private var bookForRename: Book? = nil
@@ -146,22 +147,53 @@ private struct BookActionsHostModifier: ViewModifier {
                 )
             }
             .confirmationDialog(
-                "Supprimer définitivement ce livre ?",
+                syncStore?.isConfigured == true
+                    ? "Que souhaitez-vous supprimer ?"
+                    : "Supprimer définitivement ce livre ?",
                 isPresented: isDeleteDialogPresented,
                 titleVisibility: .visible,
                 presenting: bookForDeleteConfirmation
             ) { book in
-                Button("Supprimer définitivement", role: .destructive) {
-                    let targetID = book.id
-                    bookForDeleteConfirmation = nil
-                    onDidDelete?()
-                    store.deleteBook(id: targetID)
+                if let syncStore, syncStore.isConfigured {
+                    Button("Supprimer partout", role: .destructive) {
+                        let targetID = book.id
+                        bookForDeleteConfirmation = nil
+                        onDidDelete?()
+                        syncStore.deleteBookEverywhere(id: targetID)
+                    }
+                    if syncStore.canEvictBookLocally(book.id) {
+                        Button("Libérer l'espace sur cet appareil") {
+                            let targetID = book.id
+                            bookForDeleteConfirmation = nil
+                            if mode == .reader {
+                                onDidDelete?()
+                            }
+                            syncStore.evictBookLocally(id: targetID)
+                        }
+                    }
+                } else {
+                    Button("Supprimer définitivement", role: .destructive) {
+                        let targetID = book.id
+                        bookForDeleteConfirmation = nil
+                        onDidDelete?()
+                        store.deleteBook(id: targetID)
+                    }
                 }
                 Button("Annuler", role: .cancel) {
                     bookForDeleteConfirmation = nil
                 }
             } message: { book in
-                Text("« \(book.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")
+                if let syncStore, syncStore.isConfigured {
+                    if syncStore.canEvictBookLocally(book.id) {
+                        Text("« Supprimer partout » efface « \(book.title) » sur tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement le fichier local.")
+                    } else if store.isBookEvicted(book.id) {
+                        Text("« \(book.title) » sera supprimé de tous vos appareils. Votre historique de temps de lecture restera conservé.")
+                    } else {
+                        Text("« \(book.title) » n'est pas encore synchronisé sur votre serveur. « Supprimer partout » l'effacera tout en conservant votre historique de lecture.")
+                    }
+                } else {
+                    Text("« \(book.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")
+                }
             }
     }
 

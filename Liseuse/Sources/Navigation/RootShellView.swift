@@ -121,6 +121,7 @@ private struct TabPagerRootViewSignature: Hashable {
     let eyeProtectionID: ObjectIdentifier?
     let readingDisplayPrefsID: ObjectIdentifier?
     let orientationLockID: ObjectIdentifier?
+    let syncStoreID: ObjectIdentifier?
 }
 
 @MainActor
@@ -140,6 +141,7 @@ struct RootShellView: View {
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
@@ -438,7 +440,8 @@ struct RootShellView: View {
             appearanceStoreID: appearanceStore.map(ObjectIdentifier.init),
             eyeProtectionID: eyeProtection.map(ObjectIdentifier.init),
             readingDisplayPrefsID: readingDisplayPrefs.map(ObjectIdentifier.init),
-            orientationLockID: orientationLock.map(ObjectIdentifier.init)
+            orientationLockID: orientationLock.map(ObjectIdentifier.init),
+            syncStoreID: syncStore.map(ObjectIdentifier.init)
         )
     }
 
@@ -524,6 +527,7 @@ struct RootShellView: View {
         .environment(eyeProtection)
         .environment(readingDisplayPrefs)
         .environment(orientationLock)
+        .environment(syncStore)
         .environment(activeStore)
         .environment(
             \.tabBarScrollClearance,
