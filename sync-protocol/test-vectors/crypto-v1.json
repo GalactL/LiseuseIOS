@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "description": "Deterministic golden cryptographic test vectors for Liseuse E2EE Sync Protocol v1",
+  "inputs": {
+    "syncSecretKey": "liseuse-v1-test-secret-key-9f3a7c2e1b8d4065",
+    "unicodePassphrase": "Liseuse-Été-2027-Clé-Secrète!",
+    "vaultSaltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+    "vaultSaltBase64": "ABEiM0RVZneImaq7zN3u/xAhMkNUZXaHmKm6y9zt/g8="
+  },
+  "pbkdf2": {
+    "fast": {
+      "algorithm": "pbkdf2-hmac-sha256",
+      "iterations": 1000,
+      "dkLen": 32,
+      "syncSecretKey": "liseuse-v1-test-secret-key-9f3a7c2e1b8d4065",
+      "vaultSaltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+      "masterKeyHex": "0e897715c951f6af9361e27987cc860510db1f068388acb35078daea749bb08e"
+    },
+    "production": {
+      "algorithm": "pbkdf2-hmac-sha256",
+      "iterations": 600000,
+      "dkLen": 32,
+      "syncSecretKey": "liseuse-v1-test-secret-key-9f3a7c2e1b8d4065",
+      "vaultSaltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+      "masterKeyHex": "beb4a765d753222c5ce05449f4a210582e3f53c6fd22d297235793ac7bad0aa6"
+    },
+    "unicodeFast": {
+      "algorithm": "pbkdf2-hmac-sha256",
+      "iterations": 1000,
+      "dkLen": 32,
+      "syncSecretKey": "Liseuse-Été-2027-Clé-Secrète!",
+      "vaultSaltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+      "masterKeyHex": "0be2a5cb4d43f3ca7a366cf24c64facf21eb74bbee9fe4fc08f964118d51173e"
+    }
+  },
+  "hkdf": {
+    "fromFastMasterKey": {
+      "ikmHex": "0e897715c951f6af9361e27987cc860510db1f068388acb35078daea749bb08e",
+      "saltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+      "sentinelKeyInfo": "liseuse:sync:v1:sentinel",
+      "sentinelKeyHex": "d8d81ce9c222952fe53ecc42b995af775f1b14eb8a23cda7c93478f2205bf866",
+      "recordKeyInfo": "liseuse:sync:v1:record",
+      "recordKeyHex": "173e352fe4eb0f932a533016b505563c5969fc21b29fc73c992ac3add03dea18",
+      "blobKeyInfo": "liseuse:sync:v1:blob",
+      "blobKeyHex": "646ebb55b94379060dd5b5695dc6f27f9de8c34f214186267664583923dc4ea7",
+      "blobIdKeyInfo": "liseuse:sync:v1:blob-id",
+      "blobIdKeyHex": "75e3c33faf269595e658f0dde9e43c7941e34a72bc185c932930b6026279a89b"
+    },
+    "fromProductionMasterKey": {
+      "ikmHex": "beb4a765d753222c5ce05449f4a210582e3f53c6fd22d297235793ac7bad0aa6",
+      "saltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+      "sentinelKeyInfo": "liseuse:sync:v1:sentinel",
+      "sentinelKeyHex": "03293489ab6c2ea0ddcb8fd494e7816eac426958267b53caf3c0e68c07a8e8d7",
+      "recordKeyInfo": "liseuse:sync:v1:record",
+      "recordKeyHex": "258996f2dd0c6c541d1d02b7796987678acc1c09648883d4311c6cd797b95c41",
+      "blobKeyInfo": "liseuse:sync:v1:blob",
+      "blobKeyHex": "55207f67a2ce4239dbf795c611d37c3abb6fb69b11743059764ba6103ba523b1",
+      "blobIdKeyInfo": "liseuse:sync:v1:blob-id",
+      "blobIdKeyHex": "e564c4aaea010c333eca53cff653e87ea29bcbc1d6cf13304be44b1d03bd5594"
+    }
+  },
+  "blobIds": {
+    "keyHex": "75e3c33faf269595e658f0dde9e43c7941e34a72bc185c932930b6026279a89b",
+    "book": {
+      "kind": "book",
+      "sha256Hex": "97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16",
+      "message": "book:97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16",
+      "blobId": "651209a1053bb683c39ac28cf5576a7a58d24bba79548e75bc996e88ebc59418"
+    },
+    "thumbnail": {
+      "kind": "thumbnail",
+      "sha256Hex": "d20f6ffd523b78a86cd2f916fa34af5d1918d75f7b142237c752ad6b254213ab",
+      "message": "thumbnail:d20f6ffd523b78a86cd2f916fa34af5d1918d75f7b142237c752ad6b254213ab",
+      "blobId": "0e357e91a409a3951be470d8d9eaa1063d5bb6dd66e30bbed31c07aa5529bcb1"
+    }
+  },
+  "aead": {
+    "sentinel": {
+      "keyHex": "d8d81ce9c222952fe53ecc42b995af775f1b14eb8a23cda7c93478f2205bf866",
+      "wrongKeyHex": "27d81ce9c222952fe53ecc42b995af775f1b14eb8a23cda7c93478f2205bf866",
+      "nonceHex": "11223344556677889900aabb",
+      "aad": "liseuse:sync:v1:sentinel",
+      "plaintextUtf8": "{\"v\":1,\"magic\":\"liseuse-sync-vault-v1\"}",
+      "ciphertextHex": "af59e039fe447c2822a9928414512bf5dc6fa5a6d305d4e87a8a18923da016e4890ef210330a5a",
+      "tagHex": "08b8875e9d2b5b2e1867108a841104fd",
+      "combinedHex": "11223344556677889900aabbaf59e039fe447c2822a9928414512bf5dc6fa5a6d305d4e87a8a18923da016e4890ef210330a5a08b8875e9d2b5b2e1867108a841104fd",
+      "combinedBase64": "ESIzRFVmd4iZAKq7r1ngOf5EfCgiqZKEFFEr9dxvpabTBdToeooYkj2gFuSJDvIQMwpaCLiHXp0rWy4YZxCKhBEE/Q=="
+    },
+    "record": {
+      "keyHex": "173e352fe4eb0f932a533016b505563c5969fc21b29fc73c992ac3add03dea18",
+      "wrongKeyHex": "e83e352fe4eb0f932a533016b505563c5969fc21b29fc73c992ac3add03dea18",
+      "entityType": "book",
+      "entityId": "22222222-3333-4444-8555-666666666666",
+      "changeId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "nonceHex": "a1b2c3d4e5f60718293a4b5c",
+      "aad": "liseuse:sync:v1:record:book:22222222-3333-4444-8555-666666666666:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "tamperedAad": "liseuse:sync:v1:record:book:22222222-3333-4444-8555-666666666666:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef",
+      "plaintextUtf8": "{\"schemaVersion\":1,\"id\":\"22222222-3333-4444-8555-666666666666\",\"title\":\"Les Misérables\",\"author\":\"Victor Hugo\",\"sha256\":\"97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16\",\"fileSizeBytes\":43,\"format\":\"pdf\",\"pageCount\":1200,\"currentPageIndex\":42,\"currentChapterIndex\":0,\"chapterProgressFraction\":0,\"status\":\"reading\",\"isFavorite\":true,\"shelfIDs\":[\"11111111-2222-4333-8444-555555555555\"],\"addedAt\":\"2027-01-01T10:00:00.000Z\",\"lastOpenedAt\":\"2027-01-01T12:30:00.000Z\",\"hasThumbnail\":true,\"blobId\":\"651209a1053bb683c39ac28cf5576a7a58d24bba79548e75bc996e88ebc59418\",\"thumbnailBlobId\":\"0e357e91a409a3951be470d8d9eaa1063d5bb6dd66e30bbed31c07aa5529bcb1\",\"isIntentionalDuplicate\":false,\"progressRevision\":3,\"progressBaseRevision\":2,\"progressUpdatedAt\":\"2027-01-01T12:30:00.000Z\",\"progressDeviceId\":\"99999999-8888-4777-8666-555555555555\",\"progressDeviceName\":\"iPhone de Robin\",\"metadataUpdatedAt\":\"2027-01-01T10:05:00.000Z\",\"deletedAt\":null,\"mergedIntoBookId\":null}",
+      "ciphertextHex": "283c6537b8e61dc5df9ec67c78e774346f0093cb9656016cbd1a3110d97de2b2d2a73fd960bb85a204d0ec44df8162b56be953408c38a151ceec5f0e76a78d58e1ef9c17459be69ba22031be47811cbd0062bdd400fe0f5274aff3dcab52366c974fabeee89c0a89050c1e4cb8050dd6aa2fbd2963f0722e0a7a08082e9e5bb8a8961ffff243571d8645eab119a45d3036b29ca5cf4b5daf3f62fff80a2572a15375d46db018a0023fcd7ae2d0456f5f5631015da1de6427830fddd33a1f0f6081a2f1ba56c2bf13dec23fabc9665b4b83d3e3f379e5d6a54f6f06cbfbd30e28cf930ab64739bac98ca2f25d3075f9d863014e05a12c4d317d1cc68545f561eee0ef62b907f5d59cad046e1da04377944dde91363c833936aec358b2a218d4e5410a339a88de0ab54b95cd5d6dd88534d58e879a6eef186bf403b66245b4c3730fdc253a5b6e44d29f7710ee900b27e4cffcf1b88876ca2d50fcef907a3bf127f49e9c9e46268ddabcefc74fe865d80c134e218f0098540b73112ac6946466f836dcf3d2375a9ba0c0c00f6d52e18477ae38d4d896951841bd17377bdf0f1d449c3dd8b007f79c3cf5aa2759da30cbf69a5e518f418e5aaa30023629fd959ba7a77c3ecafa146c65ee42f790099c753b2b05534f889161437d616231c5eb8fcf364dd052face0df1013ee3dac065f45317ac1f8b19ec7faad9b5f1c0ab8d38841c32867782499a7c527ad3212c734653745c3eaf6802ea3c62b3010bdfb53ccc888f1f38ad34979e2715f0ef2ccb1388daf56e9e5c0e27b903788930f1e1d89ca9c1dc2764dee0d47ddf0ca2c39b21da9af06d3a30eb9eb1a605cc6bf1bbeb3fdf9e7c574a3b0f0215b0f6472f41e7d95973dab157b2c04186118810b04c416996305f0c559874ed112a1fef7d86d06a1e9659fdf2847df18e5c4a0b4871e3ac78d418c505d1e237ed999af92f1b8d3126d1bc236e6829e42f43d29c3c3fad006df0bccff7ee9c0eb2ccadb3b5d954afb23ffd88185a203f2025dc082ff86e3dcd140a2f057c6dc721ed620fa843032b058634dee0d4ee55e869aa4810d81af650d27765b7b15ca4e0b6e2bf01b4a351394d5cbd39f2cbfa62abe18d7f3a1913b2171fee72b0211be6621fa68e74fb54c0b3bed08a47c73538afec2537b0ba2019a8dd607f446d9ae48ea3c8b80f67bdbec4fa52d60f7ab338833ab27e7ca939c9120cda416fd69dc2ebe4f9a463b65da10b5a844ae71536b89b3c89a613af86d852e61ed641971379001c3daa3384bfe2ffb0a6eab8ded264ee6d20a72766d3b68dbb502a6348529e9ec51672ae0f6fcab3f02a2e8995db01126082075da34b9bcb787d7919cc5cc59fde",
+      "tagHex": "b9689b4e395c26aea36571bc81d78ee2",
+      "combinedHex": "a1b2c3d4e5f60718293a4b5c283c6537b8e61dc5df9ec67c78e774346f0093cb9656016cbd1a3110d97de2b2d2a73fd960bb85a204d0ec44df8162b56be953408c38a151ceec5f0e76a78d58e1ef9c17459be69ba22031be47811cbd0062bdd400fe0f5274aff3dcab52366c974fabeee89c0a89050c1e4cb8050dd6aa2fbd2963f0722e0a7a08082e9e5bb8a8961ffff243571d8645eab119a45d3036b29ca5cf4b5daf3f62fff80a2572a15375d46db018a0023fcd7ae2d0456f5f5631015da1de6427830fddd33a1f0f6081a2f1ba56c2bf13dec23fabc9665b4b83d3e3f379e5d6a54f6f06cbfbd30e28cf930ab64739bac98ca2f25d3075f9d863014e05a12c4d317d1cc68545f561eee0ef62b907f5d59cad046e1da04377944dde91363c833936aec358b2a218d4e5410a339a88de0ab54b95cd5d6dd88534d58e879a6eef186bf403b66245b4c3730fdc253a5b6e44d29f7710ee900b27e4cffcf1b88876ca2d50fcef907a3bf127f49e9c9e46268ddabcefc74fe865d80c134e218f0098540b73112ac6946466f836dcf3d2375a9ba0c0c00f6d52e18477ae38d4d896951841bd17377bdf0f1d449c3dd8b007f79c3cf5aa2759da30cbf69a5e518f418e5aaa30023629fd959ba7a77c3ecafa146c65ee42f790099c753b2b05534f889161437d616231c5eb8fcf364dd052face0df1013ee3dac065f45317ac1f8b19ec7faad9b5f1c0ab8d38841c32867782499a7c527ad3212c734653745c3eaf6802ea3c62b3010bdfb53ccc888f1f38ad34979e2715f0ef2ccb1388daf56e9e5c0e27b903788930f1e1d89ca9c1dc2764dee0d47ddf0ca2c39b21da9af06d3a30eb9eb1a605cc6bf1bbeb3fdf9e7c574a3b0f0215b0f6472f41e7d95973dab157b2c04186118810b04c416996305f0c559874ed112a1fef7d86d06a1e9659fdf2847df18e5c4a0b4871e3ac78d418c505d1e237ed999af92f1b8d3126d1bc236e6829e42f43d29c3c3fad006df0bccff7ee9c0eb2ccadb3b5d954afb23ffd88185a203f2025dc082ff86e3dcd140a2f057c6dc721ed620fa843032b058634dee0d4ee55e869aa4810d81af650d27765b7b15ca4e0b6e2bf01b4a351394d5cbd39f2cbfa62abe18d7f3a1913b2171fee72b0211be6621fa68e74fb54c0b3bed08a47c73538afec2537b0ba2019a8dd607f446d9ae48ea3c8b80f67bdbec4fa52d60f7ab338833ab27e7ca939c9120cda416fd69dc2ebe4f9a463b65da10b5a844ae71536b89b3c89a613af86d852e61ed641971379001c3daa3384bfe2ffb0a6eab8ded264ee6d20a72766d3b68dbb502a6348529e9ec51672ae0f6fcab3f02a2e8995db01126082075da34b9bcb787d7919cc5cc59fdeb9689b4e395c26aea36571bc81d78ee2",
+      "combinedBase64": "obLD1OX2BxgpOktcKDxlN7jmHcXfnsZ8eOd0NG8Ak8uWVgFsvRoxENl94rLSpz/ZYLuFogTQ7ETfgWK1a+lTQIw4oVHO7F8OdqeNWOHvnBdFm+aboiAxvkeBHL0AYr3UAP4PUnSv89yrUjZsl0+r7uicCokFDB5MuAUN1qovvSlj8HIuCnoICC6eW7iolh//8kNXHYZF6rEZpF0wNrKcpc9LXa8/Yv/4CiVyoVN11G2wGKACP8164tBFb19WMQFdod5kJ4MP3dM6Hw9ggaLxulbCvxPewj+ryWZbS4PT4/N55dalT28Gy/vTDijPkwq2Rzm6yYyi8l0wdfnYYwFOBaEsTTF9HMaFRfVh7uDvYrkH9dWcrQRuHaBDd5RN3pE2PIM5Nq7DWLKiGNTlQQozmojeCrVLlc1dbdiFNNWOh5pu7xhr9AO2YkW0w3MP3CU6W25E0p93EO6QCyfkz/zxuIh2yi1Q/O+QejvxJ/SenJ5GJo3avO/HT+hl2AwTTiGPAJhUC3MRKsaUZGb4Ntzz0jdam6DAwA9tUuGEd6441NiWlRhBvRc3e98PHUScPdiwB/ecPPWqJ1naMMv2ml5Rj0GOWqowAjYp/ZWbp6d8Psr6FGxl7kL3kAmcdTsrBVNPiJFhQ31hYjHF64/PNk3QUvrODfEBPuPawGX0UxesH4sZ7H+q2bXxwKuNOIQcMoZ3gkmafFJ60yEsc0ZTdFw+r2gC6jxiswEL37U8zIiPHzitNJeeJxXw7yzLE4ja9W6eXA4nuQN4iTDx4dicqcHcJ2Te4NR93wyiw5sh2prwbTow656xpgXMa/G76z/fnnxXSjsPAhWw9kcvQefZWXPasVeywEGGEYgQsExBaZYwXwxVmHTtESof732G0Goelln98oR98Y5cSgtIceOseNQYxQXR4jftmZr5LxuNMSbRvCNuaCnkL0PSnDw/rQBt8LzP9+6cDrLMrbO12VSvsj/9iBhaID8gJdwIL/huPc0UCi8FfG3HIe1iD6hDAysFhjTe4NTuVehpqkgQ2Br2UNJ3ZbexXKTgtuK/AbSjUTlNXL058sv6YqvhjX86GROyFx/ucrAhG+ZiH6aOdPtUwLO+0IpHxzU4r+wlN7C6IBmo3WB/RG2a5I6jyLgPZ72+xPpS1g96sziDOrJ+fKk5yRIM2kFv1p3C6+T5pGO2XaELWoRK5xU2uJs8iaYTr4bYUuYe1kGXE3kAHD2qM4S/4v+wpuq43tJk7m0gpydm07aNu1AqY0hSnp7FFnKuD2/Ks/AqLomV2wESYIIHXaNLm8t4fXkZzFzFn965aJtOOVwmrqNlcbyB147i",
+      "tamperedTagCombinedBase64": "obLD1OX2BxgpOktcKDxlN7jmHcXfnsZ8eOd0NG8Ak8uWVgFsvRoxENl94rLSpz/ZYLuFogTQ7ETfgWK1a+lTQIw4oVHO7F8OdqeNWOHvnBdFm+aboiAxvkeBHL0AYr3UAP4PUnSv89yrUjZsl0+r7uicCokFDB5MuAUN1qovvSlj8HIuCnoICC6eW7iolh//8kNXHYZF6rEZpF0wNrKcpc9LXa8/Yv/4CiVyoVN11G2wGKACP8164tBFb19WMQFdod5kJ4MP3dM6Hw9ggaLxulbCvxPewj+ryWZbS4PT4/N55dalT28Gy/vTDijPkwq2Rzm6yYyi8l0wdfnYYwFOBaEsTTF9HMaFRfVh7uDvYrkH9dWcrQRuHaBDd5RN3pE2PIM5Nq7DWLKiGNTlQQozmojeCrVLlc1dbdiFNNWOh5pu7xhr9AO2YkW0w3MP3CU6W25E0p93EO6QCyfkz/zxuIh2yi1Q/O+QejvxJ/SenJ5GJo3avO/HT+hl2AwTTiGPAJhUC3MRKsaUZGb4Ntzz0jdam6DAwA9tUuGEd6441NiWlRhBvRc3e98PHUScPdiwB/ecPPWqJ1naMMv2ml5Rj0GOWqowAjYp/ZWbp6d8Psr6FGxl7kL3kAmcdTsrBVNPiJFhQ31hYjHF64/PNk3QUvrODfEBPuPawGX0UxesH4sZ7H+q2bXxwKuNOIQcMoZ3gkmafFJ60yEsc0ZTdFw+r2gC6jxiswEL37U8zIiPHzitNJeeJxXw7yzLE4ja9W6eXA4nuQN4iTDx4dicqcHcJ2Te4NR93wyiw5sh2prwbTow656xpgXMa/G76z/fnnxXSjsPAhWw9kcvQefZWXPasVeywEGGEYgQsExBaZYwXwxVmHTtESof732G0Goelln98oR98Y5cSgtIceOseNQYxQXR4jftmZr5LxuNMSbRvCNuaCnkL0PSnDw/rQBt8LzP9+6cDrLMrbO12VSvsj/9iBhaID8gJdwIL/huPc0UCi8FfG3HIe1iD6hDAysFhjTe4NTuVehpqkgQ2Br2UNJ3ZbexXKTgtuK/AbSjUTlNXL058sv6YqvhjX86GROyFx/ucrAhG+ZiH6aOdPtUwLO+0IpHxzU4r+wlN7C6IBmo3WB/RG2a5I6jyLgPZ72+xPpS1g96sziDOrJ+fKk5yRIM2kFv1p3C6+T5pGO2XaELWoRK5xU2uJs8iaYTr4bYUuYe1kGXE3kAHD2qM4S/4v+wpuq43tJk7m0gpydm07aNu1AqY0hSnp7FFnKuD2/Ks/AqLomV2wESYIIHXaNLm8t4fXkZzFzFn965aJtOOVwmrqNlcbyB147j"
+    },
+    "blob": {
+      "keyHex": "646ebb55b94379060dd5b5695dc6f27f9de8c34f214186267664583923dc4ea7",
+      "wrongKeyHex": "9b6ebb55b94379060dd5b5695dc6f27f9de8c34f214186267664583923dc4ea7",
+      "blobId": "651209a1053bb683c39ac28cf5576a7a58d24bba79548e75bc996e88ebc59418",
+      "nonceHex": "0f1e2d3c4b5a69788796a5b4",
+      "aad": "liseuse:sync:v1:blob:651209a1053bb683c39ac28cf5576a7a58d24bba79548e75bc996e88ebc59418",
+      "tamperedAad": "liseuse:sync:v1:blob:0000000000000000000000000000000000000000000000000000000000000000",
+      "plaintextHex": "255044462d312e340a254c6973657573652d453245452d476f6c64656e2d566563746f720a2525454f460a",
+      "plaintextUtf8": "%PDF-1.4\n%Liseuse-E2EE-Golden-Vector\n%%EOF\n",
+      "plaintextSha256Hex": "97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16",
+      "ciphertextHex": "0e30648472b03db915fc67c2c237454fb6c285c1a9f201eb3155c1d9dc68abbebb294c9d2cd69600fabcda",
+      "tagHex": "d55299d191f5875f28a55d2c9c751b95",
+      "combinedHex": "0f1e2d3c4b5a69788796a5b40e30648472b03db915fc67c2c237454fb6c285c1a9f201eb3155c1d9dc68abbebb294c9d2cd69600fabcdad55299d191f5875f28a55d2c9c751b95",
+      "combinedBase64": "Dx4tPEtaaXiHlqW0DjBkhHKwPbkV/GfCwjdFT7bChcGp8gHrMVXB2dxoq767KUydLNaWAPq82tVSmdGR9YdfKKVdLJx1G5U=",
+      "combinedSha256Hex": "7928a66fae656611fd9b2fa9ef83bad094fe0cedf0b73132a717f2d258c6da79"
+    }
+  },
+  "pairing": {
+    "bundle": {
+      "v": 1,
+      "serverUrl": "https://sync.liseuse.example",
+      "accessToken": "tok_test_9b4e1a8f3c2d7056a1e4f8c9b2d30714",
+      "syncSecretKey": "liseuse-v1-test-secret-key-9f3a7c2e1b8d4065"
+    },
+    "payloadJson": "{\"v\":1,\"serverUrl\":\"https://sync.liseuse.example\",\"accessToken\":\"tok_test_9b4e1a8f3c2d7056a1e4f8c9b2d30714\",\"syncSecretKey\":\"liseuse-v1-test-secret-key-9f3a7c2e1b8d4065\"}",
+    "payloadBase64Url": "eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0",
+    "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0",
+    "invalidUris": [
+      {
+        "reason": "plaintext_http_rejected",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwOi8vc3luYy5saXNldXNlLmV4YW1wbGUiLCJhY2Nlc3NUb2tlbiI6InRva190ZXN0XzliNGUxYThmM2MyZDcwNTZhMWU0ZjhjOWIyZDMwNzE0Iiwic3luY1NlY3JldEtleSI6Imxpc2V1c2UtdjEtdGVzdC1zZWNyZXQta2V5LTlmM2E3YzJlMWI4ZDQwNjUifQ"
+      },
+      {
+        "reason": "wrong_scheme",
+        "uri": "https://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0"
+      },
+      {
+        "reason": "unsupported_version",
+        "uri": "liseuse-sync://pair?v=2&payload=eyJ2IjoyLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0"
+      },
+      {
+        "reason": "embedded_userinfo_rejected",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3VzZXI6cGFzc0BzeW5jLmxpc2V1c2UuZXhhbXBsZSIsImFjY2Vzc1Rva2VuIjoidG9rX3Rlc3RfOWI0ZTFhOGYzYzJkNzA1NmExZTRmOGM5YjJkMzA3MTQiLCJzeW5jU2VjcmV0S2V5IjoibGlzZXVzZS12MS10ZXN0LXNlY3JldC1rZXktOWYzYTdjMmUxYjhkNDA2NSJ9"
+      },
+      {
+        "reason": "missing_secret_key",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCJ9"
+      }
+    ]
+  }
+}
