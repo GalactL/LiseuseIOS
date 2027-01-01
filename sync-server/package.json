@@ -1,0 +1,20 @@
+{
+  "name": "liseuse-sync-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted zero-knowledge E2EE sync server for Liseuse (Protocol v1)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.test.json && node --test \"dist-test/test/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2"
+  }
+}
