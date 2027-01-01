@@ -486,6 +486,21 @@ body,
   margin-bottom: 22px;
 }
 
+.continue-hero .progress-track {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.continue-hero .progress-track + span,
+.progress-track + span,
+.hero-progress-label,
+.progress-label,
+.hero-progress-row span {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .continue-kicker {
   font-size: 11.5px;
   font-weight: 700;
@@ -547,6 +562,8 @@ body,
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
   padding: 14px 12px;
   width: 100%;
   height: 100%;
@@ -563,6 +580,9 @@ body,
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  hyphens: auto;
 }
 
 .book-cover-fallback-author {
@@ -571,6 +591,26 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.continue-hero .book-cover-fallback,
+.hero-cover .book-cover-fallback {
+  padding: 10px 8px;
+}
+
+.continue-hero .book-cover-fallback-title,
+.hero-cover .book-cover-fallback-title {
+  font-size: 11.5px !important;
+  line-height: 1.22;
+  -webkit-line-clamp: 5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  hyphens: auto;
+}
+
+.continue-hero .book-cover-fallback-author,
+.hero-cover .book-cover-fallback-author {
+  font-size: 10.5px;
 }
 
 .cover-badge-top-left {
@@ -1122,15 +1162,16 @@ body,
 /* Sync Overlays inside Readers */
 .sync-revert-toast {
   position: fixed;
-  top: 78px;
-  right: 22px;
+  top: auto;
+  bottom: 96px;
+  right: 24px;
   z-index: 70;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
   border-radius: 16px;
-  max-width: 420px;
+  max-width: min(420px, calc(100vw - 48px));
 }
 
 .sync-conflict-banner {
