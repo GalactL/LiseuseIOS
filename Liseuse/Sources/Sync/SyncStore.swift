@@ -19,6 +19,7 @@ final class SyncStore {
     private(set) var deviceId: String = ""
     private(set) var deviceName: String
     private(set) var isDownloadingBookIDs: Set<UUID> = []
+    private(set) var confirmedRemoteBlobBookIDs: Set<UUID> = []
 
     @ObservationIgnored private let libraryStore: LibraryStore
     @ObservationIgnored private weak var webSourcesStore: WebSourcesStore?
@@ -327,11 +328,29 @@ final class SyncStore {
 
     // MARK: - Eviction, On-Demand Download & Global Deletion
 
-    func evictBookLocally(id: UUID) {
+    func hasConfirmedRemoteBlob(for bookID: UUID) -> Bool {
+        _ = confirmedRemoteBlobBookIDs
+        let key = bookID.uuidString.lowercased()
+        return syncState.bookTracking[key]?.hasConfirmedRemoteBlob == true
+    }
+
+    func canEvictBookLocally(_ bookID: UUID) -> Bool {
+        isConfigured
+            && !libraryStore.isBookEvicted(bookID)
+            && hasConfirmedRemoteBlob(for: bookID)
+    }
+
+    @discardableResult
+    func evictBookLocally(id: UUID) -> Bool {
+        guard canEvictBookLocally(id) else {
+            VaultLogger.warning("Refused local eviction for book without confirmed remote blob")
+            return false
+        }
         libraryStore.evictBookFile(id: id)
         syncState.evictedBookIDs.insert(id)
         savePersistedState()
         mirrorStateToLibraryStore()
+        return true
     }
 
     func deleteBookEverywhere(id: UUID) {
@@ -393,6 +412,7 @@ final class SyncStore {
 
         try vault.restoreEvictedBookFile(bookID: book.id, format: book.format, data: plaintext)
         syncState.evictedBookIDs.remove(book.id)
+        syncState.bookTracking[bookKey]?.hasConfirmedRemoteBlob = true
         savePersistedState()
         mirrorStateToLibraryStore()
     }
@@ -514,6 +534,8 @@ final class SyncStore {
         }
 
         // 2. Apply pulled changes deterministically.
+        // Flush any 0.5s-debounced reading state saves triggered while GET /v1/changes was in flight.
+        libraryStore.flushPendingReadingStateSaves()
         let currentCatalog = try vault.loadCatalog()
         let mergeResult = SyncMergeEngine.applyPulledChanges(
             items: pulledItems,
@@ -619,6 +641,7 @@ final class SyncStore {
                 syncState: &syncState
             )
             savePersistedState()
+            mirrorStateToLibraryStore()
         }
 
         // 5. Background auto-download for active non-evicted books missing locally + missing thumbnails.
@@ -963,6 +986,7 @@ final class SyncStore {
     }
 
     private func mirrorStateToLibraryStore() {
+        confirmedRemoteBlobBookIDs = syncState.confirmedRemoteBlobBookIDs()
         libraryStore.evictedBookIDs = syncState.evictedBookIDs
         libraryStore.pendingRemoteJumpReverts = syncState.pendingRevertsByUUID()
         libraryStore.readingConflicts = syncState.conflictsByUUID()

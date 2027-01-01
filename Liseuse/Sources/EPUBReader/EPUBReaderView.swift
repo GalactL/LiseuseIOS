@@ -485,6 +485,25 @@ struct EPUBReaderView: View {
                 isHUDScrubbing = false
             }
         }
+        .onChange(of: store.pendingRemoteJumpReverts[readerState.bookID]) { _, newRevert in
+            guard !isDismissing else {
+                return
+            }
+            guard newRevert != nil else {
+                remoteJumpToastDismissTask?.cancel()
+                remoteJumpToastDismissTask = nil
+                return
+            }
+            if let updatedBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                readerState.goToChapter(
+                    updatedBook.currentChapterIndex,
+                    progressFraction: updatedBook.chapterProgressFraction,
+                    startAtEnd: false,
+                    persist: false
+                )
+            }
+            scheduleRemoteJumpToastAutoDismissIfNeeded()
+        }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()

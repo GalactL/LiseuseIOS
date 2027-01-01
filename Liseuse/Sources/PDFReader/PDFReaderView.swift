@@ -504,6 +504,21 @@ struct PDFReaderView: View {
                 endBrightnessDragAdjustment()
             }
         }
+        .onChange(of: store.pendingRemoteJumpReverts[readerState.bookID]) { _, newRevert in
+            guard !isDismissing else {
+                return
+            }
+            guard newRevert != nil else {
+                remoteJumpToastDismissTask?.cancel()
+                remoteJumpToastDismissTask = nil
+                return
+            }
+            if let updatedBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                readerState.goToPage(updatedBook.currentPageIndex, persist: false)
+                readerState.clearPendingScrubOrigin()
+            }
+            scheduleRemoteJumpToastAutoDismissIfNeeded()
+        }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
@@ -1035,6 +1050,7 @@ struct PDFReaderView: View {
         sessionTracker.registerActivity()
         if let updatedBook = syncStore?.revertRemoteJump(for: readerState.bookID) {
             readerState.goToPage(updatedBook.currentPageIndex, persist: false)
+            readerState.clearPendingScrubOrigin()
         } else {
             store.pendingRemoteJumpReverts.removeValue(forKey: readerState.bookID)
         }
@@ -1054,6 +1070,7 @@ struct PDFReaderView: View {
         sessionTracker.registerActivity()
         if let updatedBook = syncStore?.resolveConflict(for: readerState.bookID, chooseRemote: chooseRemote) {
             readerState.goToPage(updatedBook.currentPageIndex, persist: false)
+            readerState.clearPendingScrubOrigin()
         } else {
             store.readingConflicts.removeValue(forKey: readerState.bookID)
         }

@@ -556,6 +556,78 @@ struct BookSyncTrackingState: Codable, Equatable, Sendable {
     var blobId: String?
     var thumbnailBlobId: String?
     var pendingChangeId: String?
+    var hasConfirmedRemoteBlob: Bool
+
+    init(
+        progressRevision: Int,
+        progressBaseRevision: Int,
+        lastSyncedProgressRevision: Int,
+        hasLocalUnsyncedProgress: Bool,
+        progressUpdatedAt: Date,
+        progressDeviceId: String,
+        progressDeviceName: String,
+        metadataUpdatedAt: Date,
+        metadataChangeId: String?,
+        isIntentionalDuplicate: Bool,
+        hasLocalUnsyncedMetadata: Bool,
+        blobId: String?,
+        thumbnailBlobId: String?,
+        pendingChangeId: String?,
+        hasConfirmedRemoteBlob: Bool = false
+    ) {
+        self.progressRevision = progressRevision
+        self.progressBaseRevision = progressBaseRevision
+        self.lastSyncedProgressRevision = lastSyncedProgressRevision
+        self.hasLocalUnsyncedProgress = hasLocalUnsyncedProgress
+        self.progressUpdatedAt = progressUpdatedAt
+        self.progressDeviceId = progressDeviceId
+        self.progressDeviceName = progressDeviceName
+        self.metadataUpdatedAt = metadataUpdatedAt
+        self.metadataChangeId = metadataChangeId
+        self.isIntentionalDuplicate = isIntentionalDuplicate
+        self.hasLocalUnsyncedMetadata = hasLocalUnsyncedMetadata
+        self.blobId = blobId
+        self.thumbnailBlobId = thumbnailBlobId
+        self.pendingChangeId = pendingChangeId
+        self.hasConfirmedRemoteBlob = hasConfirmedRemoteBlob
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case progressRevision
+        case progressBaseRevision
+        case lastSyncedProgressRevision
+        case hasLocalUnsyncedProgress
+        case progressUpdatedAt
+        case progressDeviceId
+        case progressDeviceName
+        case metadataUpdatedAt
+        case metadataChangeId
+        case isIntentionalDuplicate
+        case hasLocalUnsyncedMetadata
+        case blobId
+        case thumbnailBlobId
+        case pendingChangeId
+        case hasConfirmedRemoteBlob
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.progressRevision = try container.decode(Int.self, forKey: .progressRevision)
+        self.progressBaseRevision = try container.decode(Int.self, forKey: .progressBaseRevision)
+        self.lastSyncedProgressRevision = try container.decode(Int.self, forKey: .lastSyncedProgressRevision)
+        self.hasLocalUnsyncedProgress = try container.decode(Bool.self, forKey: .hasLocalUnsyncedProgress)
+        self.progressUpdatedAt = try container.decode(Date.self, forKey: .progressUpdatedAt)
+        self.progressDeviceId = try container.decode(String.self, forKey: .progressDeviceId)
+        self.progressDeviceName = try container.decode(String.self, forKey: .progressDeviceName)
+        self.metadataUpdatedAt = try container.decode(Date.self, forKey: .metadataUpdatedAt)
+        self.metadataChangeId = try container.decodeIfPresent(String.self, forKey: .metadataChangeId)
+        self.isIntentionalDuplicate = try container.decode(Bool.self, forKey: .isIntentionalDuplicate)
+        self.hasLocalUnsyncedMetadata = try container.decode(Bool.self, forKey: .hasLocalUnsyncedMetadata)
+        self.blobId = try container.decodeIfPresent(String.self, forKey: .blobId)
+        self.thumbnailBlobId = try container.decodeIfPresent(String.self, forKey: .thumbnailBlobId)
+        self.pendingChangeId = try container.decodeIfPresent(String.self, forKey: .pendingChangeId)
+        self.hasConfirmedRemoteBlob = try container.decodeIfPresent(Bool.self, forKey: .hasConfirmedRemoteBlob) ?? false
+    }
 }
 
 struct EntityLWWTrackingState: Codable, Equatable, Sendable {
@@ -680,6 +752,16 @@ struct SyncStateSnapshot: Codable, Equatable, Sendable {
         for (_, conflict) in readingConflicts {
             if let uuid = conflict.bookUUID {
                 result[uuid] = conflict
+            }
+        }
+        return result
+    }
+
+    func confirmedRemoteBlobBookIDs() -> Set<UUID> {
+        var result = Set<UUID>()
+        for (key, tracking) in bookTracking where tracking.hasConfirmedRemoteBlob {
+            if let uuid = UUID(uuidString: key) {
+                result.insert(uuid)
             }
         }
         return result

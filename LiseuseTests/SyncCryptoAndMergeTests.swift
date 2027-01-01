@@ -1182,4 +1182,468 @@ final class SyncCryptoAndMergeTests: XCTestCase {
         XCTAssertEqual(syncStore.status, .disabled)
         XCTAssertTrue(libraryStore.books.contains { $0.id == book2.id })
     }
+
+    // MARK: - 4. Regression Tests (Eviction Guard, In-Flight Mutations, §6.1 Child Re-Emit)
+
+    @MainActor
+    func testCanEvictBookLocallyRequiresConfirmedRemoteBlobAndRejectsUnsyncedEviction() async throws {
+        let vaultDir = tempRootDirectory.appendingPathComponent("vault-evict-guard", isDirectory: true)
+        let stateFile = tempRootDirectory.appendingPathComponent("sync-state-evict-guard.json")
+        let vaultKeyStore = InMemoryVaultKeyStore()
+        let defaultsSuite = "liseuse.sync.tests.evict.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite)!
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let libraryStore = LibraryStore(
+            vaultFactory: { try EncryptedVault(rootDirectory: vaultDir, keyStore: vaultKeyStore) },
+            vaultResetter: { try EncryptedVault.resetVault(at: vaultDir, keyStore: vaultKeyStore) },
+            userDefaults: defaults
+        )
+        let transport = MockSyncTransport()
+        let credsStore = InMemorySyncCredentialsStore()
+        let syncStore = SyncStore(
+            libraryStore: libraryStore,
+            credentialsStore: credsStore,
+            transport: transport,
+            stateFileURL: stateFile,
+            deviceName: "iPhone Evict Guard",
+            allowFastKDFForTesting: true,
+            testKDFIterations: 1000
+        )
+
+        // Configure sync with an empty vault first.
+        try await syncStore.setupNewVaultOrConnect(
+            serverUrl: "https://sync.example.com",
+            accessToken: "tok_evict_guard",
+            syncSecretKey: "evict-guard-secret"
+        )
+        XCTAssertTrue(syncStore.isConfigured)
+
+        // Go offline and import a brand-new book whose blob has never been uploaded.
+        transport.failNextNetworkCalls = true
+        let pdfData = PDFTestFixture.makeValidPDF(pageCount: 3, title: "Hors Ligne", author: "Auteur")
+        let offlineBook = try XCTUnwrap(
+            libraryStore.importData(pdfData, fileExtension: "pdf", suggestedTitle: "Hors Ligne")
+        )
+
+        XCTAssertFalse(
+            syncStore.canEvictBookLocally(offlineBook.id),
+            "Unsynced book must not be eligible for local eviction before its blob is confirmed on remote"
+        )
+        let evictedBeforeSync = syncStore.evictBookLocally(id: offlineBook.id)
+        XCTAssertFalse(evictedBeforeSync)
+        XCTAssertFalse(libraryStore.isBookEvicted(offlineBook.id))
+        XCTAssertTrue(
+            try XCTUnwrap(libraryStore.sharedVault).hasLocalBookFile(bookID: offlineBook.id, format: .pdf),
+            "Refused eviction must keep the local encrypted .enc file intact"
+        )
+
+        // Reconnect and sync -> markPushBatchAccepted sets hasConfirmedRemoteBlob = true.
+        transport.failNextNetworkCalls = false
+        await syncStore.syncNow()
+
+        XCTAssertTrue(
+            syncStore.canEvictBookLocally(offlineBook.id),
+            "Book must become eligible for local eviction once its push is accepted"
+        )
+        let evictedAfterSync = syncStore.evictBookLocally(id: offlineBook.id)
+        XCTAssertTrue(evictedAfterSync)
+        XCTAssertTrue(libraryStore.isBookEvicted(offlineBook.id))
+        XCTAssertFalse(syncStore.canEvictBookLocally(offlineBook.id))
+        XCTAssertFalse(
+            try XCTUnwrap(libraryStore.sharedVault).hasLocalBookFile(bookID: offlineBook.id, format: .pdf)
+        )
+
+        // Backward-compatibility: legacy BookSyncTrackingState JSON without hasConfirmedRemoteBlob decodes as false.
+        let legacyJSON = Data("""
+        {
+            "progressRevision": 1,
+            "progressBaseRevision": 0,
+            "lastSyncedProgressRevision": 1,
+            "hasLocalUnsyncedProgress": false,
+            "progressUpdatedAt": "2027-01-01T10:00:00.000Z",
+            "progressDeviceId": "11111111-1111-4111-8111-111111111111",
+            "progressDeviceName": "iPhone",
+            "metadataUpdatedAt": "2027-01-01T10:00:00.000Z",
+            "metadataChangeId": null,
+            "isIntentionalDuplicate": false,
+            "hasLocalUnsyncedMetadata": false,
+            "blobId": null,
+            "thumbnailBlobId": null,
+            "pendingChangeId": null
+        }
+        """.utf8)
+        let decodedLegacy = try SyncJSONCoding.makeDecoder().decode(BookSyncTrackingState.self, from: legacyJSON)
+        XCTAssertFalse(decodedLegacy.hasConfirmedRemoteBlob)
+    }
+
+    func testInFlightLocalMutationsArePreservedAcrossMarkPushBatchAccepted() throws {
+        let keys = try makeFastTestKeys()
+        let deviceId = "11111111-1111-4111-8111-111111111111"
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let sha = "97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16"
+
+        let bookID = UUID()
+        let shelfID = UUID()
+        let bookmarkID = UUID()
+        let webSourceID = UUID()
+
+        var book = Book(
+            id: bookID,
+            title: "Titre Initial",
+            sha256: sha,
+            fileSizeBytes: 256,
+            format: .pdf,
+            pageCount: 100,
+            currentPageIndex: 10,
+            status: .reading,
+            addedAt: t0
+        )
+        var shelf = Shelf(id: shelfID, name: "Initial", createdAt: t0, sortOrder: 0)
+        var bookmark = Bookmark(id: bookmarkID, bookID: bookID, pageIndex: 10, excerpt: "A", createdAt: t0)
+        let webSource = WebSource(
+            id: webSourceID,
+            name: "Source A",
+            baseURLString: "https://example.org",
+            allowedHosts: ["example.org"],
+            isEnabled: true,
+            isBuiltIn: false,
+            createdAt: t0
+        )
+
+        var catalog = LibraryCatalog(
+            books: [book],
+            shelves: [shelf],
+            bookmarks: [bookmark],
+            webSources: [webSource]
+        )
+        var syncState = SyncStateSnapshot.empty
+        SyncMergeEngine.seedTrackingForExistingCatalog(
+            catalog,
+            syncState: &syncState,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            now: t0
+        )
+
+        // Build push plan (assigns pendingChangeId for every dirty entity).
+        let plan = try SyncMergeEngine.buildPendingPushBatch(
+            catalog: catalog,
+            syncState: syncState,
+            keys: keys,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            thumbnailSHA256Provider: { _ in nil },
+            hasLocalBookFile: { _, _ in true },
+            now: t0.addingTimeInterval(5)
+        )
+        syncState = plan.updatedSyncState
+
+        // Simulate concurrent in-flight edits arriving while upload/POST is awaiting network I/O.
+        book.currentPageIndex = 25
+        book.title = "Titre Modifié En Vol"
+        shelf.name = "Modifié En Vol"
+        bookmark = Bookmark(id: bookmarkID, bookID: bookID, pageIndex: 25, excerpt: "B", createdAt: t0)
+        catalog = LibraryCatalog(
+            books: [book],
+            shelves: [shelf],
+            bookmarks: [bookmark],
+            webSources: [webSource]
+        )
+
+        SyncMergeEngine.recordLocalMutation(
+            .bookProgressUpdated(bookID: bookID),
+            catalog: catalog,
+            syncState: &syncState,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            now: t0.addingTimeInterval(10)
+        )
+        SyncMergeEngine.recordLocalMutation(
+            .bookMetadataUpdated(bookID: bookID),
+            catalog: catalog,
+            syncState: &syncState,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            now: t0.addingTimeInterval(11)
+        )
+        SyncMergeEngine.recordLocalMutation(
+            .shelfChanged(shelfID: shelfID),
+            catalog: catalog,
+            syncState: &syncState,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            now: t0.addingTimeInterval(12)
+        )
+        SyncMergeEngine.recordLocalMutation(
+            .bookmarkChanged(bookmarkID: bookmarkID),
+            catalog: catalog,
+            syncState: &syncState,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            now: t0.addingTimeInterval(13)
+        )
+        // Note: webSource was NOT mutated in flight, so it MUST be marked clean!
+
+        let accepted = plan.uploadItems.enumerated().map { idx, item in
+            SyncChangeAcceptedItem(changeId: item.changeId, seq: Int64(idx + 1))
+        }
+        SyncMergeEngine.markPushBatchAccepted(
+            plan: plan,
+            accepted: accepted,
+            latestSeq: Int64(accepted.count),
+            syncState: &syncState
+        )
+
+        let bookKey = bookID.uuidString.lowercased()
+        let bookTracking = try XCTUnwrap(syncState.bookTracking[bookKey])
+        XCTAssertTrue(bookTracking.hasConfirmedRemoteBlob, "Accepted book push must confirm remote blob even when edited in flight")
+        XCTAssertTrue(bookTracking.hasLocalUnsyncedProgress, "In-flight progress mutation must stay dirty")
+        XCTAssertTrue(bookTracking.hasLocalUnsyncedMetadata, "In-flight metadata mutation must stay dirty")
+        XCTAssertEqual(bookTracking.lastSyncedProgressRevision, 1)
+        XCTAssertEqual(bookTracking.progressBaseRevision, 1, "Follow-up progress must re-anchor base revision to lastSyncedProgressRevision")
+        XCTAssertEqual(bookTracking.progressRevision, 2, "Follow-up progress revision must advance above lastSyncedProgressRevision")
+
+        XCTAssertEqual(syncState.shelfTracking[shelfID.uuidString.lowercased()]?.hasLocalUnsyncedChange, true)
+        XCTAssertEqual(syncState.bookmarkTracking[bookmarkID.uuidString.lowercased()]?.hasLocalUnsyncedChange, true)
+        XCTAssertEqual(
+            syncState.webSourceTracking[webSourceID.uuidString.lowercased()]?.hasLocalUnsyncedChange,
+            false,
+            "Unmodified entity in the same batch must be marked clean"
+        )
+
+        // Follow-up push batch must emit book (rev 2, base 1), shelf, and bookmark — and NOT the already-clean webSource.
+        let followUpPlan = try SyncMergeEngine.buildPendingPushBatch(
+            catalog: catalog,
+            syncState: syncState,
+            keys: keys,
+            deviceId: deviceId,
+            deviceName: "iPhone",
+            thumbnailSHA256Provider: { _ in nil },
+            hasLocalBookFile: { _, _ in true },
+            now: t0.addingTimeInterval(20)
+        )
+        XCTAssertEqual(followUpPlan.pushedBookIDs, [bookKey])
+        XCTAssertEqual(followUpPlan.pushedShelfIDs, [shelfID.uuidString.lowercased()])
+        XCTAssertEqual(followUpPlan.pushedBookmarkIDs, [bookmarkID.uuidString.lowercased()])
+        XCTAssertTrue(followUpPlan.pushedWebSourceIDs.isEmpty)
+
+        let pushedBookItem = try XCTUnwrap(followUpPlan.uploadItems.first { $0.entityType == .book })
+        let bookAAD = try SyncCrypto.recordAAD(
+            entityType: .book,
+            entityId: pushedBookItem.entityId,
+            changeId: pushedBookItem.changeId
+        )
+        let decryptedBook = try SyncJSONCoding.makeDecoder().decode(
+            BookSyncRecord.self,
+            from: try SyncCrypto.open(
+                try SyncBase64.decodeStrictStandard(pushedBookItem.ciphertextBase64),
+                using: keys.recordKey,
+                aad: bookAAD
+            )
+        )
+        XCTAssertEqual(decryptedBook.title, "Titre Modifié En Vol")
+        XCTAssertEqual(decryptedBook.currentPageIndex, 25)
+        XCTAssertEqual(decryptedBook.progressBaseRevision, 1)
+        XCTAssertEqual(decryptedBook.progressRevision, 2)
+    }
+
+    func testCanonicalMergeReEmitsRemappedChildrenWhenLoserBookPrecedesItsBookmarksAndSessions() throws {
+        let keys = try makeFastTestKeys()
+        let localDeviceId = "11111111-1111-4111-8111-111111111111"
+        let remoteDeviceId = "22222222-2222-4222-8222-222222222222"
+        let sharedSHA = "97844b79c35c5d46ab25c5444f66c7ff41bf20762151f857b454e2636f5f1c16"
+        let blobId = try SyncCrypto.deriveBlobID(kind: .book, plaintextSHA256Hex: sharedSHA, blobIdKey: keys.blobIdKey)
+
+        let earlierDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let laterDate = Date(timeIntervalSince1970: 1_700_001_000)
+        let mergeNow = Date(timeIntervalSince1970: 1_700_002_000)
+
+        // Device A holds earlier canonical winner Book W.
+        let winnerBookID = UUID()
+        let winnerBookKey = winnerBookID.uuidString.lowercased()
+        let winnerBook = Book(
+            id: winnerBookID,
+            title: "Winner W",
+            sha256: sharedSHA,
+            fileSizeBytes: 512,
+            format: .pdf,
+            pageCount: 150,
+            currentPageIndex: 0,
+            status: .toRead,
+            addedAt: earlierDate
+        )
+        var initialSyncState = SyncStateSnapshot.empty
+        SyncMergeEngine.seedTrackingForExistingCatalog(
+            LibraryCatalog(books: [winnerBook]),
+            syncState: &initialSyncState,
+            deviceId: localDeviceId,
+            deviceName: "iPhone",
+            now: earlierDate
+        )
+
+        // Device B previously pushed Book L (seq=1), Bookmark(L) (seq=2), and ReadingSession(L) (seq=3).
+        let loserBookID = UUID()
+        let loserBookKey = loserBookID.uuidString.lowercased()
+        let remoteBookmarkID = UUID()
+        let remoteBookmarkKey = remoteBookmarkID.uuidString.lowercased()
+        let remoteSessionID = UUID()
+        let remoteSessionKey = remoteSessionID.uuidString.lowercased()
+
+        let loserBookRecord = BookSyncRecord(
+            id: loserBookKey,
+            title: "Loser L",
+            sha256: sharedSHA,
+            fileSizeBytes: 512,
+            format: .pdf,
+            pageCount: 150,
+            currentPageIndex: 20,
+            currentChapterIndex: 0,
+            chapterProgressFraction: 0.0,
+            status: .reading,
+            isFavorite: false,
+            shelfIDs: [],
+            addedAt: laterDate,
+            lastOpenedAt: laterDate,
+            hasThumbnail: false,
+            blobId: blobId,
+            progressRevision: 1,
+            progressBaseRevision: 0,
+            progressUpdatedAt: laterDate,
+            progressDeviceId: remoteDeviceId,
+            progressDeviceName: "PC Windows",
+            metadataUpdatedAt: laterDate
+        )
+        let remoteBookmarkRecord = BookmarkSyncRecord(
+            id: remoteBookmarkKey,
+            bookID: loserBookKey,
+            pageIndex: 20,
+            excerpt: "Note sur L",
+            createdAt: laterDate,
+            updatedAt: laterDate
+        )
+        let remoteSessionRecord = ReadingSessionSyncRecord(
+            id: remoteSessionKey,
+            bookID: loserBookKey,
+            startedAt: laterDate,
+            endedAt: laterDate.addingTimeInterval(420),
+            activeDurationSeconds: 420
+        )
+
+        let seq1 = try sealChangeLogItem(
+            seq: 1,
+            deviceId: remoteDeviceId,
+            entityType: .book,
+            entityId: loserBookKey,
+            record: loserBookRecord,
+            keys: keys
+        )
+        let seq2 = try sealChangeLogItem(
+            seq: 2,
+            deviceId: remoteDeviceId,
+            entityType: .bookmark,
+            entityId: remoteBookmarkKey,
+            record: remoteBookmarkRecord,
+            keys: keys
+        )
+        let seq3 = try sealChangeLogItem(
+            seq: 3,
+            deviceId: remoteDeviceId,
+            entityType: .readingSession,
+            entityId: remoteSessionKey,
+            record: remoteSessionRecord,
+            keys: keys
+        )
+
+        let merged = SyncMergeEngine.applyPulledChanges(
+            items: [seq1, seq2, seq3],
+            catalog: LibraryCatalog(books: [winnerBook]),
+            syncState: initialSyncState,
+            keys: keys,
+            localDeviceId: localDeviceId,
+            localDeviceName: "iPhone",
+            hasLocalBookFile: { _, _ in true },
+            now: mergeNow
+        )
+
+        // Locally remapped to winnerBookID and marked dirty for §6.1 Step 3 re-emission!
+        XCTAssertEqual(merged.catalog.books.map(\.id), [winnerBookID])
+        XCTAssertEqual(merged.catalog.bookmarks.first?.id, remoteBookmarkID)
+        XCTAssertEqual(merged.catalog.bookmarks.first?.bookID, winnerBookID)
+        XCTAssertEqual(merged.catalog.readingSessions.first?.id, remoteSessionID)
+        XCTAssertEqual(merged.catalog.readingSessions.first?.bookID, winnerBookID)
+        XCTAssertEqual(merged.syncState.bookmarkTracking[remoteBookmarkKey]?.hasLocalUnsyncedChange, true)
+        XCTAssertEqual(merged.syncState.bookmarkTracking[remoteBookmarkKey]?.updatedAt, mergeNow)
+        XCTAssertEqual(merged.syncState.sessionTracking[remoteSessionKey]?.hasLocalUnsyncedChange, true)
+
+        // Build push batch -> MUST emit Book W, remapped Bookmark(W), remapped ReadingSession(W), and Tombstone(L).
+        let pushPlan = try SyncMergeEngine.buildPendingPushBatch(
+            catalog: merged.catalog,
+            syncState: merged.syncState,
+            keys: keys,
+            deviceId: localDeviceId,
+            deviceName: "iPhone",
+            thumbnailSHA256Provider: { _ in nil },
+            hasLocalBookFile: { _, _ in true },
+            now: mergeNow
+        )
+
+        XCTAssertTrue(pushPlan.pushedBookIDs.contains(winnerBookKey))
+        XCTAssertTrue(pushPlan.pushedBookmarkIDs.contains(remoteBookmarkKey))
+        XCTAssertTrue(pushPlan.pushedSessionIDs.contains(remoteSessionKey))
+        XCTAssertTrue(pushPlan.pushedTombstoneKeys.contains("book:\(loserBookKey)"))
+
+        let bmUpload = try XCTUnwrap(pushPlan.uploadItems.first { $0.entityType == .bookmark && $0.entityId == remoteBookmarkKey })
+        let bmPlaintext = try SyncCrypto.open(
+            try SyncBase64.decodeStrictStandard(bmUpload.ciphertextBase64),
+            using: keys.recordKey,
+            aad: try SyncCrypto.recordAAD(entityType: .bookmark, entityId: bmUpload.entityId, changeId: bmUpload.changeId)
+        )
+        let decodedBM = try SyncJSONCoding.makeDecoder().decode(BookmarkSyncRecord.self, from: bmPlaintext)
+        XCTAssertEqual(decodedBM.bookID, winnerBookKey)
+
+        let rsUpload = try XCTUnwrap(pushPlan.uploadItems.first { $0.entityType == .readingSession && $0.entityId == remoteSessionKey })
+        let rsPlaintext = try SyncCrypto.open(
+            try SyncBase64.decodeStrictStandard(rsUpload.ciphertextBase64),
+            using: keys.recordKey,
+            aad: try SyncCrypto.recordAAD(entityType: .readingSession, entityId: rsUpload.entityId, changeId: rsUpload.changeId)
+        )
+        let decodedRS = try SyncJSONCoding.makeDecoder().decode(ReadingSessionSyncRecord.self, from: rsPlaintext)
+        XCTAssertEqual(decodedRS.bookID, winnerBookKey)
+
+        // Also verify peer receiving L's mergedIntoBookId tombstone remaps already-synced local bookmarks (onlyUnsyncedBookmarks: false).
+        let peerBookmark = Bookmark(id: remoteBookmarkID, bookID: loserBookID, pageIndex: 20, excerpt: "Synced BM", createdAt: laterDate)
+        var peerState = SyncStateSnapshot.empty
+        peerState.bookmarkTracking[remoteBookmarkKey] = EntityLWWTrackingState(
+            updatedAt: laterDate,
+            lastChangeId: seq2.changeId,
+            hasLocalUnsyncedChange: false,
+            pendingChangeId: nil
+        )
+        let tombstoneUpload = try XCTUnwrap(pushPlan.uploadItems.first { $0.entityType == .book && $0.entityId == loserBookKey })
+        let peerPullItem = SyncChangeLogItem(
+            seq: 10,
+            changeId: tombstoneUpload.changeId,
+            deviceId: localDeviceId,
+            entityType: .book,
+            entityId: loserBookKey,
+            ciphertextBase64: tombstoneUpload.ciphertextBase64,
+            createdAt: mergeNow
+        )
+        let peerMerged = SyncMergeEngine.applyPulledChanges(
+            items: [peerPullItem],
+            catalog: LibraryCatalog(books: [winnerBook], bookmarks: [peerBookmark]),
+            syncState: peerState,
+            keys: keys,
+            localDeviceId: remoteDeviceId,
+            localDeviceName: "PC Windows",
+            hasLocalBookFile: { _, _ in true },
+            now: mergeNow
+        )
+        XCTAssertEqual(
+            peerMerged.catalog.bookmarks.first?.bookID,
+            winnerBookID,
+            "Peer applying mergedIntoBookId tombstone must remap already-synced local bookmarks to winner W"
+        )
+    }
 }

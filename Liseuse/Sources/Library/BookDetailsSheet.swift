@@ -223,7 +223,7 @@ struct BookDetailsSheet: View {
                     syncStore.deleteBookEverywhere(id: targetID)
                     dismiss()
                 }
-                if !store.isBookEvicted(liveBook.id) {
+                if syncStore.canEvictBookLocally(liveBook.id) {
                     Button("Libérer l'espace sur cet appareil") {
                         let targetID = liveBook.id
                         if readerTheme != nil {
@@ -243,11 +243,13 @@ struct BookDetailsSheet: View {
             }
             Button("Annuler", role: .cancel) {}
         } message: {
-            if syncStore?.isConfigured == true {
-                if store.isBookEvicted(liveBook.id) {
+            if let syncStore, syncStore.isConfigured {
+                if syncStore.canEvictBookLocally(liveBook.id) {
+                    Text("« Supprimer partout » efface « \(liveBook.title) » sur tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement le fichier local.")
+                } else if store.isBookEvicted(liveBook.id) {
                     Text("« \(liveBook.title) » sera supprimé de tous vos appareils. Votre historique de temps de lecture restera conservé.")
                 } else {
-                    Text("« Supprimer partout » efface « \(liveBook.title) » sur tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement le fichier local.")
+                    Text("« \(liveBook.title) » n'est pas encore synchronisé sur votre serveur. « Supprimer partout » l'effacera tout en conservant votre historique de lecture.")
                 }
             } else {
                 Text("« \(liveBook.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")

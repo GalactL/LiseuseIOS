@@ -544,7 +544,8 @@ enum SyncMergeEngine {
                     rawBookUUID: rawBookUUID,
                     changeId: normalizedChangeId,
                     catalog: &catalog,
-                    syncState: &syncState
+                    syncState: &syncState,
+                    now: now
                 )
                 appliedCount += 1
 
@@ -1050,36 +1051,65 @@ enum SyncMergeEngine {
         }
 
         for bookKey in plan.pushedBookIDs {
+            let planBookTracking = plan.updatedSyncState.bookTracking[bookKey]
+            let planPendingChangeId = planBookTracking?.pendingChangeId
             if var tracking = syncState.bookTracking[bookKey] {
-                tracking.lastSyncedProgressRevision = max(tracking.lastSyncedProgressRevision, tracking.progressRevision)
-                tracking.hasLocalUnsyncedProgress = false
-                tracking.hasLocalUnsyncedMetadata = false
-                tracking.metadataChangeId = tracking.pendingChangeId ?? tracking.metadataChangeId
-                tracking.pendingChangeId = nil
+                let pushedProgressRevision = planBookTracking?.progressRevision ?? tracking.progressRevision
+                tracking.lastSyncedProgressRevision = max(
+                    tracking.lastSyncedProgressRevision,
+                    pushedProgressRevision
+                )
+                tracking.hasConfirmedRemoteBlob = true
+                if tracking.blobId == nil {
+                    tracking.blobId = planBookTracking?.blobId
+                }
+
+                if let planPendingChangeId,
+                   tracking.pendingChangeId == planPendingChangeId {
+                    tracking.hasLocalUnsyncedProgress = false
+                    tracking.hasLocalUnsyncedMetadata = false
+                    tracking.metadataChangeId = planPendingChangeId
+                    tracking.pendingChangeId = nil
+                } else if tracking.pendingChangeId == nil && tracking.hasLocalUnsyncedProgress {
+                    tracking.progressBaseRevision = tracking.lastSyncedProgressRevision
+                    tracking.progressRevision = max(
+                        tracking.progressRevision,
+                        tracking.lastSyncedProgressRevision + 1
+                    )
+                }
                 syncState.bookTracking[bookKey] = tracking
             }
         }
 
         for shelfKey in plan.pushedShelfIDs {
-            if var tracking = syncState.shelfTracking[shelfKey] {
+            let planPendingChangeId = plan.updatedSyncState.shelfTracking[shelfKey]?.pendingChangeId
+            if var tracking = syncState.shelfTracking[shelfKey],
+               let planPendingChangeId,
+               tracking.pendingChangeId == planPendingChangeId {
                 tracking.hasLocalUnsyncedChange = false
-                tracking.lastChangeId = tracking.pendingChangeId ?? tracking.lastChangeId
+                tracking.lastChangeId = planPendingChangeId
                 tracking.pendingChangeId = nil
                 syncState.shelfTracking[shelfKey] = tracking
             }
         }
 
         for bookmarkKey in plan.pushedBookmarkIDs {
-            if var tracking = syncState.bookmarkTracking[bookmarkKey] {
+            let planPendingChangeId = plan.updatedSyncState.bookmarkTracking[bookmarkKey]?.pendingChangeId
+            if var tracking = syncState.bookmarkTracking[bookmarkKey],
+               let planPendingChangeId,
+               tracking.pendingChangeId == planPendingChangeId {
                 tracking.hasLocalUnsyncedChange = false
-                tracking.lastChangeId = tracking.pendingChangeId ?? tracking.lastChangeId
+                tracking.lastChangeId = planPendingChangeId
                 tracking.pendingChangeId = nil
                 syncState.bookmarkTracking[bookmarkKey] = tracking
             }
         }
 
         for sessionKey in plan.pushedSessionIDs {
-            if var tracking = syncState.sessionTracking[sessionKey] {
+            let planPendingChangeId = plan.updatedSyncState.sessionTracking[sessionKey]?.pendingChangeId
+            if var tracking = syncState.sessionTracking[sessionKey],
+               let planPendingChangeId,
+               tracking.pendingChangeId == planPendingChangeId {
                 tracking.hasLocalUnsyncedChange = false
                 tracking.pendingChangeId = nil
                 syncState.sessionTracking[sessionKey] = tracking
@@ -1087,16 +1117,21 @@ enum SyncMergeEngine {
         }
 
         for sourceKey in plan.pushedWebSourceIDs {
-            if var tracking = syncState.webSourceTracking[sourceKey] {
+            let planPendingChangeId = plan.updatedSyncState.webSourceTracking[sourceKey]?.pendingChangeId
+            if var tracking = syncState.webSourceTracking[sourceKey],
+               let planPendingChangeId,
+               tracking.pendingChangeId == planPendingChangeId {
                 tracking.hasLocalUnsyncedChange = false
-                tracking.lastChangeId = tracking.pendingChangeId ?? tracking.lastChangeId
+                tracking.lastChangeId = planPendingChangeId
                 tracking.pendingChangeId = nil
                 syncState.webSourceTracking[sourceKey] = tracking
             }
         }
 
         for tombstoneKey in plan.pushedTombstoneKeys {
-            if var tombstone = syncState.deletedEntities[tombstoneKey] {
+            let planChangeId = plan.updatedSyncState.deletedEntities[tombstoneKey]?.changeId
+            if var tombstone = syncState.deletedEntities[tombstoneKey],
+               planChangeId == nil || tombstone.changeId == planChangeId {
                 tombstone.pendingPush = false
                 tombstone.bookRecord = nil
                 tombstone.shelfRecord = nil
@@ -1163,14 +1198,14 @@ enum SyncMergeEngine {
                 )
             }
 
-            // If merged into a canonical winner, remap local ReadingSessions & unsynced Bookmarks.
+            // If merged into a canonical winner, remap local ReadingSessions & Bookmarks.
             if let winnerIdString = record.mergedIntoBookId,
                let winnerUUID = UUID(uuidString: winnerIdString),
                winnerUUID != bookUUID {
                 remapChildren(
                     fromLoserBookID: bookUUID,
                     toWinnerBookID: winnerUUID,
-                    onlyUnsyncedBookmarks: true,
+                    onlyUnsyncedBookmarks: false,
                     catalog: &catalog,
                     syncState: &syncState,
                     markUnsynced: false,
@@ -1232,6 +1267,7 @@ enum SyncMergeEngine {
             }
 
             tracking.blobId = record.blobId
+            tracking.hasConfirmedRemoteBlob = true
             if let remoteLastOpened = record.lastOpenedAt {
                 if let localLastOpened = localBook.lastOpenedAt {
                     if SyncDateCodec.millisecondsSinceEpoch(remoteLastOpened) > SyncDateCodec.millisecondsSinceEpoch(localLastOpened) {
@@ -1426,7 +1462,8 @@ enum SyncMergeEngine {
                 hasLocalUnsyncedMetadata: true,
                 blobId: derivedBlobId,
                 thumbnailBlobId: mergedThumbBlobId,
-                pendingChangeId: nil
+                pendingChangeId: nil,
+                hasConfirmedRemoteBlob: derivedBlobId == record.blobId
             )
 
             // Tombstone loser `L` with `mergedIntoBookId = W.id` and `blobRefsRemove`
@@ -1524,7 +1561,8 @@ enum SyncMergeEngine {
             hasLocalUnsyncedMetadata: false,
             blobId: record.blobId,
             thumbnailBlobId: record.thumbnailBlobId,
-            pendingChangeId: nil
+            pendingChangeId: nil,
+            hasConfirmedRemoteBlob: true
         )
 
         // §6.5: Auto-download unless book is locally evicted
@@ -1739,7 +1777,8 @@ enum SyncMergeEngine {
         rawBookUUID: UUID,
         changeId: String,
         catalog: inout LibraryCatalog,
-        syncState: inout SyncStateSnapshot
+        syncState: inout SyncStateSnapshot,
+        now: Date
     ) {
         let tombstoneKey = SyncTombstone.makeKey(entityType: .bookmark, entityId: record.id)
         if let existingTombstone = syncState.deletedEntities[tombstoneKey],
@@ -1788,6 +1827,13 @@ enum SyncMergeEngine {
             return
         }
 
+        let rawBookTombstoneKey = SyncTombstone.makeKey(
+            entityType: .book,
+            entityId: rawBookUUID.uuidString.lowercased()
+        )
+        let needsRemappedReEmit = resolvedBookUUID != rawBookUUID
+            && syncState.deletedEntities[rawBookTombstoneKey]?.pendingPush == true
+
         syncState.deletedEntities.removeValue(forKey: tombstoneKey)
         let bookmark = Bookmark(
             id: bookmarkUUID,
@@ -1804,9 +1850,9 @@ enum SyncMergeEngine {
             catalog.bookmarks.append(bookmark)
         }
         syncState.bookmarkTracking[record.id] = EntityLWWTrackingState(
-            updatedAt: record.updatedAt,
-            lastChangeId: changeId,
-            hasLocalUnsyncedChange: false,
+            updatedAt: needsRemappedReEmit ? max(record.updatedAt, now) : record.updatedAt,
+            lastChangeId: needsRemappedReEmit ? nil : changeId,
+            hasLocalUnsyncedChange: needsRemappedReEmit,
             pendingChangeId: nil
         )
     }
@@ -1819,6 +1865,12 @@ enum SyncMergeEngine {
         syncState: inout SyncStateSnapshot
     ) {
         let resolvedBookUUID = resolveMergedBookUUID(rawBookUUID, syncState: syncState)
+        let rawBookTombstoneKey = SyncTombstone.makeKey(
+            entityType: .book,
+            entityId: rawBookUUID.uuidString.lowercased()
+        )
+        let needsRemappedReEmit = resolvedBookUUID != rawBookUUID
+            && syncState.deletedEntities[rawBookTombstoneKey]?.pendingPush == true
 
         if let index = catalog.readingSessions.firstIndex(where: { $0.id == sessionUUID }) {
             let existing = catalog.readingSessions[index]
@@ -1845,7 +1897,7 @@ enum SyncMergeEngine {
         }
 
         syncState.sessionTracking[record.id] = SessionSyncTrackingState(
-            hasLocalUnsyncedChange: false,
+            hasLocalUnsyncedChange: needsRemappedReEmit,
             pendingChangeId: nil
         )
     }

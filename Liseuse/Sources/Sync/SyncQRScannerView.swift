@@ -57,6 +57,9 @@ struct SyncQRScannerView: View {
             QRCameraPreviewRepresentable(
                 onDetectCode: { scanned in
                     handleScannedCode(scanned)
+                },
+                onCameraUnavailable: {
+                    hasCameraHardware = false
                 }
             )
             .ignoresSafeArea(edges: .bottom)
@@ -206,25 +209,95 @@ struct SyncQRScannerView: View {
 
 private struct QRCameraPreviewRepresentable: UIViewControllerRepresentable {
     let onDetectCode: (String) -> Void
+    let onCameraUnavailable: () -> Void
 
     func makeUIViewController(context: Context) -> QRCameraScannerViewController {
         let controller = QRCameraScannerViewController()
         controller.onDetectCode = onDetectCode
+        controller.onCameraUnavailable = onCameraUnavailable
         return controller
     }
 
     func updateUIViewController(_ uiViewController: QRCameraScannerViewController, context: Context) {
         uiViewController.onDetectCode = onDetectCode
+        uiViewController.onCameraUnavailable = onCameraUnavailable
+    }
+}
+
+private final class QRCameraSessionController: @unchecked Sendable {
+    private struct WeakDelegateBox: @unchecked Sendable {
+        weak var delegate: AVCaptureMetadataOutputObjectsDelegate?
+    }
+
+    let captureSession = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.galactl.liseuse.sync.qr-camera")
+    private var didConfigureSession = false
+
+    func configureAndStart(
+        delegate: AVCaptureMetadataOutputObjectsDelegate,
+        onUnavailable: @escaping @Sendable () -> Void
+    ) {
+        let delegateBox = WeakDelegateBox(delegate: delegate)
+        sessionQueue.async { [weak self] in
+            guard let self, !self.didConfigureSession else {
+                return
+            }
+            guard let videoDevice = AVCaptureDevice.default(for: .video),
+                  let videoInput = try? AVCaptureDeviceInput(device: videoDevice),
+                  self.captureSession.canAddInput(videoInput) else {
+                onUnavailable()
+                return
+            }
+
+            self.captureSession.beginConfiguration()
+            self.captureSession.addInput(videoInput)
+
+            let metadataOutput = AVCaptureMetadataOutput()
+            guard self.captureSession.canAddOutput(metadataOutput) else {
+                self.captureSession.commitConfiguration()
+                onUnavailable()
+                return
+            }
+
+            self.captureSession.addOutput(metadataOutput)
+            if let delegate = delegateBox.delegate {
+                metadataOutput.setMetadataObjectsDelegate(delegate, queue: DispatchQueue.main)
+            }
+            if metadataOutput.availableMetadataObjectTypes.contains(.qr) {
+                metadataOutput.metadataObjectTypes = [.qr]
+            }
+
+            self.captureSession.commitConfiguration()
+            self.didConfigureSession = true
+            self.captureSession.startRunning()
+        }
+    }
+
+    func startIfConfigured() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.didConfigureSession, !self.captureSession.isRunning else {
+                return
+            }
+            self.captureSession.startRunning()
+        }
+    }
+
+    func stop() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.captureSession.isRunning else {
+                return
+            }
+            self.captureSession.stopRunning()
+        }
     }
 }
 
 private final class QRCameraScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onDetectCode: ((String) -> Void)?
+    var onCameraUnavailable: (() -> Void)?
 
-    private let captureSession = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "com.galactl.liseuse.sync.qr-camera")
+    private let sessionController = QRCameraSessionController()
     private var previewLayer: AVCaptureVideoPreviewLayer?
-    private var didConfigureSession = false
     private var lastReportedValue: String? = nil
     private var lastReportedAt: Date = .distantPast
 
@@ -232,13 +305,17 @@ private final class QRCameraScannerViewController: UIViewController, AVCaptureMe
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        let layer = AVCaptureVideoPreviewLayer(session: captureSession)
+        let layer = AVCaptureVideoPreviewLayer(session: sessionController.captureSession)
         layer.videoGravity = .resizeAspectFill
         layer.frame = view.bounds
         view.layer.addSublayer(layer)
         previewLayer = layer
 
-        configureSessionIfNeeded()
+        sessionController.configureAndStart(delegate: self) { [weak self] in
+            Task { @MainActor in
+                self?.onCameraUnavailable?()
+            }
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -248,51 +325,12 @@ private final class QRCameraScannerViewController: UIViewController, AVCaptureMe
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        sessionQueue.async { [weak self] in
-            guard let self, self.didConfigureSession, !self.captureSession.isRunning else {
-                return
-            }
-            self.captureSession.startRunning()
-        }
+        sessionController.startIfConfigured()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        sessionQueue.async { [weak self] in
-            guard let self, self.captureSession.isRunning else {
-                return
-            }
-            self.captureSession.stopRunning()
-        }
-    }
-
-    private func configureSessionIfNeeded() {
-        sessionQueue.async { [weak self] in
-            guard let self, !self.didConfigureSession else {
-                return
-            }
-            guard let videoDevice = AVCaptureDevice.default(for: .video),
-                  let videoInput = try? AVCaptureDeviceInput(device: videoDevice),
-                  self.captureSession.canAddInput(videoInput) else {
-                return
-            }
-
-            self.captureSession.beginConfiguration()
-            self.captureSession.addInput(videoInput)
-
-            let metadataOutput = AVCaptureMetadataOutput()
-            if self.captureSession.canAddOutput(metadataOutput) {
-                self.captureSession.addOutput(metadataOutput)
-                metadataOutput.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
-                if metadataOutput.availableMetadataObjectTypes.contains(.qr) {
-                    metadataOutput.metadataObjectTypes = [.qr]
-                }
-            }
-
-            self.captureSession.commitConfiguration()
-            self.didConfigureSession = true
-            self.captureSession.startRunning()
-        }
+        sessionController.stop()
     }
 
     nonisolated func metadataOutput(

@@ -375,6 +375,7 @@ struct LibraryView: View {
             titleVisibility: .visible
         ) {
             if let syncStore, syncStore.isConfigured {
+                let evictableIDs = selectedBookIDs.filter { syncStore.canEvictBookLocally($0) }
                 Button("Supprimer partout", role: .destructive) {
                     let idsToDelete = selectedBookIDs
                     for id in idsToDelete {
@@ -385,10 +386,9 @@ struct LibraryView: View {
                         exitSelectionMode()
                     }
                 }
-                if selectedBookIDs.contains(where: { !store.isBookEvicted($0) }) {
+                if !evictableIDs.isEmpty {
                     Button("Libérer l'espace sur cet appareil") {
-                        let idsToEvict = selectedBookIDs.filter { !store.isBookEvicted($0) }
-                        for id in idsToEvict {
+                        for id in evictableIDs {
                             syncStore.evictBookLocally(id: id)
                         }
                         selectedBookIDs.removeAll()
@@ -407,8 +407,12 @@ struct LibraryView: View {
             }
             Button("Annuler", role: .cancel) {}
         } message: {
-            if syncStore?.isConfigured == true {
-                Text("« Supprimer partout » efface les livres de tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement les fichiers locaux.")
+            if let syncStore, syncStore.isConfigured {
+                if selectedBookIDs.contains(where: { syncStore.canEvictBookLocally($0) }) {
+                    Text("« Supprimer partout » efface les livres de tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement les fichiers locaux déjà synchronisés.")
+                } else {
+                    Text("« Supprimer partout » efface les livres sélectionnés de tous vos appareils tout en conservant votre historique de lecture.")
+                }
             } else {
                 Text("Les livres sélectionnés, leurs couvertures, marque-pages et séances de lecture seront définitivement effacés de cet appareil.")
             }
