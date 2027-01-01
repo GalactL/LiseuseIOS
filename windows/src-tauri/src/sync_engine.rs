@@ -560,6 +560,8 @@ pub struct BookSyncTracker {
     pub remote_blob_id: Option<String>,
     #[serde(default)]
     pub remote_thumbnail_blob_id: Option<String>,
+    #[serde(default)]
+    pub has_confirmed_remote_blob: bool,
     pub dirty_metadata: bool,
 }
 
@@ -757,6 +759,31 @@ impl SyncEngine {
         Ok(state.pending_reverts.values().cloned().collect())
     }
 
+    pub fn can_evict_book_in_state(
+        &self,
+        state: &SyncState,
+        is_configured: bool,
+        book_id: &str,
+    ) -> bool {
+        if !is_configured || state.vault_id.is_none() {
+            return false;
+        }
+        let id = book_id.to_ascii_lowercase();
+        state
+            .book_trackers
+            .get(&id)
+            .map(|t| t.has_confirmed_remote_blob)
+            .unwrap_or(false)
+    }
+
+    pub fn can_evict_book(&self, book_id: &str) -> Result<bool, SyncError> {
+        let id = normalize_uuid(book_id).map_err(SyncError::NotFound)?;
+        let creds = self.creds_store.load()?;
+        let state = self.load_state()?;
+        let is_configured = creds.is_some() && state.vault_id.is_some();
+        Ok(self.can_evict_book_in_state(&state, is_configured, &id))
+    }
+
     pub fn get_pairing_bundle(&self) -> Result<PairingBundleResponse, SyncError> {
         let creds = self.creds_store.load()?.ok_or(SyncError::NotConfigured)?;
         let bundle = PairingBundle {
@@ -793,6 +820,7 @@ impl SyncEngine {
                 last_metadata_change_id: String::new(),
                 remote_blob_id: None,
                 remote_thumbnail_blob_id: None,
+                has_confirmed_remote_blob: false,
                 dirty_metadata: true,
             });
         entry.metadata_updated_at = now;
@@ -820,6 +848,7 @@ impl SyncEngine {
                 last_metadata_change_id: String::new(),
                 remote_blob_id: None,
                 remote_thumbnail_blob_id: None,
+                has_confirmed_remote_blob: false,
                 dirty_metadata: true,
             });
 
@@ -1149,6 +1178,23 @@ impl SyncEngine {
             state.last_seq = 0;
             state.pushed_change_ids.clear();
             state.synced_session_ids.clear();
+            state.tombstones.clear();
+            state.pending_tombstones.clear();
+            state.conflicts.clear();
+            state.pending_reverts.clear();
+            for meta in state.entity_meta.values_mut() {
+                meta.dirty = true;
+                meta.last_change_id.clear();
+            }
+            for tracker in state.book_trackers.values_mut() {
+                tracker.dirty_metadata = true;
+                tracker.has_confirmed_remote_blob = false;
+                tracker.remote_blob_id = None;
+                tracker.remote_thumbnail_blob_id = None;
+                tracker.last_synced_progress_revision = 0;
+                tracker.progress_base_revision = 0;
+                tracker.last_metadata_change_id.clear();
+            }
         }
 
         // Non-destructive migration of pre-existing local items
@@ -1170,25 +1216,36 @@ impl SyncEngine {
                     last_metadata_change_id: String::new(),
                     remote_blob_id: None,
                     remote_thumbnail_blob_id: None,
+                    has_confirmed_remote_blob: false,
                     dirty_metadata: true,
                 });
             tracker.dirty_metadata = true;
+            if vault_changed && has_nontrivial_progress(book) {
+                tracker.has_local_unsynced_progress = true;
+                tracker.progress_revision = tracker.progress_revision.max(1);
+            }
         }
         for shelf in &catalog.shelves {
             let key = tombstone_key(EntityType::Shelf, &shelf.id);
-            state.entity_meta.entry(key).or_insert(EntityLwwMeta {
+            let entry = state.entity_meta.entry(key).or_insert(EntityLwwMeta {
                 updated_at: shelf.created_at,
                 last_change_id: String::new(),
                 dirty: true,
             });
+            if vault_changed {
+                entry.dirty = true;
+            }
         }
         for bm in &catalog.bookmarks {
             let key = tombstone_key(EntityType::Bookmark, &bm.id);
-            state.entity_meta.entry(key).or_insert(EntityLwwMeta {
+            let entry = state.entity_meta.entry(key).or_insert(EntityLwwMeta {
                 updated_at: bm.created_at,
                 last_change_id: String::new(),
                 dirty: true,
             });
+            if vault_changed {
+                entry.dirty = true;
+            }
         }
         for session in &catalog.reading_sessions {
             if !state.synced_session_ids.contains(&session.id) {
@@ -1198,11 +1255,14 @@ impl SyncEngine {
         for ws in &catalog.web_sources {
             if !ws.is_built_in {
                 let key = tombstone_key(EntityType::WebSource, &ws.id);
-                state.entity_meta.entry(key).or_insert(EntityLwwMeta {
+                let entry = state.entity_meta.entry(key).or_insert(EntityLwwMeta {
                     updated_at: now,
                     last_change_id: String::new(),
                     dirty: true,
                 });
+                if vault_changed {
+                    entry.dirty = true;
+                }
             }
         }
 
@@ -1299,9 +1359,10 @@ impl SyncEngine {
         let mut catalog = self.vault.load_catalog()?;
 
         // ====================================================================
-        // PHASE 1: Pull ALL pages until hasMore == false BEFORE pushing!
+        // PHASE 1: Pull ALL pages until hasMore == false BEFORE deduplicating or pushing!
         // ====================================================================
         loop {
+            let prev_seq = state.last_seq;
             let page = self
                 .transport
                 .get_changes(&creds.server_url, &creds.access_token, state.last_seq, 200)
@@ -1322,9 +1383,20 @@ impl SyncEngine {
             if !page.has_more {
                 break;
             }
+
+            // Guard against non-advancing hasMore == true responses (prevents infinite pull loop)
+            if state.last_seq <= prev_seq {
+                return Err(SyncError::Protocol(
+                    "Réponse serveur incohérente : hasMore=true sans progression de seq".into(),
+                ));
+            }
         }
 
-        // Persist pulled state before pushing so no remote progress is lost if push fails
+        // Deferred §6.1 same-sha256 canonical deduplication AFTER all remote tombstones & updates
+        // in the change log have been applied!
+        self.reconcile_same_sha256_duplicates(&mut catalog, &mut state)?;
+
+        // Persist pulled & reconciled state before pushing so no remote progress is lost if push fails
         self.vault.save_catalog(&catalog)?;
         self.save_state(&state)?;
 
@@ -1499,10 +1571,33 @@ impl SyncEngine {
             state.book_trackers.remove(&record.id);
             state.conflicts.remove(&record.id);
             state.pending_reverts.remove(&record.id);
+            state
+                .pending_tombstones
+                .retain(|p| !(p.entity_type == EntityType::Book && p.entity_id == record.id));
 
             // If tombstoned by offline same-sha256 merge, remap local ReadingSessions & unsynced Bookmarks!
             if let Some(winner_id) = record.merged_into_book_id.as_deref() {
                 if is_valid_lowercase_uuid(winner_id) {
+                    // Preserve local encrypted book/thumbnail on winner if winner does not yet have it
+                    if let Some(winner_fmt) = catalog
+                        .books
+                        .iter()
+                        .find(|b| b.id == winner_id)
+                        .map(|b| b.format)
+                    {
+                        if !self.vault.has_local_book_file(winner_id, winner_fmt)
+                            && self.vault.has_local_book_file(&record.id, record.format)
+                        {
+                            if let Ok(bytes) = self.vault.load_book_bytes(&record.id) {
+                                let _ = self.vault.store_book_bytes(winner_id, winner_fmt, &bytes);
+                            }
+                        }
+                        if self.vault.load_thumbnail(winner_id).ok().flatten().is_none() {
+                            if let Ok(Some(thumb)) = self.vault.load_thumbnail(&record.id) {
+                                let _ = self.vault.save_thumbnail(winner_id, &thumb);
+                            }
+                        }
+                    }
                     for session in &mut catalog.reading_sessions {
                         if session.book_id == record.id {
                             session.book_id = winner_id.to_string();
@@ -1549,10 +1644,12 @@ impl SyncEngine {
                     last_metadata_change_id: String::new(),
                     remote_blob_id: Some(record.blob_id.clone()),
                     remote_thumbnail_blob_id: record.thumbnail_blob_id.clone(),
+                    has_confirmed_remote_blob: true,
                     dirty_metadata: false,
                 });
 
             tracker.remote_blob_id = Some(record.blob_id.clone());
+            tracker.has_confirmed_remote_blob = true;
             if record.thumbnail_blob_id.is_some() {
                 tracker.remote_thumbnail_blob_id = record.thumbnail_blob_id.clone();
             }
@@ -1660,19 +1757,8 @@ impl SyncEngine {
             return Ok(());
         }
 
-        // Case B: §6.1 Offline same-sha256 canonical Book.id merge (non-intentional-duplicate)
-        if !record.is_intentional_duplicate {
-            if let Some(dup_idx) = catalog.books.iter().position(|b| {
-                b.sha256.eq_ignore_ascii_case(&record.sha256)
-                    && b.id != record.id
-                    && !b.is_intentional_duplicate
-            }) {
-                self.perform_canonical_sha256_merge(dup_idx, record, change_id, catalog, state)?;
-                return Ok(());
-            }
-        }
-
-        // Case C: Brand-new remote book
+        // Case B: Brand-new remote book (same-sha256 §6.1 dedup is intentionally deferred
+        // until AFTER Phase 1 pull completes so all remote tombstones remove merged losers first!)
         let new_book = book_from_sync_record(&record);
         state.book_trackers.insert(
             new_book.id.clone(),
@@ -1688,6 +1774,7 @@ impl SyncEngine {
                 last_metadata_change_id: change_id.to_string(),
                 remote_blob_id: Some(record.blob_id),
                 remote_thumbnail_blob_id: record.thumbnail_blob_id,
+                has_confirmed_remote_blob: true,
                 dirty_metadata: false,
             },
         );
@@ -1695,128 +1782,201 @@ impl SyncEngine {
         Ok(())
     }
 
-    fn perform_canonical_sha256_merge(
+    /// Post-pull §6.1 offline same-`sha256` canonical Book.id deduplication pass.
+    /// Runs ONLY after Phase 1 reaches `hasMore == false`, ensuring already-tombstoned losers
+    /// in the change log have been removed before dedup inspects active books.
+    fn reconcile_same_sha256_duplicates(
         &self,
-        local_idx: usize,
-        remote: BookSyncRecord,
-        change_id: &str,
         catalog: &mut LibraryCatalog,
         state: &mut SyncState,
     ) -> Result<(), SyncError> {
-        let local_book = catalog.books.remove(local_idx);
-        let local_tracker = state.book_trackers.remove(&local_book.id);
+        let mut by_sha: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for book in &catalog.books {
+            if !book.is_intentional_duplicate {
+                by_sha
+                    .entry(book.sha256.to_ascii_lowercase())
+                    .or_default()
+                    .push(book.id.clone());
+            }
+        }
+
+        for (_sha, mut ids) in by_sha {
+            if ids.len() < 2 {
+                continue;
+            }
+            // Canonical winner W: earliest addedAt (UTC millis), tie-break smaller lowercase UUID
+            ids.sort_by(|a, b| {
+                let ba = catalog.books.iter().find(|x| x.id == *a);
+                let bb = catalog.books.iter().find(|x| x.id == *b);
+                let ka = ba.map(|x| (x.added_at.timestamp_millis(), x.id.as_str()));
+                let kb = bb.map(|x| (x.added_at.timestamp_millis(), x.id.as_str()));
+                ka.cmp(&kb)
+            });
+
+            let winner_id = ids[0].clone();
+            for loser_id in ids.into_iter().skip(1) {
+                self.merge_canonical_duplicate_pair(&winner_id, &loser_id, catalog, state)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn merge_canonical_duplicate_pair(
+        &self,
+        winner_id: &str,
+        loser_id: &str,
+        catalog: &mut LibraryCatalog,
+        state: &mut SyncState,
+    ) -> Result<(), SyncError> {
+        let Some(loser_idx) = catalog.books.iter().position(|b| b.id == loser_id) else {
+            return Ok(());
+        };
+        let loser_book = catalog.books.remove(loser_idx);
+        let loser_tracker = state.book_trackers.remove(loser_id);
+        state.conflicts.remove(loser_id);
+        state.pending_reverts.remove(loser_id);
+
+        let Some(winner_idx) = catalog.books.iter().position(|b| b.id == winner_id) else {
+            catalog.books.push(loser_book);
+            return Ok(());
+        };
+        let mut winner = catalog.books[winner_idx].clone();
+        let winner_tracker = state.book_trackers.get(winner_id).cloned();
         let now = Utc::now();
 
-        // Select winner W vs loser L: earliest addedAt (UTC millis), tie-break smaller lowercase UUID
-        let local_ms = local_book.added_at.timestamp_millis();
-        let remote_ms = remote.added_at.timestamp_millis();
-        let local_wins =
-            local_ms < remote_ms || (local_ms == remote_ms && local_book.id < remote.id);
+        // Preserve local-only reader overrides from whichever copy has them
+        if winner.preferred_theme.is_none() {
+            winner.preferred_theme = loser_book.preferred_theme;
+        }
+        winner.auto_crop_margins = winner.auto_crop_margins || loser_book.auto_crop_margins;
+        winner.prefers_reflow_mode = winner.prefers_reflow_mode || loser_book.prefers_reflow_mode;
 
-        let (mut winner, loser_id, loser_book_for_tombstone, loser_blob_id, loser_thumb_id) =
-            if local_wins {
-                let loser_book = book_from_sync_record(&remote);
-                (
-                    local_book.clone(),
-                    remote.id.clone(),
-                    loser_book,
-                    Some(remote.blob_id.clone()),
-                    remote.thumbnail_blob_id.clone(),
-                )
-            } else {
-                let mut w = book_from_sync_record(&remote);
-                // Preserve local-only reader overrides from the local copy
-                w.preferred_theme = local_book.preferred_theme;
-                w.auto_crop_margins = local_book.auto_crop_margins;
-                w.prefers_reflow_mode = local_book.prefers_reflow_mode;
-                // Move encrypted local file & thumbnail from loser -> winner if present
-                if self.vault.has_local_book_file(&local_book.id, local_book.format) {
-                    if let Ok(bytes) = self.vault.load_book_bytes(&local_book.id) {
-                        let _ = self.vault.store_book_bytes(&w.id, w.format, &bytes);
-                    }
-                }
-                if let Ok(Some(thumb)) = self.vault.load_thumbnail(&local_book.id) {
-                    let _ = self.vault.save_thumbnail(&w.id, &thumb);
-                    w.has_thumbnail = true;
-                }
-                let _ = self.vault.delete_book_preserving_sessions(&local_book.id);
-                (
-                    w,
-                    local_book.id.clone(),
-                    local_book.clone(),
-                    local_tracker.as_ref().and_then(|t| t.remote_blob_id.clone()),
-                    local_tracker
-                        .as_ref()
-                        .and_then(|t| t.remote_thumbnail_blob_id.clone()),
-                )
-            };
+        // Move encrypted local file & thumbnail from loser -> winner if winner does not have them yet
+        if !self.vault.has_local_book_file(&winner.id, winner.format)
+            && self.vault.has_local_book_file(&loser_book.id, loser_book.format)
+        {
+            if let Ok(bytes) = self.vault.load_book_bytes(&loser_book.id) {
+                let _ = self.vault.store_book_bytes(&winner.id, winner.format, &bytes);
+            }
+        }
+        if self.vault.load_thumbnail(&winner.id).ok().flatten().is_none() {
+            if let Ok(Some(thumb)) = self.vault.load_thumbnail(&loser_book.id) {
+                let _ = self.vault.save_thumbnail(&winner.id, &thumb);
+                winner.has_thumbnail = true;
+            }
+        }
+        let _ = self.vault.delete_book_preserving_sessions(&loser_book.id);
 
         // Merge shelfIDs (deduplicated union), isFavorite (OR), lastOpenedAt (latest)
         let mut shelf_seen = HashSet::new();
         let mut merged_shelves = Vec::new();
-        for sid in local_book
-            .shelf_ids
-            .iter()
-            .chain(remote.shelf_ids.iter())
-        {
+        for sid in winner.shelf_ids.iter().chain(loser_book.shelf_ids.iter()) {
             if shelf_seen.insert(sid.clone()) {
                 merged_shelves.push(sid.clone());
             }
         }
         winner.shelf_ids = merged_shelves;
-        winner.is_favorite = local_book.is_favorite || remote.is_favorite;
-        winner.last_opened_at = match (local_book.last_opened_at, remote.last_opened_at) {
+        winner.is_favorite = winner.is_favorite || loser_book.is_favorite;
+        winner.last_opened_at = match (winner.last_opened_at, loser_book.last_opened_at) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
             (None, None) => None,
         };
+        winner.has_thumbnail = winner.has_thumbnail || loser_book.has_thumbnail;
 
-        // Metadata from newer metadataUpdatedAt (tie-break: winner)
-        let local_meta_ts = local_tracker
+        // Metadata from newer metadataUpdatedAt (tie-break: winner W)
+        let w_meta_ts = winner_tracker
             .as_ref()
             .map(|t| t.metadata_updated_at)
-            .unwrap_or(local_book.added_at);
-        let use_remote_meta = if local_wins {
-            remote.metadata_updated_at > local_meta_ts
-        } else {
-            remote.metadata_updated_at >= local_meta_ts
-        };
-        if use_remote_meta {
-            winner.title = remote.title.clone();
-            winner.author = remote.author.clone();
-            winner.has_thumbnail = winner.has_thumbnail || remote.has_thumbnail;
-        } else {
-            winner.title = local_book.title.clone();
-            winner.author = local_book.author.clone();
-            winner.has_thumbnail = winner.has_thumbnail || local_book.has_thumbnail;
+            .unwrap_or(winner.added_at);
+        let l_meta_ts = loser_tracker
+            .as_ref()
+            .map(|t| t.metadata_updated_at)
+            .unwrap_or(loser_book.added_at);
+        if l_meta_ts > w_meta_ts {
+            winner.title = loser_book.title.clone();
+            winner.author = loser_book.author.clone();
+            if loser_book.page_count > 0 {
+                winner.page_count = loser_book.page_count;
+            }
         }
 
         // Progress merge
-        let local_nt = has_nontrivial_progress(&local_book);
-        let remote_nt = has_nontrivial_record_progress(&remote);
-        let local_rev = local_tracker
+        let w_nt = has_nontrivial_progress(&winner);
+        let l_nt = has_nontrivial_progress(&loser_book);
+        let w_rev = winner_tracker
             .as_ref()
             .map(|t| t.progress_revision)
-            .unwrap_or(if local_nt { 1 } else { 0 });
+            .unwrap_or(if w_nt { 1 } else { 0 });
+        let l_rev = loser_tracker
+            .as_ref()
+            .map(|t| t.progress_revision)
+            .unwrap_or(if l_nt { 1 } else { 0 });
+        let max_rev = w_rev.max(l_rev);
+        let mut winner_progress_rev = max_rev;
 
-        let mut winner_progress_rev = local_rev.max(remote.progress_revision);
-        if local_nt && remote_nt && !progress_equals(&local_book, &remote) {
-            let local_snap = ProgressSnapshot {
-                current_page_index: local_book.current_page_index,
-                current_chapter_index: local_book.current_chapter_index,
-                chapter_progress_fraction: local_book.chapter_progress_fraction,
-                progress_percent: local_book.progress_percent(),
-                status: local_book.status,
-                device_id: state.device_id.clone(),
-                device_name: state.device_name.clone(),
-                updated_at: local_tracker
+        if w_nt && l_nt && !book_progress_equals(&winner, &loser_book) {
+            let w_snap = ProgressSnapshot {
+                current_page_index: winner.current_page_index,
+                current_chapter_index: winner.current_chapter_index,
+                chapter_progress_fraction: winner.chapter_progress_fraction,
+                progress_percent: winner.progress_percent(),
+                status: winner.status,
+                device_id: winner_tracker
+                    .as_ref()
+                    .map(|t| t.progress_device_id.clone())
+                    .unwrap_or_else(|| state.device_id.clone()),
+                device_name: winner_tracker
+                    .as_ref()
+                    .map(|t| t.progress_device_name.clone())
+                    .unwrap_or_else(|| state.device_name.clone()),
+                updated_at: winner_tracker
                     .as_ref()
                     .map(|t| t.progress_updated_at)
                     .unwrap_or(now),
-                revision: local_rev,
+                revision: w_rev,
             };
-            let remote_snap = snapshot_from_remote(&remote);
+            let l_snap = ProgressSnapshot {
+                current_page_index: loser_book.current_page_index,
+                current_chapter_index: loser_book.current_chapter_index,
+                chapter_progress_fraction: loser_book.chapter_progress_fraction,
+                progress_percent: loser_book.progress_percent(),
+                status: loser_book.status,
+                device_id: loser_tracker
+                    .as_ref()
+                    .map(|t| t.progress_device_id.clone())
+                    .unwrap_or_else(|| state.device_id.clone()),
+                device_name: loser_tracker
+                    .as_ref()
+                    .map(|t| t.progress_device_name.clone())
+                    .unwrap_or_else(|| state.device_name.clone()),
+                updated_at: loser_tracker
+                    .as_ref()
+                    .map(|t| t.progress_updated_at)
+                    .unwrap_or(now),
+                revision: l_rev,
+            };
+            let loser_is_local = loser_tracker
+                .as_ref()
+                .map(|t| t.progress_device_id == state.device_id)
+                .unwrap_or(false)
+                && !winner_tracker
+                    .as_ref()
+                    .map(|t| t.progress_device_id == state.device_id)
+                    .unwrap_or(false);
+
+            let (local_snap, remote_snap) = if loser_is_local {
+                // Keep local reading position on winner while conflict is pending
+                winner.current_page_index = loser_book.current_page_index;
+                winner.current_chapter_index = loser_book.current_chapter_index;
+                winner.chapter_progress_fraction = loser_book.chapter_progress_fraction;
+                winner.status = loser_book.status;
+                (l_snap, w_snap)
+            } else {
+                (w_snap, l_snap)
+            };
             state.conflicts.insert(
                 winner.id.clone(),
                 ProgressConflict {
@@ -1825,23 +1985,19 @@ impl SyncEngine {
                     remote: remote_snap,
                 },
             );
-        } else if remote_nt && !local_nt {
-            winner.current_page_index = remote.current_page_index;
-            winner.current_chapter_index = remote.current_chapter_index;
-            winner.chapter_progress_fraction = remote.chapter_progress_fraction;
-            winner.status = remote.status;
-            winner_progress_rev = remote.progress_revision.max(1);
-        } else if local_nt && !remote_nt {
-            winner.current_page_index = local_book.current_page_index;
-            winner.current_chapter_index = local_book.current_chapter_index;
-            winner.chapter_progress_fraction = local_book.chapter_progress_fraction;
-            winner.status = local_book.status;
-            winner_progress_rev = local_rev.max(1);
+        } else if l_nt && !w_nt {
+            winner.current_page_index = loser_book.current_page_index;
+            winner.current_chapter_index = loser_book.current_chapter_index;
+            winner.chapter_progress_fraction = loser_book.chapter_progress_fraction;
+            winner.status = loser_book.status;
+            winner_progress_rev = l_rev.max(1);
+        } else if w_nt && !l_nt {
+            winner_progress_rev = w_rev.max(1);
         }
 
         // Remap all Bookmarks & ReadingSessions from loser_id -> winner.id and mark dirty for push!
         for bm in &mut catalog.bookmarks {
-            if bm.book_id == loser_id {
+            if bm.book_id == loser_book.id {
                 bm.book_id = winner.id.clone();
                 let key = tombstone_key(EntityType::Bookmark, &bm.id);
                 state.entity_meta.insert(
@@ -1855,52 +2011,85 @@ impl SyncEngine {
             }
         }
         for session in &mut catalog.reading_sessions {
-            if session.book_id == loser_id {
+            if session.book_id == loser_book.id {
                 session.book_id = winner.id.clone();
                 state.dirty_session_ids.insert(session.id.clone());
             }
         }
 
-        // Mark winner dirty so winner is emitted FIRST with blobRefsAdd
+        let merged_blob_id = winner_tracker
+            .as_ref()
+            .and_then(|t| t.remote_blob_id.clone())
+            .or_else(|| loser_tracker.as_ref().and_then(|t| t.remote_blob_id.clone()));
+        let merged_thumb_id = winner_tracker
+            .as_ref()
+            .and_then(|t| t.remote_thumbnail_blob_id.clone())
+            .or_else(|| {
+                loser_tracker
+                    .as_ref()
+                    .and_then(|t| t.remote_thumbnail_blob_id.clone())
+            });
+        let merged_confirmed = winner_tracker
+            .as_ref()
+            .map(|t| t.has_confirmed_remote_blob)
+            .unwrap_or(false)
+            || loser_tracker
+                .as_ref()
+                .map(|t| t.has_confirmed_remote_blob)
+                .unwrap_or(false);
+
+        // Update winner in catalog & mark dirty so winner is emitted FIRST with blobRefsAdd
+        catalog.books[winner_idx] = winner.clone();
         state.book_trackers.insert(
             winner.id.clone(),
             BookSyncTracker {
                 progress_revision: winner_progress_rev,
-                progress_base_revision: remote.progress_revision.max(local_rev),
-                last_synced_progress_revision: remote.progress_revision.max(local_rev),
+                progress_base_revision: max_rev,
+                last_synced_progress_revision: max_rev,
                 has_local_unsynced_progress: false,
                 progress_updated_at: now,
                 progress_device_id: state.device_id.clone(),
                 progress_device_name: state.device_name.clone(),
-                metadata_updated_at: now.max(remote.metadata_updated_at).max(local_meta_ts),
-                last_metadata_change_id: change_id.to_string(),
-                remote_blob_id: Some(remote.blob_id.clone()),
-                remote_thumbnail_blob_id: remote.thumbnail_blob_id.clone(),
+                metadata_updated_at: now.max(w_meta_ts).max(l_meta_ts),
+                last_metadata_change_id: winner_tracker
+                    .as_ref()
+                    .map(|t| t.last_metadata_change_id.clone())
+                    .unwrap_or_default(),
+                remote_blob_id: merged_blob_id.clone(),
+                remote_thumbnail_blob_id: merged_thumb_id.clone(),
+                has_confirmed_remote_blob: merged_confirmed,
                 dirty_metadata: true,
             },
         );
-        catalog.books.push(winner.clone());
 
         // Tombstone loser with mergedIntoBookId = winner.id (emitted AFTER winner in same batch!)
-        let loser_tkey = tombstone_key(EntityType::Book, &loser_id);
+        let loser_tkey = tombstone_key(EntityType::Book, &loser_book.id);
         state.tombstones.insert(
             loser_tkey,
             TombstoneEntry {
                 entity_type: EntityType::Book,
-                entity_id: loser_id.clone(),
+                entity_id: loser_book.id.clone(),
                 deleted_at: now,
                 change_id: new_uuid(),
                 merged_into_book_id: Some(winner.id.clone()),
             },
         );
+        state
+            .pending_tombstones
+            .retain(|p| !(p.entity_type == EntityType::Book && p.entity_id == loser_book.id));
         state.pending_tombstones.push(PendingTombstonePush {
             entity_type: EntityType::Book,
-            entity_id: loser_id,
+            entity_id: loser_book.id.clone(),
             deleted_at: now,
             merged_into_book_id: Some(winner.id),
-            deleted_book: Some(loser_book_for_tombstone),
-            deleted_book_blob_id: loser_blob_id.or(Some(remote.blob_id)),
-            deleted_book_thumbnail_blob_id: loser_thumb_id,
+            deleted_book: Some(loser_book),
+            deleted_book_blob_id: loser_tracker
+                .as_ref()
+                .and_then(|t| t.remote_blob_id.clone())
+                .or(merged_blob_id),
+            deleted_book_thumbnail_blob_id: loser_tracker
+                .as_ref()
+                .and_then(|t| t.remote_thumbnail_blob_id.clone()),
             deleted_shelf: None,
             deleted_bookmark: None,
             deleted_web_source: None,
@@ -1937,6 +2126,9 @@ impl SyncEngine {
                 },
             );
             state.entity_meta.remove(&key);
+            state
+                .pending_tombstones
+                .retain(|p| !(p.entity_type == EntityType::Shelf && p.entity_id == record.id));
             catalog.shelves.retain(|s| s.id != record.id);
             for book in &mut catalog.books {
                 book.shelf_ids.retain(|sid| sid != &record.id);
@@ -2000,6 +2192,9 @@ impl SyncEngine {
                 },
             );
             state.entity_meta.remove(&key);
+            state
+                .pending_tombstones
+                .retain(|p| !(p.entity_type == EntityType::Bookmark && p.entity_id == record.id));
             catalog.bookmarks.retain(|b| b.id != record.id);
             return;
         }
@@ -2110,6 +2305,9 @@ impl SyncEngine {
                 },
             );
             state.entity_meta.remove(&key);
+            state
+                .pending_tombstones
+                .retain(|p| !(p.entity_type == EntityType::WebSource && p.entity_id == record.id));
             catalog.web_sources.retain(|w| w.id != record.id);
             return;
         }
@@ -2152,12 +2350,30 @@ impl SyncEngine {
         catalog: &LibraryCatalog,
         state: &mut SyncState,
     ) -> Result<(), SyncError> {
+        enum UploadItemMeta {
+            Book {
+                book_id: String,
+                pushed_rev: i64,
+                blob_id: String,
+                thumb_blob_id: Option<String>,
+                change_id: String,
+            },
+            Entity {
+                key: String,
+                change_id: String,
+            },
+            Session {
+                session_id: String,
+            },
+            Tombstone {
+                entity_type: EntityType,
+                entity_id: String,
+            },
+        }
+
         // Map blobId -> plaintext bytes for upload and 409 missing_blob retries
         let mut blob_plaintexts: HashMap<String, Vec<u8>> = HashMap::new();
-        let mut upload_items: Vec<ChangeUploadItem> = Vec::new();
-        let mut pushed_book_ids: Vec<(String, i64, String, Option<String>)> = Vec::new();
-        let mut pushed_entity_keys: Vec<(String, String)> = Vec::new();
-        let mut pushed_session_ids: Vec<String> = Vec::new();
+        let mut upload_entries: Vec<(ChangeUploadItem, UploadItemMeta)> = Vec::new();
 
         // 1. Dirty active books FIRST (guarantees §6.1 winner W with blobRefsAdd precedes loser L!)
         for book in &catalog.books {
@@ -2219,20 +2435,23 @@ impl SyncEngine {
                 merged_into_book_id: None,
             };
             let ct = encrypt_record(subkeys, EntityType::Book, &book.id, &change_id, &rec)?;
-            upload_items.push(ChangeUploadItem {
-                change_id,
-                device_id: state.device_id.clone(),
-                entity_type: EntityType::Book,
-                entity_id: book.id.clone(),
-                ciphertext_base64: ct,
-                blob_refs_add,
-                blob_refs_remove: Vec::new(),
-            });
-            pushed_book_ids.push((
-                book.id.clone(),
-                tracker.progress_revision,
-                blob_id,
-                thumbnail_blob_id,
+            upload_entries.push((
+                ChangeUploadItem {
+                    change_id: change_id.clone(),
+                    device_id: state.device_id.clone(),
+                    entity_type: EntityType::Book,
+                    entity_id: book.id.clone(),
+                    ciphertext_base64: ct,
+                    blob_refs_add,
+                    blob_refs_remove: Vec::new(),
+                },
+                UploadItemMeta::Book {
+                    book_id: book.id.clone(),
+                    pushed_rev: tracker.progress_revision,
+                    blob_id,
+                    thumb_blob_id: thumbnail_blob_id,
+                    change_id,
+                },
             ));
         }
 
@@ -2256,16 +2475,18 @@ impl SyncEngine {
                 deleted_at: None,
             };
             let ct = encrypt_record(subkeys, EntityType::Shelf, &shelf.id, &change_id, &rec)?;
-            upload_items.push(ChangeUploadItem {
-                change_id: change_id.clone(),
-                device_id: state.device_id.clone(),
-                entity_type: EntityType::Shelf,
-                entity_id: shelf.id.clone(),
-                ciphertext_base64: ct,
-                blob_refs_add: Vec::new(),
-                blob_refs_remove: Vec::new(),
-            });
-            pushed_entity_keys.push((key, change_id));
+            upload_entries.push((
+                ChangeUploadItem {
+                    change_id: change_id.clone(),
+                    device_id: state.device_id.clone(),
+                    entity_type: EntityType::Shelf,
+                    entity_id: shelf.id.clone(),
+                    ciphertext_base64: ct,
+                    blob_refs_add: Vec::new(),
+                    blob_refs_remove: Vec::new(),
+                },
+                UploadItemMeta::Entity { key, change_id },
+            ));
         }
 
         // 3. Dirty bookmarks
@@ -2291,16 +2512,18 @@ impl SyncEngine {
                 deleted_at: None,
             };
             let ct = encrypt_record(subkeys, EntityType::Bookmark, &bm.id, &change_id, &rec)?;
-            upload_items.push(ChangeUploadItem {
-                change_id: change_id.clone(),
-                device_id: state.device_id.clone(),
-                entity_type: EntityType::Bookmark,
-                entity_id: bm.id.clone(),
-                ciphertext_base64: ct,
-                blob_refs_add: Vec::new(),
-                blob_refs_remove: Vec::new(),
-            });
-            pushed_entity_keys.push((key, change_id));
+            upload_entries.push((
+                ChangeUploadItem {
+                    change_id: change_id.clone(),
+                    device_id: state.device_id.clone(),
+                    entity_type: EntityType::Bookmark,
+                    entity_id: bm.id.clone(),
+                    ciphertext_base64: ct,
+                    blob_refs_add: Vec::new(),
+                    blob_refs_remove: Vec::new(),
+                },
+                UploadItemMeta::Entity { key, change_id },
+            ));
         }
 
         // 4. Dirty / unsynced reading sessions (including remapped sessions from §6.1 merge)
@@ -2326,16 +2549,20 @@ impl SyncEngine {
                 &change_id,
                 &rec,
             )?;
-            upload_items.push(ChangeUploadItem {
-                change_id,
-                device_id: state.device_id.clone(),
-                entity_type: EntityType::ReadingSession,
-                entity_id: session.id.clone(),
-                ciphertext_base64: ct,
-                blob_refs_add: Vec::new(),
-                blob_refs_remove: Vec::new(),
-            });
-            pushed_session_ids.push(session.id.clone());
+            upload_entries.push((
+                ChangeUploadItem {
+                    change_id,
+                    device_id: state.device_id.clone(),
+                    entity_type: EntityType::ReadingSession,
+                    entity_id: session.id.clone(),
+                    ciphertext_base64: ct,
+                    blob_refs_add: Vec::new(),
+                    blob_refs_remove: Vec::new(),
+                },
+                UploadItemMeta::Session {
+                    session_id: session.id.clone(),
+                },
+            ));
         }
 
         // 5. Dirty custom web sources (isBuiltIn == false only)
@@ -2364,16 +2591,18 @@ impl SyncEngine {
                 deleted_at: None,
             };
             let ct = encrypt_record(subkeys, EntityType::WebSource, &ws.id, &change_id, &rec)?;
-            upload_items.push(ChangeUploadItem {
-                change_id: change_id.clone(),
-                device_id: state.device_id.clone(),
-                entity_type: EntityType::WebSource,
-                entity_id: ws.id.clone(),
-                ciphertext_base64: ct,
-                blob_refs_add: Vec::new(),
-                blob_refs_remove: Vec::new(),
-            });
-            pushed_entity_keys.push((key, change_id));
+            upload_entries.push((
+                ChangeUploadItem {
+                    change_id: change_id.clone(),
+                    device_id: state.device_id.clone(),
+                    entity_type: EntityType::WebSource,
+                    entity_id: ws.id.clone(),
+                    ciphertext_base64: ct,
+                    blob_refs_add: Vec::new(),
+                    blob_refs_remove: Vec::new(),
+                },
+                UploadItemMeta::Entity { key, change_id },
+            ));
         }
 
         // 6. Pending tombstones LAST (so §6.1 loser L with blobRefsRemove runs AFTER winner W!)
@@ -2430,15 +2659,21 @@ impl SyncEngine {
                         };
                         let ct =
                             encrypt_record(subkeys, EntityType::Book, &book.id, &change_id, &rec)?;
-                        upload_items.push(ChangeUploadItem {
-                            change_id,
-                            device_id: state.device_id.clone(),
-                            entity_type: EntityType::Book,
-                            entity_id: book.id.clone(),
-                            ciphertext_base64: ct,
-                            blob_refs_add: Vec::new(),
-                            blob_refs_remove: refs_remove,
-                        });
+                        upload_entries.push((
+                            ChangeUploadItem {
+                                change_id,
+                                device_id: state.device_id.clone(),
+                                entity_type: EntityType::Book,
+                                entity_id: book.id.clone(),
+                                ciphertext_base64: ct,
+                                blob_refs_add: Vec::new(),
+                                blob_refs_remove: refs_remove,
+                            },
+                            UploadItemMeta::Tombstone {
+                                entity_type: EntityType::Book,
+                                entity_id: book.id.clone(),
+                            },
+                        ));
                     }
                 }
                 EntityType::Shelf => {
@@ -2459,15 +2694,21 @@ impl SyncEngine {
                             &change_id,
                             &rec,
                         )?;
-                        upload_items.push(ChangeUploadItem {
-                            change_id,
-                            device_id: state.device_id.clone(),
-                            entity_type: EntityType::Shelf,
-                            entity_id: shelf.id.clone(),
-                            ciphertext_base64: ct,
-                            blob_refs_add: Vec::new(),
-                            blob_refs_remove: Vec::new(),
-                        });
+                        upload_entries.push((
+                            ChangeUploadItem {
+                                change_id,
+                                device_id: state.device_id.clone(),
+                                entity_type: EntityType::Shelf,
+                                entity_id: shelf.id.clone(),
+                                ciphertext_base64: ct,
+                                blob_refs_add: Vec::new(),
+                                blob_refs_remove: Vec::new(),
+                            },
+                            UploadItemMeta::Tombstone {
+                                entity_type: EntityType::Shelf,
+                                entity_id: shelf.id.clone(),
+                            },
+                        ));
                     }
                 }
                 EntityType::Bookmark => {
@@ -2491,15 +2732,21 @@ impl SyncEngine {
                             &change_id,
                             &rec,
                         )?;
-                        upload_items.push(ChangeUploadItem {
-                            change_id,
-                            device_id: state.device_id.clone(),
-                            entity_type: EntityType::Bookmark,
-                            entity_id: bm.id.clone(),
-                            ciphertext_base64: ct,
-                            blob_refs_add: Vec::new(),
-                            blob_refs_remove: Vec::new(),
-                        });
+                        upload_entries.push((
+                            ChangeUploadItem {
+                                change_id,
+                                device_id: state.device_id.clone(),
+                                entity_type: EntityType::Bookmark,
+                                entity_id: bm.id.clone(),
+                                ciphertext_base64: ct,
+                                blob_refs_add: Vec::new(),
+                                blob_refs_remove: Vec::new(),
+                            },
+                            UploadItemMeta::Tombstone {
+                                entity_type: EntityType::Bookmark,
+                                entity_id: bm.id.clone(),
+                            },
+                        ));
                     }
                 }
                 EntityType::WebSource => {
@@ -2523,28 +2770,34 @@ impl SyncEngine {
                             &change_id,
                             &rec,
                         )?;
-                        upload_items.push(ChangeUploadItem {
-                            change_id,
-                            device_id: state.device_id.clone(),
-                            entity_type: EntityType::WebSource,
-                            entity_id: ws.id.clone(),
-                            ciphertext_base64: ct,
-                            blob_refs_add: Vec::new(),
-                            blob_refs_remove: Vec::new(),
-                        });
+                        upload_entries.push((
+                            ChangeUploadItem {
+                                change_id,
+                                device_id: state.device_id.clone(),
+                                entity_type: EntityType::WebSource,
+                                entity_id: ws.id.clone(),
+                                ciphertext_base64: ct,
+                                blob_refs_add: Vec::new(),
+                                blob_refs_remove: Vec::new(),
+                            },
+                            UploadItemMeta::Tombstone {
+                                entity_type: EntityType::WebSource,
+                                entity_id: ws.id.clone(),
+                            },
+                        ));
                     }
                 }
                 EntityType::ReadingSession => {}
             }
         }
 
-        if upload_items.is_empty() {
+        if upload_entries.is_empty() {
             return Ok(());
         }
 
         // Pre-upload referenced blobs (HEAD -> PUT if 404)
         let mut checked_blobs = HashSet::new();
-        for item in &upload_items {
+        for (item, _) in &upload_entries {
             for blob_id in &item.blob_refs_add {
                 if !checked_blobs.insert(blob_id.clone()) {
                     continue;
@@ -2563,10 +2816,11 @@ impl SyncEngine {
             }
         }
 
-        // Push in chunks of MAX_CHANGES_PER_BATCH with mandatory 409 missing_blob upload-and-retry
-        for chunk in upload_items.chunks(MAX_CHANGES_PER_BATCH) {
+        // Push in chunks of MAX_CHANGES_PER_BATCH with mandatory 409 missing_blob upload-and-retry,
+        // persisting pushed_change_ids and cleared dirty flags immediately after EACH accepted chunk!
+        for chunk in upload_entries.chunks(MAX_CHANGES_PER_BATCH) {
             let req = ChangesPostRequest {
-                changes: chunk.to_vec(),
+                changes: chunk.iter().map(|(item, _)| item.clone()).collect(),
             };
             let mut attempts = 0;
             let resp = loop {
@@ -2602,34 +2856,56 @@ impl SyncEngine {
             for acc in resp.accepted {
                 state.pushed_change_ids.insert(acc.change_id);
             }
-        }
 
-        // Clear dirty state now that batches are accepted
-        for (book_id, pushed_rev, blob_id, thumb_blob_id) in pushed_book_ids {
-            if let Some(tracker) = state.book_trackers.get_mut(&book_id) {
-                tracker.dirty_metadata = false;
-                tracker.has_local_unsynced_progress = false;
-                tracker.last_synced_progress_revision =
-                    tracker.last_synced_progress_revision.max(pushed_rev);
-                tracker.progress_base_revision = tracker.last_synced_progress_revision;
-                tracker.remote_blob_id = Some(blob_id);
-                if thumb_blob_id.is_some() {
-                    tracker.remote_thumbnail_blob_id = thumb_blob_id;
+            // Clear dirty flags & confirm remote blobs for THIS accepted chunk immediately
+            for (_, meta) in chunk {
+                match meta {
+                    UploadItemMeta::Book {
+                        book_id,
+                        pushed_rev,
+                        blob_id,
+                        thumb_blob_id,
+                        change_id,
+                    } => {
+                        if let Some(tracker) = state.book_trackers.get_mut(book_id) {
+                            tracker.dirty_metadata = false;
+                            tracker.has_local_unsynced_progress = false;
+                            tracker.last_synced_progress_revision =
+                                tracker.last_synced_progress_revision.max(*pushed_rev);
+                            tracker.progress_base_revision = tracker.last_synced_progress_revision;
+                            tracker.remote_blob_id = Some(blob_id.clone());
+                            tracker.has_confirmed_remote_blob = true;
+                            tracker.last_metadata_change_id = change_id.clone();
+                            if thumb_blob_id.is_some() {
+                                tracker.remote_thumbnail_blob_id = thumb_blob_id.clone();
+                            }
+                        }
+                    }
+                    UploadItemMeta::Entity { key, change_id } => {
+                        if let Some(em) = state.entity_meta.get_mut(key) {
+                            em.dirty = false;
+                            em.last_change_id = change_id.clone();
+                        }
+                    }
+                    UploadItemMeta::Session { session_id } => {
+                        state.dirty_session_ids.remove(session_id);
+                        state.synced_session_ids.insert(session_id.clone());
+                    }
+                    UploadItemMeta::Tombstone {
+                        entity_type,
+                        entity_id,
+                    } => {
+                        state.pending_tombstones.retain(|p| {
+                            !(p.entity_type == *entity_type && p.entity_id == *entity_id)
+                        });
+                    }
                 }
             }
+
+            // Persist immediately after each accepted 200-item chunk so partial progress is never lost
+            self.save_state(state)?;
         }
-        for (key, cid) in pushed_entity_keys {
-            if let Some(meta) = state.entity_meta.get_mut(&key) {
-                meta.dirty = false;
-                meta.last_change_id = cid;
-            }
-        }
-        for sid in pushed_session_ids {
-            state.dirty_session_ids.remove(&sid);
-            state.synced_session_ids.insert(sid);
-        }
-        state.pending_tombstones.clear();
-        self.save_state(state)?;
+
         Ok(())
     }
 
@@ -2747,6 +3023,7 @@ impl SyncEngine {
                 last_metadata_change_id: String::new(),
                 remote_blob_id: None,
                 remote_thumbnail_blob_id: None,
+                has_confirmed_remote_blob: false,
                 dirty_metadata: false,
             });
 
@@ -2818,6 +3095,7 @@ impl SyncEngine {
                 last_metadata_change_id: String::new(),
                 remote_blob_id: None,
                 remote_thumbnail_blob_id: None,
+                has_confirmed_remote_blob: false,
                 dirty_metadata: false,
             });
 
@@ -2880,18 +3158,18 @@ fn progress_equals(local: &Book, remote: &BookSyncRecord) -> bool {
         && local.status == remote.status
 }
 
+fn book_progress_equals(a: &Book, b: &Book) -> bool {
+    a.current_page_index == b.current_page_index
+        && a.current_chapter_index == b.current_chapter_index
+        && (a.chapter_progress_fraction - b.chapter_progress_fraction).abs() < 1e-4
+        && a.status == b.status
+}
+
 fn has_nontrivial_progress(book: &Book) -> bool {
     book.current_page_index > 0
         || book.current_chapter_index > 0
         || book.chapter_progress_fraction > 0.0
         || book.status != ReadingStatus::ToRead
-}
-
-fn has_nontrivial_record_progress(rec: &BookSyncRecord) -> bool {
-    rec.current_page_index > 0
-        || rec.current_chapter_index > 0
-        || rec.chapter_progress_fraction > 0.0
-        || rec.status != ReadingStatus::ToRead
 }
 
 fn apply_remote_progress_with_revert(
@@ -3002,6 +3280,10 @@ mod tests {
         blob_refs: HashSet<(String, String)>,
         /// Simulates a server-side GC race: next POST fails with 409 missing_blob even after HEAD
         force_missing_blob_once: bool,
+        /// Simulates a broken server returning hasMore=true without advancing seq
+        force_stalled_has_more: bool,
+        /// Simulates failure on the Nth post_changes call (1-indexed)
+        fail_post_on_call: Option<usize>,
         post_calls: usize,
         blob_put_calls: usize,
     }
@@ -3026,6 +3308,22 @@ mod tests {
 
         fn force_missing_blob_once(&self) {
             self.inner.lock().unwrap().force_missing_blob_once = true;
+        }
+
+        fn set_stalled_has_more(&self, stalled: bool) {
+            self.inner.lock().unwrap().force_stalled_has_more = stalled;
+        }
+
+        fn set_fail_post_on_call(&self, call_num: Option<usize>) {
+            self.inner.lock().unwrap().fail_post_on_call = call_num;
+        }
+
+        fn change_count(&self) -> usize {
+            self.inner.lock().unwrap().changes.len()
+        }
+
+        fn post_calls(&self) -> usize {
+            self.inner.lock().unwrap().post_calls
         }
     }
 
@@ -3092,6 +3390,14 @@ mod tests {
                     missing_blob_ids: Vec::new(),
                 });
             }
+            if inner.force_stalled_has_more {
+                let latest_seq = inner.changes.last().map(|c| c.seq).unwrap_or(0);
+                return Ok(ChangesGetResponse {
+                    changes: Vec::new(),
+                    latest_seq,
+                    has_more: true,
+                });
+            }
             let matching: Vec<ChangeLogItem> = inner
                 .changes
                 .iter()
@@ -3116,6 +3422,15 @@ mod tests {
         ) -> Result<ChangesPostResponse, TransportError> {
             let mut inner = self.inner.lock().unwrap();
             inner.post_calls += 1;
+            if inner.fail_post_on_call == Some(inner.post_calls) {
+                inner.fail_post_on_call = None;
+                return Err(TransportError::Http {
+                    status: 500,
+                    code: "internal_error".into(),
+                    message: "simulated chunk 2 failure".into(),
+                    missing_blob_ids: Vec::new(),
+                });
+            }
             if inner.vault.is_none() {
                 return Err(TransportError::Http {
                     status: 409,
@@ -3776,5 +4091,185 @@ mod tests {
         assert_eq!(cat.books[0].preferred_theme, Some(crate::models::ReadingTheme::Nuit));
         assert!(cat.books[0].auto_crop_margins);
         assert!(cat.books[0].prefers_reflow_mode);
+    }
+
+    #[tokio::test]
+    async fn newly_paired_device_replaying_sha256_merge_retains_later_metadata_edits_without_stale_push() {
+        let transport = MockSyncTransport::new();
+        let (_d1, v1, e1) = make_device(transport.clone());
+        let (_d2, v2, e2) = make_device(transport.clone());
+        let (_d3, v3, e3) = make_device(transport.clone());
+
+        let shared_pdf = sample_pdf("LesMiserablesReplay");
+
+        // Device A imports Book L (later addedAt) and pushes (seq=1)
+        let book_l = match v1
+            .import_book_bytes(&shared_pdf, Some("l.pdf"), Some("Titre Brouillon L"), false)
+            .unwrap()
+        {
+            ImportBookResult::Imported { book } => book,
+            _ => panic!(),
+        };
+        let mut cat1 = v1.load_catalog().unwrap();
+        cat1.books[0].added_at = Utc::now() - chrono::Duration::hours(2);
+        v1.save_catalog(&cat1).unwrap();
+        e1.setup_sync("https://sync.example.com", "tok", "sec", Some("Device A".into()))
+            .await
+            .unwrap();
+        assert_eq!(transport.change_count(), 1);
+
+        // Device B has earlier offline copy W (canonical winner W) and pairs -> pushes W (seq=2) + L tombstone (seq=3)
+        let book_w = match v2
+            .import_book_bytes(&shared_pdf, Some("w.pdf"), Some("Titre Initial W"), false)
+            .unwrap()
+        {
+            ImportBookResult::Imported { book } => book,
+            _ => panic!(),
+        };
+        assert_ne!(book_l.id, book_w.id);
+        let mut cat2 = v2.load_catalog().unwrap();
+        cat2.books[0].added_at = Utc::now() - chrono::Duration::hours(4);
+        v2.save_catalog(&cat2).unwrap();
+
+        e2.setup_sync("https://sync.example.com", "tok", "sec", Some("Device B".into()))
+            .await
+            .unwrap();
+        assert_eq!(transport.change_count(), 3);
+
+        // Device B edits W's metadata (seq=4) strictly after seq=2
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let updated_w = v2
+            .update_book_metadata(
+                &book_w.id,
+                "Les Misérables — Édition Définitive".into(),
+                Some("Victor Hugo".into()),
+                Some(1200),
+            )
+            .unwrap();
+        let fav_w = v2.toggle_favorite(&updated_w.id).unwrap();
+        e2.mark_book_imported_or_metadata_changed(&fav_w).unwrap();
+        e2.sync_now().await.unwrap();
+        assert_eq!(transport.change_count(), 4);
+
+        // Wait briefly so Device C's Utc::now() is strictly GREATER than seq=4's metadataUpdatedAt
+        // (proving Device C does NOT stamp Utc::now() mid-pull at seq=2 and drop seq=4!)
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let posts_before_c = transport.post_calls();
+
+        // Newly paired Device C replays seq=1..4 from seq=0
+        e3.setup_sync("https://sync.example.com", "tok", "sec", Some("Device C".into()))
+            .await
+            .unwrap();
+
+        // Device C MUST retain seq=4 metadata and push NOTHING back to VPS!
+        let cat3 = v3.load_catalog().unwrap();
+        assert_eq!(cat3.books.len(), 1);
+        assert_eq!(cat3.books[0].id, book_w.id);
+        assert_eq!(cat3.books[0].title, "Les Misérables — Édition Définitive");
+        assert_eq!(cat3.books[0].author.as_deref(), Some("Victor Hugo"));
+        assert!(cat3.books[0].is_favorite);
+
+        let st3 = e3.load_state().unwrap();
+        assert!(st3.pending_tombstones.is_empty());
+        assert!(!st3.book_trackers.get(&book_w.id).unwrap().dirty_metadata);
+        assert!(e3.can_evict_book(&book_w.id).unwrap());
+
+        assert_eq!(transport.change_count(), 4);
+        assert_eq!(transport.post_calls(), posts_before_c);
+    }
+
+    #[tokio::test]
+    async fn pull_stalled_has_more_fails_closed_and_chunk_persistence_survives_chunk2_error() {
+        let transport = MockSyncTransport::new();
+        let (_d1, v1, e1) = make_device(transport.clone());
+
+        e1.setup_sync("https://sync.example.com", "tok", "sec", Some("PC".into()))
+            .await
+            .unwrap();
+
+        // 1. Non-advancing hasMore=true must error cleanly instead of looping forever
+        transport.set_stalled_has_more(true);
+        let err = e1.sync_now().await.unwrap_err();
+        assert!(matches!(err, SyncError::Protocol(_)));
+        transport.set_stalled_has_more(false);
+
+        // 2. Create 205 dirty shelves (> 1 chunk of 200), fail chunk 2 -> chunk 1 state MUST persist!
+        for i in 0..205 {
+            let s = v1.create_shelf(&format!("Étagère {i}")).unwrap();
+            e1.mark_entity_dirty(EntityType::Shelf, &s.id).unwrap();
+        }
+        let next_post_num = transport.post_calls() + 2; // chunk 1 succeeds, chunk 2 fails
+        transport.set_fail_post_on_call(Some(next_post_num));
+
+        assert!(e1.sync_now().await.is_err());
+
+        // Chunk 1 (200 items) MUST already be persisted in pushed_change_ids and marked clean!
+        let st_after_partial = e1.load_state().unwrap();
+        assert_eq!(st_after_partial.pushed_change_ids.len(), 200);
+        let remaining_dirty = st_after_partial
+            .entity_meta
+            .values()
+            .filter(|m| m.dirty)
+            .count();
+        assert_eq!(remaining_dirty, 5);
+
+        // Retrying sync_now pushes ONLY the remaining 5 items
+        e1.sync_now().await.unwrap();
+        let st_final = e1.load_state().unwrap();
+        assert_eq!(st_final.pushed_change_ids.len(), 205);
+        assert_eq!(
+            st_final.entity_meta.values().filter(|m| m.dirty).count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn vault_changed_resets_tombstones_and_reuploads_existing_entities() {
+        let transport = MockSyncTransport::new();
+        let (_d1, v1, e1) = make_device(transport.clone());
+        let (_d2, v2, e2) = make_device(transport.clone());
+
+        let pdf = sample_pdf("VaultSwitchBook");
+        let book = match v1
+            .import_book_bytes(&pdf, Some("v.pdf"), Some("Survivant"), false)
+            .unwrap()
+        {
+            ImportBookResult::Imported { book } => book,
+            _ => panic!(),
+        };
+        let keep_shelf = v1.create_shelf("Romans").unwrap();
+        let del_shelf = v1.create_shelf("Temporaire").unwrap();
+        e1.mark_entity_dirty(EntityType::Shelf, &keep_shelf.id).unwrap();
+        e1.mark_entity_dirty(EntityType::Shelf, &del_shelf.id).unwrap();
+
+        // Sync to Vault 1, then delete del_shelf (creating a tombstone in Vault 1 state)
+        e1.setup_sync("https://sync.example.com", "tok", "sec1", Some("PC 1".into()))
+            .await
+            .unwrap();
+        assert!(e1.can_evict_book(&book.id).unwrap());
+
+        v1.delete_shelf(&del_shelf.id).unwrap();
+        e1.mark_shelf_deleted(del_shelf).unwrap();
+        e1.sync_now().await.unwrap();
+        assert!(!e1.load_state().unwrap().tombstones.is_empty());
+
+        // Wipe remote vault on server and initialize a brand-new Vault 2
+        transport.delete_vault("https://sync.example.com", "tok").await.unwrap();
+        e1.setup_sync("https://sync.example.com", "tok", "sec2", Some("PC 1".into()))
+            .await
+            .unwrap();
+
+        // Stale tombstones cleared and surviving shelf + book re-uploaded cleanly to Vault 2!
+        assert!(e1.load_state().unwrap().tombstones.is_empty());
+        e2.setup_sync("https://sync.example.com", "tok", "sec2", Some("PC 2".into()))
+            .await
+            .unwrap();
+        let cat2 = v2.load_catalog().unwrap();
+        assert_eq!(cat2.books.len(), 1);
+        assert_eq!(cat2.books[0].id, book.id);
+        assert_eq!(cat2.shelves.len(), 1);
+        assert_eq!(cat2.shelves[0].id, keep_shelf.id);
+        assert_eq!(cat2.shelves[0].name, "Romans");
     }
 }

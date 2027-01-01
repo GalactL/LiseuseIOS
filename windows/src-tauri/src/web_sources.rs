@@ -4,7 +4,7 @@ use crate::vault::has_pdf_header;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use thiserror::Error;
 use url::Url;
@@ -26,6 +26,10 @@ const DRM_REJECTION_MARKERS: &[&str] = &["encrypted", "lcp", "acsm", "drm", "_lc
 pub enum WebSourceError {
     #[error("URL invalide")]
     InvalidUrl,
+    #[error("Les fragments (#) ne sont pas autorisés dans l'URL de la source")]
+    FragmentNotAllowed,
+    #[error("La longueur de l'URL doit être comprise entre 9 et 2048 caractères")]
+    UrlLengthOutOfBounds,
     #[error("Seul le protocole HTTPS est autorisé")]
     NonHttpsUrl,
     #[error("Identifiants interdits dans l'URL")]
@@ -318,6 +322,29 @@ impl WebSourceURLValidator {
         Ok(parsed)
     }
 
+    /// Strict schema/v1.json `HttpsWebSourceUrl` validation for saved custom WebSources:
+    /// forbids `#` fragments and enforces `9..=2048` URL length in addition to HTTPS + SSRF checks.
+    pub fn validate_web_source_base_url(
+        url_string: &str,
+        allowed_hosts: Option<&[String]>,
+    ) -> Result<Url, WebSourceError> {
+        let trimmed = url_string.trim();
+        if trimmed.contains('#') {
+            return Err(WebSourceError::FragmentNotAllowed);
+        }
+        if !(9..=2048).contains(&trimmed.len()) {
+            return Err(WebSourceError::UrlLengthOutOfBounds);
+        }
+        let parsed = Self::validate_https_url(trimmed, allowed_hosts)?;
+        if parsed.fragment().is_some() {
+            return Err(WebSourceError::FragmentNotAllowed);
+        }
+        if !(9..=2048).contains(&parsed.as_str().len()) {
+            return Err(WebSourceError::UrlLengthOutOfBounds);
+        }
+        Ok(parsed)
+    }
+
     pub fn is_private_or_reserved_ip(ip: IpAddr) -> bool {
         match ip {
             IpAddr::V4(v4) => Self::is_private_or_reserved_ipv4(v4),
@@ -459,25 +486,67 @@ fn is_numeric_ipv4_component(comp: &str) -> bool {
 // Secure HTTPS Fetcher & Book Downloader (cookie-free, redirect-capped, SSRF-safe)
 // ============================================================================
 
-fn build_ephemeral_https_client() -> Result<reqwest::Client, WebSourceError> {
-    reqwest::Client::builder()
+pub fn validate_public_socket_addrs(addrs: &[SocketAddr]) -> Result<(), WebSourceError> {
+    if addrs.is_empty() {
+        return Err(WebSourceError::LocalOrPrivateHost);
+    }
+    for addr in addrs {
+        if WebSourceURLValidator::is_private_or_reserved_ip(addr.ip()) {
+            return Err(WebSourceError::LocalOrPrivateHost);
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_and_validate_public_addrs(
+    url: &Url,
+) -> Result<(String, Vec<SocketAddr>), WebSourceError> {
+    let raw_host = url.host_str().ok_or(WebSourceError::InvalidUrl)?;
+    let host_clean = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let port = url.port_or_known_default().unwrap_or(443);
+
+    // Fail CLOSED on DNS resolution error or empty address list
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host_clean, port))
+        .await
+        .map_err(|e| WebSourceError::Network(format!("Résolution DNS impossible : {e}")))?
+        .collect();
+
+    validate_public_socket_addrs(&addrs)?;
+    Ok((host_clean.to_string(), addrs))
+}
+
+fn build_ephemeral_https_client_pinned(
+    host: &str,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::Client, WebSourceError> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60))
-        .user_agent("Liseuse-Windows/1.0")
+        .user_agent("Liseuse-Windows/1.0");
+
+    // Pin DNS resolution to the exact validated public SocketAddrs for this hop
+    // to eliminate TTL=0 DNS-rebinding TOCTOU races.
+    if host.parse::<IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+
+    builder
         .build()
         .map_err(|e| WebSourceError::Network(e.to_string()))
 }
 
-fn ensure_dns_resolves_public(url: &Url) -> Result<(), WebSourceError> {
-    let host = url.host_str().ok_or(WebSourceError::InvalidUrl)?;
-    let port = url.port_or_known_default().unwrap_or(443);
-    if let Ok(addrs) = (host, port).to_socket_addrs() {
-        for addr in addrs {
-            if WebSourceURLValidator::is_private_or_reserved_ip(addr.ip()) {
-                return Err(WebSourceError::LocalOrPrivateHost);
-            }
-        }
+fn append_chunk_bounded(
+    buf: &mut Vec<u8>,
+    chunk: &[u8],
+    max_bytes: usize,
+) -> Result<(), WebSourceError> {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+        return Err(WebSourceError::FileTooLarge);
     }
+    buf.extend_from_slice(chunk);
     Ok(())
 }
 
@@ -486,12 +555,13 @@ pub async fn secure_https_get(
     allowed_hosts: Option<&[String]>,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, Url), WebSourceError> {
-    let client = build_ephemeral_https_client()?;
     let mut current_url = WebSourceURLValidator::validate_https_url(start_url, allowed_hosts)?;
 
     for _hop in 0..=MAX_REDIRECTS {
-        ensure_dns_resolves_public(&current_url)?;
-        let resp = client
+        let (host, pinned_addrs) = resolve_and_validate_public_addrs(&current_url).await?;
+        let client = build_ephemeral_https_client_pinned(&host, &pinned_addrs)?;
+
+        let mut resp = client
             .get(current_url.clone())
             .send()
             .await
@@ -522,14 +592,18 @@ pub async fn secure_https_get(
             }
         }
 
-        let bytes = resp
-            .bytes()
+        // Stream response incrementally so chunked responses without Content-Length
+        // cannot allocate unbounded RAM before max_bytes is enforced.
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| WebSourceError::Network(e.to_string()))?;
-        if bytes.len() > max_bytes {
-            return Err(WebSourceError::FileTooLarge);
+            .map_err(|e| WebSourceError::Network(e.to_string()))?
+        {
+            append_chunk_bounded(&mut body, &chunk, max_bytes)?;
         }
-        return Ok((bytes.to_vec(), current_url));
+
+        return Ok((body, current_url));
     }
 
     Err(WebSourceError::TooManyRedirects)
@@ -1022,11 +1096,91 @@ mod tests {
         let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, vec!["beq", "elg", "gallica", "wikisource-fr", "noslivres"]);
         for preset in presets {
-            assert!(WebSourceURLValidator::validate_https_url(
+            assert!(WebSourceURLValidator::validate_web_source_base_url(
                 &preset.base_url_string,
                 Some(&preset.allowed_hosts)
             )
             .is_ok());
         }
+    }
+
+    #[test]
+    fn web_source_base_url_rejects_fragments_and_out_of_bounds_lengths() {
+        // Fragment forbidden by HttpsWebSourceUrl schema/v1.json
+        assert_eq!(
+            WebSourceURLValidator::validate_web_source_base_url(
+                "https://gallica.bnf.fr/#top",
+                None
+            ),
+            Err(WebSourceError::FragmentNotAllowed)
+        );
+        assert_eq!(
+            WebSourceURLValidator::validate_web_source_base_url(
+                "https://gallica.bnf.fr/catalogue?q=verne#sec",
+                None
+            ),
+            Err(WebSourceError::FragmentNotAllowed)
+        );
+
+        // Query string without fragment is allowed
+        assert!(WebSourceURLValidator::validate_web_source_base_url(
+            "https://gallica.bnf.fr/catalogue?q=verne",
+            None
+        )
+        .is_ok());
+
+        // Length < 9 rejected
+        assert_eq!(
+            WebSourceURLValidator::validate_web_source_base_url("https://", None),
+            Err(WebSourceError::UrlLengthOutOfBounds)
+        );
+
+        // Length > 2048 rejected
+        let too_long = format!("https://gallica.bnf.fr/{}", "a".repeat(2030));
+        assert_eq!(
+            WebSourceURLValidator::validate_web_source_base_url(&too_long, None),
+            Err(WebSourceError::UrlLengthOutOfBounds)
+        );
+    }
+
+    #[test]
+    fn dns_validation_fails_closed_on_empty_or_private_addrs_and_chunk_cap_enforced() {
+        // Empty DNS result fails closed
+        assert_eq!(
+            validate_public_socket_addrs(&[]),
+            Err(WebSourceError::LocalOrPrivateHost)
+        );
+
+        // Mixed public + private fails closed
+        let mixed: Vec<SocketAddr> = vec![
+            "93.184.216.34:443".parse().unwrap(),
+            "127.0.0.1:443".parse().unwrap(),
+        ];
+        assert_eq!(
+            validate_public_socket_addrs(&mixed),
+            Err(WebSourceError::LocalOrPrivateHost)
+        );
+
+        // RFC1918 fails closed
+        let private: Vec<SocketAddr> = vec!["192.168.1.10:443".parse().unwrap()];
+        assert_eq!(
+            validate_public_socket_addrs(&private),
+            Err(WebSourceError::LocalOrPrivateHost)
+        );
+
+        // Pure public passes
+        let public: Vec<SocketAddr> = vec!["93.184.216.34:443".parse().unwrap()];
+        assert!(validate_public_socket_addrs(&public).is_ok());
+
+        // Incremental chunk streaming size cap
+        let mut buf = Vec::new();
+        append_chunk_bounded(&mut buf, &[1u8; 64], 100).unwrap();
+        assert_eq!(buf.len(), 64);
+        assert_eq!(
+            append_chunk_bounded(&mut buf, &[2u8; 37], 100),
+            Err(WebSourceError::FileTooLarge)
+        );
+        // Buffer was not grown past the limit
+        assert_eq!(buf.len(), 64);
     }
 }

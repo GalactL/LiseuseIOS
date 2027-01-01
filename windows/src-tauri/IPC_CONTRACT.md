@@ -50,6 +50,7 @@ export interface Book {
 export interface BookView extends Book {
   hasLocalFile: boolean;
   isEvicted: boolean;
+  canEvict: boolean;
   conflict: ProgressConflict | null;
   pendingRevert: PendingRevertState | null;
 }
@@ -224,7 +225,7 @@ export type ImportBookResult =
 ### Eviction & Deletion
 | Command | Arguments | Returns | Notes |
 | --- | --- | --- | --- |
-| `evict_book_file` | `{ bookId: string }` | `void` | **Libérer l'espace sur cet appareil**: removes `.enc` file, keeps catalog + thumbnail, adds to `evictedBookIDs`. |
+| `evict_book_file` | `{ bookId: string }` | `void` | **Libérer l'espace sur cet appareil**: requires `canEvict === true` (book encrypted blob confirmed synced on VPS); removes `.enc` file, keeps catalog + thumbnail, adds to `evictedBookIDs`. |
 | `download_evicted_book` | `{ bookId: string }` | `void` | Downloads evicted book on demand from VPS, verifies SHA-256, clears `evictedBookIDs`. |
 | `delete_book_everywhere` | `{ bookId: string }` | `void` | **Supprimer partout**: deletes local files + bookmarks, **preserves `ReadingSession`s**, pushes tombstone + `blobRefsRemove`. |
 | `delete_book_local_only` | `{ bookId: string }` | `void` | Local-only delete (when sync is not configured); preserves `ReadingSession`s. |

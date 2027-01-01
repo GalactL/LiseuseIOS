@@ -13,6 +13,7 @@ use zip::ZipArchive;
 const MAX_XML_BYTES: usize = 5 * 1024 * 1024;
 const MAX_CHAPTER_BYTES: usize = 10 * 1024 * 1024;
 const MAX_RESOURCE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_CHAPTER_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTLINE_DEPTH: usize = 12;
 const MAX_OUTLINE_NODES: usize = 5_000;
 
@@ -789,6 +790,14 @@ pub fn load_sanitized_chapter(
     data: &[u8],
     chapter_index: usize,
 ) -> Result<SanitizedEpubChapter, EpubError> {
+    load_sanitized_chapter_with_budget(data, chapter_index, MAX_CHAPTER_OUTPUT_BYTES)
+}
+
+fn load_sanitized_chapter_with_budget(
+    data: &[u8],
+    chapter_index: usize,
+    max_output_bytes: usize,
+) -> Result<SanitizedEpubChapter, EpubError> {
     let (loaded, lookup) = load_epub_internal(data)?;
     let chapter = loaded
         .package
@@ -800,35 +809,64 @@ pub fn load_sanitized_chapter(
     let raw_bytes = lookup.read_bytes(&mut archive, &chapter.archive_path, MAX_CHAPTER_BYTES)?;
     let raw_html = String::from_utf8_lossy(&raw_bytes).into_owned();
 
-    // Inline local CSS stylesheets referenced via <link rel="stylesheet" href="...">
-    let mut inlined_css_blocks = Vec::new();
-    let link_re = link_stylesheet_regex();
-    for cap in link_re.captures_iter(&raw_html) {
-        if let Some(href_match) = cap.get(1) {
-            if let Some(css_path) =
-                resolve_relative_archive_path(href_match.as_str(), &chapter.archive_path)
+    // Sanitize HTML first using strict tag/attribute/scheme allowlist
+    let mut sanitized = sanitize_html(&raw_html);
+    if sanitized.len() > max_output_bytes {
+        return Err(EpubError::ResourceTooLarge);
+    }
+
+    // Inline local CSS stylesheets ONLY when <link> explicitly has rel="stylesheet" (case-insensitive token)
+    let mut seen_css_paths: HashSet<String> = HashSet::new();
+    let mut inlined_css_blocks: Vec<String> = Vec::new();
+    let mut css_bytes_used: usize = 0;
+    let css_budget = max_output_bytes.saturating_sub(sanitized.len());
+
+    for raw_href in extract_stylesheet_link_hrefs(&raw_html) {
+        if let Some(css_path) = resolve_relative_archive_path(&raw_href, &chapter.archive_path) {
+            if !seen_css_paths.insert(css_path.clone()) {
+                continue;
+            }
+            let remaining = css_budget.saturating_sub(css_bytes_used);
+            if remaining == 0 {
+                break;
+            }
+            if let Ok(css_bytes) =
+                lookup.read_bytes(&mut archive, &css_path, MAX_XML_BYTES.min(remaining))
             {
-                if let Ok(css_bytes) = lookup.read_bytes(&mut archive, &css_path, MAX_XML_BYTES) {
-                    let css_text = String::from_utf8_lossy(&css_bytes);
-                    inlined_css_blocks.push(sanitize_css(&css_text));
+                let css_text = String::from_utf8_lossy(&css_bytes);
+                let cleaned_css = sanitize_css(&css_text);
+                if !cleaned_css.trim().is_empty() && cleaned_css.len() <= remaining {
+                    css_bytes_used += cleaned_css.len() + 1;
+                    inlined_css_blocks.push(cleaned_css);
                 }
             }
         }
     }
 
-    // Sanitize HTML & inline local safe images as data URLs
-    let mut sanitized = sanitize_html(&raw_html);
-    sanitized = inline_local_images(
+    // Compute remaining budget for inlined images (accounting for <style> wrapper)
+    let style_prefix = if !inlined_css_blocks.is_empty() {
+        let combined_css = inlined_css_blocks.join("\n");
+        // Defense-in-depth: sanitize_css already escapes all '<' as '\3C ', guarantee no raw '<'
+        let safe_css = combined_css.replace('<', "\\3C ");
+        format!("<style>{safe_css}</style>\n")
+    } else {
+        String::new()
+    };
+
+    let image_budget = max_output_bytes.saturating_sub(style_prefix.len());
+    let mut asset_cache: HashMap<String, Option<String>> = HashMap::new();
+    sanitized = inline_local_images_bounded(
         &sanitized,
         &chapter.archive_path,
         &loaded.manifest_by_path,
         &lookup,
         &mut archive,
+        &mut asset_cache,
+        image_budget,
     );
 
-    if !inlined_css_blocks.is_empty() {
-        let combined_css = inlined_css_blocks.join("\n");
-        sanitized = format!("<style>{combined_css}</style>\n{sanitized}");
+    if !style_prefix.is_empty() {
+        sanitized = format!("{style_prefix}{sanitized}");
     }
 
     let plain_text = extract_plain_text(&sanitized);
@@ -909,96 +947,623 @@ fn build_excerpt(plain: &str, byte_offset: usize, match_len: usize) -> String {
 }
 
 // ============================================================================
-// Strict HTML & CSS Sanitizer
+// Strict Allowlist HTML & CSS Sanitizer
 // ============================================================================
-
-fn css_import_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?is)@import\s+(?:url\(\s*)?["']?\s*(?:https?:|//|javascript:|vbscript:|file:|ftp:|data:)[^;]*;?"#,
-        )
-        .unwrap()
-    })
-}
-
-fn css_url_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?is)url\(\s*["']?\s*(?:https?:|//|javascript:|vbscript:|file:|ftp:|data:text/html)[^)]*\)"#,
-        )
-        .unwrap()
-    })
-}
 
 fn css_expression_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#"(?is)expression\s*\([^)]*\)"#).unwrap())
 }
 
-fn link_stylesheet_regex() -> &'static Regex {
+fn css_legacy_behavior_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?is)<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>"#).unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r#"(?is)(?:-moz-binding|behavior)\s*:[^;{}]*"#).unwrap())
 }
 
 fn img_src_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?is)(<(?:img|image)\b[^>]*\b(?:src|href|xlink:href)\s*=\s*)(["'])([^"']+)(["'])"#)
+        Regex::new(r#"(?is)(<(?:img|image)\b[^>]*\b(?:src|href|xlink:href)\s*=\s*)(["'])([^"']*)(["'])"#)
             .unwrap()
     })
 }
 
+/// Extracts `href` values ONLY from `<link>` tags outside comments/scripts/styles that
+/// explicitly declare `rel="stylesheet"` (case-insensitive whitespace-separated token).
+fn extract_stylesheet_link_hrefs(raw_html: &str) -> Vec<String> {
+    let mut hrefs = Vec::new();
+    let bytes = raw_html.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let Some(rel_lt) = raw_html[i..].find('<') else {
+            break;
+        };
+        let lt = i + rel_lt;
+        if lt + 1 >= len {
+            break;
+        }
+        if raw_html[lt..].starts_with("<!--") {
+            if let Some(end_rel) = raw_html[lt + 4..].find("-->") {
+                i = lt + 4 + end_rel + 3;
+                continue;
+            } else {
+                break;
+            }
+        }
+        let Some(gt) = find_tag_end(raw_html, lt) else {
+            i = lt + 1;
+            continue;
+        };
+        let inner = raw_html[lt + 1..gt].trim();
+        if inner.is_empty() || inner.starts_with('/') || inner.starts_with('!') || inner.starts_with('?') {
+            i = gt + 1;
+            continue;
+        }
+        let name_end = inner
+            .find(|c: char| c.is_whitespace() || c == '/')
+            .unwrap_or(inner.len());
+        let tag_lower = inner[..name_end].to_ascii_lowercase();
+        let self_closing = inner.ends_with('/');
+
+        if matches!(tag_lower.as_str(), "script" | "style" | "iframe" | "template") && !self_closing {
+            if let Some(after_close) = find_closing_tag_end(raw_html, gt + 1, &tag_lower) {
+                i = after_close;
+                continue;
+            } else {
+                break;
+            }
+        }
+
+        if tag_lower == "link" {
+            let attr_str = inner[name_end..].trim().trim_end_matches('/').trim();
+            let attrs = parse_html_attributes(attr_str);
+            let mut is_stylesheet = false;
+            let mut href_val: Option<String> = None;
+            for (k, v) in attrs {
+                if k.eq_ignore_ascii_case("rel") {
+                    if let Some(raw_rel) = v {
+                        let decoded_rel = decode_html5_entities(&raw_rel);
+                        if decoded_rel
+                            .split_whitespace()
+                            .any(|tok| tok.eq_ignore_ascii_case("stylesheet"))
+                        {
+                            is_stylesheet = true;
+                        }
+                    }
+                } else if k.eq_ignore_ascii_case("href") {
+                    if let Some(raw_href) = v {
+                        href_val = Some(decode_html5_entities(&raw_href));
+                    }
+                }
+            }
+            if is_stylesheet {
+                if let Some(h) = href_val {
+                    hrefs.push(h);
+                }
+            }
+        }
+
+        i = gt + 1;
+    }
+
+    hrefs
+}
+
+/// Strips all CSS comments (`/* ... */`, including unclosed comments to EOF).
+fn strip_css_comments(input: &str) -> String {
+    let mut current = input.to_string();
+    for _ in 0..8 {
+        let mut out = String::with_capacity(current.len());
+        let mut i = 0;
+        let bytes = current.as_bytes();
+        let mut quote: Option<u8> = None;
+        let mut changed = false;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                out.push(b as char);
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    out.push(bytes[i] as char);
+                } else if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                quote = Some(b);
+                out.push(b as char);
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                changed = true;
+                out.push(' ');
+                if let Some(end_rel) = current[i + 2..].find("*/") {
+                    i = i + 2 + end_rel + 2;
+                } else {
+                    // Unclosed comment: drop to EOF
+                    break;
+                }
+                continue;
+            }
+            let ch = current[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        current = out;
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+/// Decodes CSS backslash escapes (`\HHHHHH[ \t\r\n\f]?` and `\<char>`) so obfuscated
+/// `@\69mport`, `\75rl(...)`, `ht\74ps://`, and `</\73tyle>` cannot bypass inspection.
+fn decode_css_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(&next) = chars.peek() else {
+            break;
+        };
+        // Escaped line continuation
+        if next == '\n' || next == '\x0c' {
+            chars.next();
+            continue;
+        }
+        if next == '\r' {
+            chars.next();
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            continue;
+        }
+        if next.is_ascii_hexdigit() {
+            let mut hex = String::with_capacity(6);
+            while hex.len() < 6 {
+                if let Some(&h) = chars.peek() {
+                    if h.is_ascii_hexdigit() {
+                        hex.push(h);
+                        chars.next();
+                        continue;
+                    }
+                }
+                break;
+            }
+            // CSS consumes one optional trailing whitespace after hex escape
+            if let Some(&ws) = chars.peek() {
+                if ws == ' ' || ws == '\t' || ws == '\n' || ws == '\x0c' {
+                    chars.next();
+                } else if ws == '\r' {
+                    chars.next();
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                }
+            }
+            let code = u32::from_str_radix(&hex, 16).unwrap_or(0);
+            let decoded = if code == 0 || code > 0x10_FFFF {
+                '\u{FFFD}'
+            } else {
+                char::from_u32(code).unwrap_or('\u{FFFD}')
+            };
+            out.push(decoded);
+        } else {
+            chars.next();
+            out.push(next);
+        }
+    }
+
+    out
+}
+
+/// Removes ALL CSS `@import` rules (regardless of scheme/target), respecting quotes and parens.
+fn strip_css_at_imports(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] == b'@'
+            && css[i..].len() >= 7
+            && css[i..i + 7].eq_ignore_ascii_case("@import")
+        {
+            let next_after = bytes.get(i + 7).copied();
+            let is_boundary = next_after
+                .map(|b| !b.is_ascii_alphanumeric() && b != b'-' && b != b'_')
+                .unwrap_or(true);
+            if is_boundary {
+                i += 7;
+                let mut quote: Option<u8> = None;
+                let mut paren_depth: usize = 0;
+                while i < len {
+                    let b = bytes[i];
+                    if let Some(q) = quote {
+                        if b == q {
+                            quote = None;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'"' || b == b'\'' {
+                        quote = Some(b);
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'(' {
+                        paren_depth += 1;
+                        i += 1;
+                        continue;
+                    }
+                    if b == b')' {
+                        paren_depth = paren_depth.saturating_sub(1);
+                        i += 1;
+                        continue;
+                    }
+                    if paren_depth == 0 && b == b';' {
+                        i += 1;
+                        break;
+                    }
+                    if paren_depth == 0 && b == b'}' {
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+/// Replaces every CSS `url(...)` with `none` unless it is a strict allowlisted
+/// `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` URI.
+fn sanitize_css_urls(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let prev_is_ident = out
+            .bytes()
+            .last()
+            .map(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .unwrap_or(false);
+
+        if !prev_is_ident
+            && i + 3 < len
+            && css[i..i + 3].eq_ignore_ascii_case("url")
+        {
+            let mut j = i + 3;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'(' {
+                let content_start = j + 1;
+                let mut k = content_start;
+                let mut quote: Option<u8> = None;
+                let mut found_close = false;
+                while k < len {
+                    let b = bytes[k];
+                    if let Some(q) = quote {
+                        if b == q {
+                            quote = None;
+                        }
+                        k += 1;
+                        continue;
+                    }
+                    if b == b'"' || b == b'\'' {
+                        quote = Some(b);
+                        k += 1;
+                        continue;
+                    }
+                    if b == b')' {
+                        found_close = true;
+                        break;
+                    }
+                    k += 1;
+                }
+                let raw_inner = css[content_start..k].trim();
+                let unquoted = if (raw_inner.starts_with('"') && raw_inner.ends_with('"') && raw_inner.len() >= 2)
+                    || (raw_inner.starts_with('\'') && raw_inner.ends_with('\'') && raw_inner.len() >= 2)
+                {
+                    raw_inner[1..raw_inner.len() - 1].trim()
+                } else {
+                    raw_inner
+                };
+
+                if let Some(safe_data_uri) = canonical_allowlisted_raster_data_uri(unquoted) {
+                    out.push_str("url(\"");
+                    out.push_str(&safe_data_uri);
+                    out.push_str("\")");
+                } else {
+                    out.push_str("none");
+                }
+
+                i = if found_close { k + 1 } else { len };
+                continue;
+            }
+        }
+
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
 pub fn sanitize_css(css: &str) -> String {
     let mut current = css.to_string();
-    for _ in 0..8 {
-        let next = css_import_regex().replace_all(&current, "").into_owned();
-        let next = css_url_regex().replace_all(&next, "none").into_owned();
-        let next = css_expression_regex().replace_all(&next, "none").into_owned();
+    for _ in 0..6 {
+        let no_comments = strip_css_comments(&current);
+        let unescaped = decode_css_escapes(&no_comments);
+        let no_imports = strip_css_at_imports(&unescaped);
+        let safe_urls = sanitize_css_urls(&no_imports);
+        let no_expr = css_expression_regex()
+            .replace_all(&safe_urls, "none")
+            .into_owned();
+        let next = css_legacy_behavior_regex()
+            .replace_all(&no_expr, "")
+            .into_owned();
         if next == current {
-            return next;
+            // Escape EVERY '<' as '\3C ' so raw '</style>' breakout is structurally impossible
+            return next.replace('<', "\\3C ");
         }
         current = next;
     }
+    // Fixpoint did not converge -> fail closed
     String::new()
 }
 
-fn decode_basic_entities(raw: &str) -> String {
-    let mut s = raw
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ");
-
-    // Decode simple numeric entities like &#106; or &#x6a; used to obfuscate javascript:
-    static NUM_ENTITY: OnceLock<Regex> = OnceLock::new();
-    let re = NUM_ENTITY
-        .get_or_init(|| Regex::new(r"&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?").unwrap());
-    s = re
-        .replace_all(&s, |caps: &regex::Captures<'_>| {
-            let code = if let Some(hex_m) = caps.get(1) {
-                u32::from_str_radix(hex_m.as_str(), 16).ok()
-            } else if let Some(dec_m) = caps.get(2) {
-                dec_m.as_str().parse::<u32>().ok()
-            } else {
-                None
-            };
-            code.and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_default()
-        })
-        .into_owned();
-    s
+fn lookup_named_html5_entity(name: &str) -> Option<&'static str> {
+    match name {
+        // Case-sensitive accented/typographic entities first
+        "OElig" => Some("Œ"),
+        "oelig" => Some("œ"),
+        "AElig" => Some("Æ"),
+        "aelig" => Some("æ"),
+        "Ccedil" => Some("Ç"),
+        "ccedil" => Some("ç"),
+        "Eacute" => Some("É"),
+        "eacute" => Some("é"),
+        "Egrave" => Some("È"),
+        "egrave" => Some("è"),
+        "Ecirc" => Some("Ê"),
+        "ecirc" => Some("ê"),
+        "Euml" => Some("Ë"),
+        "euml" => Some("ë"),
+        "Agrave" => Some("À"),
+        "agrave" => Some("à"),
+        "Acirc" => Some("Â"),
+        "acirc" => Some("â"),
+        "Icirc" => Some("Î"),
+        "icirc" => Some("î"),
+        "Iuml" => Some("Ï"),
+        "iuml" => Some("ï"),
+        "Ocirc" => Some("Ô"),
+        "ocirc" => Some("ô"),
+        "Ugrave" => Some("Ù"),
+        "ugrave" => Some("ù"),
+        "Ucirc" => Some("Û"),
+        "ucirc" => Some("û"),
+        "Uuml" => Some("Ü"),
+        "uuml" => Some("ü"),
+        "yuml" => Some("ÿ"),
+        "ndash" => Some("–"),
+        "mdash" => Some("—"),
+        "lsquo" => Some("‘"),
+        "rsquo" => Some("’"),
+        "ldquo" => Some("“"),
+        "rdquo" => Some("”"),
+        "hellip" => Some("…"),
+        "laquo" => Some("«"),
+        "raquo" => Some("»"),
+        "copy" => Some("©"),
+        "reg" => Some("®"),
+        "trade" => Some("™"),
+        "deg" => Some("°"),
+        "euro" => Some("€"),
+        "pound" => Some("£"),
+        "yen" => Some("¥"),
+        "sect" => Some("§"),
+        "para" => Some("¶"),
+        "middot" => Some("·"),
+        "bull" => Some("•"),
+        "times" => Some("×"),
+        "divide" => Some("÷"),
+        "plusmn" => Some("±"),
+        "frac12" => Some("½"),
+        "frac14" => Some("¼"),
+        "frac34" => Some("¾"),
+        "ensp" => Some("\u{2002}"),
+        "emsp" => Some("\u{2003}"),
+        "thinsp" => Some("\u{2009}"),
+        "shy" => Some("\u{00AD}"),
+        _ => match name.to_ascii_lowercase().as_str() {
+            // Security-critical ASCII control & punctuation entities (case-insensitive)
+            "tab" => Some("\t"),
+            "newline" => Some("\n"),
+            "nbsp" => Some(" "),
+            "excl" => Some("!"),
+            "quot" => Some("\""),
+            "num" => Some("#"),
+            "dollar" => Some("$"),
+            "percnt" => Some("%"),
+            "amp" => Some("&"),
+            "apos" => Some("'"),
+            "lpar" => Some("("),
+            "rpar" => Some(")"),
+            "ast" => Some("*"),
+            "plus" => Some("+"),
+            "comma" => Some(","),
+            "period" => Some("."),
+            "sol" => Some("/"),
+            "colon" => Some(":"),
+            "semi" => Some(";"),
+            "lt" => Some("<"),
+            "equals" => Some("="),
+            "gt" => Some(">"),
+            "quest" => Some("?"),
+            "commat" => Some("@"),
+            "lsqb" => Some("["),
+            "bsol" => Some("\\"),
+            "rsqb" => Some("]"),
+            "hat" => Some("^"),
+            "lowbar" => Some("_"),
+            "grave" => Some("`"),
+            "lcub" => Some("{"),
+            "vert" => Some("|"),
+            "rcub" => Some("}"),
+            "tilde" => Some("~"),
+            _ => None,
+        },
+    }
 }
 
-fn normalized_uri_for_inspection(raw: &str) -> String {
-    let decoded = decode_basic_entities(raw);
+/// Decodes HTML5 character references thoroughly, including `&colon;`, `&tab;`, `&newline;`,
+/// all ASCII punctuation named entities, and unlimited leading-zero hex/decimal numeric refs.
+fn decode_html5_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] != b'&' {
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
+        // Numeric character reference: &#... or &#x... / &#X...
+        if i + 2 < len && bytes[i + 1] == b'#' {
+            let is_hex = bytes[i + 2] == b'x' || bytes[i + 2] == b'X';
+            let digits_start = if is_hex { i + 3 } else { i + 2 };
+            let mut j = digits_start;
+            while j < len
+                && if is_hex {
+                    bytes[j].is_ascii_hexdigit()
+                } else {
+                    bytes[j].is_ascii_digit()
+                }
+            {
+                j += 1;
+            }
+            if j > digits_start {
+                let digits = &raw[digits_start..j];
+                let trimmed = digits.trim_start_matches('0');
+                let code = if trimmed.is_empty() {
+                    0u32
+                } else if is_hex {
+                    if trimmed.len() > 6 {
+                        0x11_0000
+                    } else {
+                        u32::from_str_radix(trimmed, 16).unwrap_or(0x11_0000)
+                    }
+                } else if trimmed.len() > 7 {
+                    0x11_0000
+                } else {
+                    trimmed.parse::<u32>().unwrap_or(0x11_0000)
+                };
+
+                let decoded = if code == 0 || code > 0x10_FFFF {
+                    '\u{FFFD}'
+                } else {
+                    char::from_u32(code).unwrap_or('\u{FFFD}')
+                };
+                out.push(decoded);
+                i = if j < len && bytes[j] == b';' { j + 1 } else { j };
+                continue;
+            }
+        }
+
+        // Named character reference: &name; (plus semicolon-less legacy/security names)
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < len && bytes[j].is_ascii_alphanumeric() && (j - name_start) < 32 {
+            j += 1;
+        }
+        if j > name_start {
+            let name = &raw[name_start..j];
+            let has_semi = j < len && bytes[j] == b';';
+            if has_semi {
+                if let Some(replacement) = lookup_named_html5_entity(name) {
+                    out.push_str(replacement);
+                    i = j + 1;
+                    continue;
+                }
+            } else {
+                let lower = name.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "amp" | "lt" | "gt" | "quot" | "apos" | "nbsp" | "colon" | "tab" | "newline"
+                ) {
+                    if let Some(replacement) = lookup_named_html5_entity(name) {
+                        out.push_str(replacement);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out.push('&');
+        i += 1;
+    }
+
+    out
+}
+
+fn canonical_allowlisted_raster_data_uri(decoded: &str) -> Option<String> {
+    let trimmed = decoded.trim();
+    if trimmed.chars().any(|c| c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | ')' | '\\')) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed_prefixes = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/jpg;base64,",
+        "data:image/gif;base64,",
+        "data:image/webp;base64,",
+        "data:image/avif;base64,",
+    ];
+    let prefix = allowed_prefixes.iter().find(|p| lower.starts_with(*p))?;
+    let payload = &trimmed[prefix.len()..];
+    if payload.is_empty()
+        || !payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b' '))
+    {
+        return None;
+    }
+    let compact_payload: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact_payload.is_empty() {
+        return None;
+    }
+    Some(format!("{prefix}{compact_payload}"))
+}
+
+fn normalize_uri_for_scheme_check(decoded: &str) -> String {
     decoded
         .chars()
         .filter(|c| !c.is_control() && !c.is_whitespace())
@@ -1006,45 +1571,341 @@ fn normalized_uri_for_inspection(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_dangerous_script_uri(raw: &str) -> bool {
-    let norm = normalized_uri_for_inspection(raw);
-    norm.starts_with("javascript:")
-        || norm.starts_with("vbscript:")
-        || norm.starts_with("data:text/html")
-        || norm.starts_with("data:application/xhtml")
-        || norm.starts_with("data:image/svg+xml")
-}
-
-fn is_external_or_disallowed_subresource_uri(raw: &str) -> bool {
-    let norm = normalized_uri_for_inspection(raw);
-    if is_dangerous_script_uri(raw) {
+/// Strict allowlist for `<a href>`: allows ONLY `#fragment`, relative archive paths (no scheme,
+/// not `//...`), `http://`, `https://`, and `mailto:`. Rejects `javascript:`, `vbscript:`,
+/// `data:`, `file:`, `blob:`, `ftp:`, protocol-relative `//`, etc.
+fn is_allowed_anchor_href(decoded: &str) -> bool {
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let norm = normalize_uri_for_scheme_check(trimmed);
+    if norm.is_empty() {
+        return false;
+    }
+    if norm.starts_with('#') {
         return true;
     }
-    if norm.starts_with("http:")
-        || norm.starts_with("https:")
-        || norm.starts_with("//")
-        || norm.starts_with("ftp:")
-        || norm.starts_with("file:")
-        || norm.starts_with("ws:")
-        || norm.starts_with("wss:")
-    {
+    if norm.starts_with("//") {
+        return false;
+    }
+    if norm.starts_with("https://") || norm.starts_with("http://") || norm.starts_with("mailto:") {
         return true;
     }
-    if norm.starts_with("data:") {
-        let allowed_img = norm.starts_with("data:image/png;base64,")
-            || norm.starts_with("data:image/jpeg;base64,")
-            || norm.starts_with("data:image/jpg;base64,")
-            || norm.starts_with("data:image/gif;base64,")
-            || norm.starts_with("data:image/webp;base64,")
-            || norm.starts_with("data:image/avif;base64,");
-        return !allowed_img;
+    // Disallow any other scheme (including javascript:, vbscript:, data:, file:, etc.)
+    let before_delim = norm
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or("");
+    if before_delim.contains(':') {
+        return false;
     }
-    false
+    !trimmed.contains('\0') && !trimmed.contains('\\')
 }
 
-/// Strictly strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<applet>`, `<form>`, `<base>`,
-/// dangerous `<meta>`/`<link>`, inline `on*` handlers, `srcdoc`, `javascript:`/`data:text/html`,
-/// and external `http://`/`https://` subresource URLs.
+/// Strict allowlist for subresources (`<img src>`, `<image href|xlink:href>`, `<img srcset>`):
+/// allows ONLY allowlisted `data:image/(png|jpeg|jpg|gif|webp|avif);base64,` URIs or safe
+/// relative archive paths (no scheme, no leading `/` or `//`, no `\` or `\0`).
+fn is_allowed_subresource_uri(decoded: &str) -> bool {
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+        return false;
+    }
+    if canonical_allowlisted_raster_data_uri(trimmed).is_some() {
+        return true;
+    }
+    let norm = normalize_uri_for_scheme_check(trimmed);
+    if norm.is_empty() || norm.starts_with('/') || norm.starts_with('#') {
+        return false;
+    }
+    let before_delim = norm
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or("");
+    if before_delim.contains(':') {
+        return false;
+    }
+    true
+}
+
+fn is_drop_subtree_tag(lower: &str) -> bool {
+    matches!(
+        lower,
+        "script"
+            | "iframe"
+            | "frame"
+            | "frameset"
+            | "noframes"
+            | "noscript"
+            | "portal"
+            | "fencedframe"
+            | "object"
+            | "applet"
+            | "form"
+            | "foreignobject"
+            | "template"
+            | "textarea"
+            | "select"
+            | "option"
+            | "button"
+            | "set"
+            | "animate"
+            | "animatetransform"
+            | "animatemotion"
+            | "animatecolor"
+            | "handler"
+            | "discard"
+            | "mpath"
+            | "feimage"
+    )
+}
+
+fn canonical_allowed_tag(lower: &str) -> Option<&'static str> {
+    match lower {
+        // Document / sectioning / semantic HTML
+        "html" => Some("html"),
+        "head" => Some("head"),
+        "body" => Some("body"),
+        "div" => Some("div"),
+        "span" => Some("span"),
+        "section" => Some("section"),
+        "article" => Some("article"),
+        "aside" => Some("aside"),
+        "header" => Some("header"),
+        "footer" => Some("footer"),
+        "nav" => Some("nav"),
+        "main" => Some("main"),
+        "figure" => Some("figure"),
+        "figcaption" => Some("figcaption"),
+        "details" => Some("details"),
+        "summary" => Some("summary"),
+        "address" => Some("address"),
+        // Headings & text formatting
+        "h1" => Some("h1"),
+        "h2" => Some("h2"),
+        "h3" => Some("h3"),
+        "h4" => Some("h4"),
+        "h5" => Some("h5"),
+        "h6" => Some("h6"),
+        "p" => Some("p"),
+        "br" => Some("br"),
+        "hr" => Some("hr"),
+        "blockquote" => Some("blockquote"),
+        "pre" => Some("pre"),
+        "code" => Some("code"),
+        "kbd" => Some("kbd"),
+        "samp" => Some("samp"),
+        "var" => Some("var"),
+        "em" => Some("em"),
+        "strong" => Some("strong"),
+        "b" => Some("b"),
+        "i" => Some("i"),
+        "u" => Some("u"),
+        "s" => Some("s"),
+        "del" => Some("del"),
+        "ins" => Some("ins"),
+        "mark" => Some("mark"),
+        "small" => Some("small"),
+        "sub" => Some("sub"),
+        "sup" => Some("sup"),
+        "abbr" => Some("abbr"),
+        "cite" => Some("cite"),
+        "dfn" => Some("dfn"),
+        "q" => Some("q"),
+        "time" => Some("time"),
+        "wbr" => Some("wbr"),
+        "bdi" => Some("bdi"),
+        "bdo" => Some("bdo"),
+        "ruby" => Some("ruby"),
+        "rt" => Some("rt"),
+        "rp" => Some("rp"),
+        "rb" => Some("rb"),
+        "rtc" => Some("rtc"),
+        // Lists
+        "ul" => Some("ul"),
+        "ol" => Some("ol"),
+        "li" => Some("li"),
+        "dl" => Some("dl"),
+        "dt" => Some("dt"),
+        "dd" => Some("dd"),
+        // Tables
+        "table" => Some("table"),
+        "thead" => Some("thead"),
+        "tbody" => Some("tbody"),
+        "tfoot" => Some("tfoot"),
+        "tr" => Some("tr"),
+        "th" => Some("th"),
+        "td" => Some("td"),
+        "caption" => Some("caption"),
+        "colgroup" => Some("colgroup"),
+        "col" => Some("col"),
+        // Links & raster images
+        "a" => Some("a"),
+        "img" => Some("img"),
+        "picture" => Some("picture"),
+        // Safe static SVG presentation tags only (NO SMIL, NO script, NO foreignObject, NO use)
+        "svg" => Some("svg"),
+        "g" => Some("g"),
+        "path" => Some("path"),
+        "rect" => Some("rect"),
+        "circle" => Some("circle"),
+        "ellipse" => Some("ellipse"),
+        "line" => Some("line"),
+        "polyline" => Some("polyline"),
+        "polygon" => Some("polygon"),
+        "text" => Some("text"),
+        "tspan" => Some("tspan"),
+        "image" => Some("image"),
+        "desc" => Some("desc"),
+        "defs" => Some("defs"),
+        "clippath" => Some("clipPath"),
+        "lineargradient" => Some("linearGradient"),
+        "radialgradient" => Some("radialGradient"),
+        "stop" => Some("stop"),
+        _ => None,
+    }
+}
+
+fn is_svg_tag(lower: &str) -> bool {
+    matches!(
+        lower,
+        "svg"
+            | "g"
+            | "path"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "text"
+            | "tspan"
+            | "image"
+            | "desc"
+            | "defs"
+            | "clippath"
+            | "lineargradient"
+            | "radialgradient"
+            | "stop"
+    )
+}
+
+fn canonical_allowed_attr(lower_tag: &str, lower_attr: &str) -> Option<&'static str> {
+    // Global safe attributes
+    match lower_attr {
+        "id" => return Some("id"),
+        "class" => return Some("class"),
+        "title" => return Some("title"),
+        "lang" => return Some("lang"),
+        "xml:lang" => return Some("xml:lang"),
+        "dir" => return Some("dir"),
+        "role" => return Some("role"),
+        "aria-label" => return Some("aria-label"),
+        "aria-labelledby" => return Some("aria-labelledby"),
+        "aria-describedby" => return Some("aria-describedby"),
+        "aria-hidden" => return Some("aria-hidden"),
+        "epub:type" => return Some("epub:type"),
+        "style" => return Some("style"),
+        _ => {}
+    }
+
+    match lower_tag {
+        "a" => match lower_attr {
+            "href" => Some("href"),
+            _ => None,
+        },
+        "img" => match lower_attr {
+            "src" => Some("src"),
+            "srcset" => Some("srcset"),
+            "alt" => Some("alt"),
+            "width" => Some("width"),
+            "height" => Some("height"),
+            "loading" => Some("loading"),
+            _ => None,
+        },
+        "ol" => match lower_attr {
+            "start" => Some("start"),
+            "type" => Some("type"),
+            "reversed" => Some("reversed"),
+            _ => None,
+        },
+        "li" => match lower_attr {
+            "value" => Some("value"),
+            _ => None,
+        },
+        "td" | "th" => match lower_attr {
+            "colspan" => Some("colspan"),
+            "rowspan" => Some("rowspan"),
+            "headers" => Some("headers"),
+            "scope" => Some("scope"),
+            "abbr" => Some("abbr"),
+            "align" => Some("align"),
+            "valign" => Some("valign"),
+            _ => None,
+        },
+        "col" | "colgroup" => match lower_attr {
+            "span" => Some("span"),
+            _ => None,
+        },
+        "table" => match lower_attr {
+            "summary" => Some("summary"),
+            "border" => Some("border"),
+            "cellpadding" => Some("cellpadding"),
+            "cellspacing" => Some("cellspacing"),
+            "align" => Some("align"),
+            _ => None,
+        },
+        "time" => match lower_attr {
+            "datetime" => Some("datetime"),
+            _ => None,
+        },
+        _ if is_svg_tag(lower_tag) => match lower_attr {
+            "viewbox" => Some("viewBox"),
+            "xmlns" => Some("xmlns"),
+            "width" => Some("width"),
+            "height" => Some("height"),
+            "preserveaspectratio" => Some("preserveAspectRatio"),
+            "x" => Some("x"),
+            "y" => Some("y"),
+            "x1" => Some("x1"),
+            "y1" => Some("y1"),
+            "x2" => Some("x2"),
+            "y2" => Some("y2"),
+            "cx" => Some("cx"),
+            "cy" => Some("cy"),
+            "r" => Some("r"),
+            "rx" => Some("rx"),
+            "ry" => Some("ry"),
+            "d" => Some("d"),
+            "points" => Some("points"),
+            "fill" => Some("fill"),
+            "stroke" => Some("stroke"),
+            "stroke-width" => Some("stroke-width"),
+            "stroke-linecap" => Some("stroke-linecap"),
+            "stroke-linejoin" => Some("stroke-linejoin"),
+            "stroke-dasharray" => Some("stroke-dasharray"),
+            "opacity" => Some("opacity"),
+            "fill-opacity" => Some("fill-opacity"),
+            "stroke-opacity" => Some("stroke-opacity"),
+            "transform" => Some("transform"),
+            "text-anchor" => Some("text-anchor"),
+            "font-size" => Some("font-size"),
+            "font-family" => Some("font-family"),
+            "font-weight" => Some("font-weight"),
+            "font-style" => Some("font-style"),
+            "offset" => Some("offset"),
+            "stop-color" => Some("stop-color"),
+            "stop-opacity" => Some("stop-opacity"),
+            "href" if lower_tag == "image" => Some("href"),
+            "xlink:href" if lower_tag == "image" => Some("xlink:href"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Strict allowlist HTML sanitizer: permits ONLY safe semantic/formatting HTML tags, safe static
+/// SVG presentation tags, allowlisted attributes, and allowlisted URI schemes.
 pub fn sanitize_html(raw_html: &str) -> String {
     let mut current = raw_html.to_string();
     for _ in 0..4 {
@@ -1058,11 +1919,6 @@ pub fn sanitize_html(raw_html: &str) -> String {
 }
 
 fn sanitize_html_pass(html: &str) -> String {
-    let forbidden_containers: HashSet<&str> = ["script", "iframe", "object", "applet", "form"]
-        .into_iter()
-        .collect();
-    let forbidden_void: HashSet<&str> = ["embed", "base"].into_iter().collect();
-
     let mut out = String::with_capacity(html.len());
     let bytes = html.as_bytes();
     let len = bytes.len();
@@ -1129,18 +1985,16 @@ fn sanitize_html_pass(html: &str) -> String {
             continue;
         }
 
-        // Closing tag
+        // Closing tag: emit ONLY if strictly allowlisted
         if let Some(rest) = inner.strip_prefix('/') {
             let name = rest.split_whitespace().next().unwrap_or("");
             let lower = name.to_ascii_lowercase();
-            if is_valid_tag_name(name)
-                && !forbidden_containers.contains(lower.as_str())
-                && !forbidden_void.contains(lower.as_str())
-                && lower != "link"
-            {
-                out.push_str("</");
-                out.push_str(name);
-                out.push('>');
+            if is_valid_tag_name(name) {
+                if let Some(canonical) = canonical_allowed_tag(&lower) {
+                    out.push_str("</");
+                    out.push_str(canonical);
+                    out.push('>');
+                }
             }
             i = gt + 1;
             continue;
@@ -1159,7 +2013,8 @@ fn sanitize_html_pass(html: &str) -> String {
         let lower_name = tag_name.to_ascii_lowercase();
         let self_closing = inner.ends_with('/');
 
-        if forbidden_containers.contains(lower_name.as_str()) {
+        // Drop dangerous containers AND their entire inner content
+        if is_drop_subtree_tag(&lower_name) {
             if self_closing {
                 i = gt + 1;
                 continue;
@@ -1172,11 +2027,7 @@ fn sanitize_html_pass(html: &str) -> String {
             }
         }
 
-        if forbidden_void.contains(lower_name.as_str()) || lower_name == "link" {
-            i = gt + 1;
-            continue;
-        }
-
+        // Inline <style> blocks: strip attributes, sanitize CSS strictly, escape all '<'
         if lower_name == "style" {
             if self_closing {
                 i = gt + 1;
@@ -1184,119 +2035,113 @@ fn sanitize_html_pass(html: &str) -> String {
             }
             if let Some((body_end, after_close)) = find_closing_tag_bounds(html, gt + 1, "style") {
                 let css_body = sanitize_css(&html[gt + 1..body_end]);
-                out.push_str("<style>");
-                out.push_str(&css_body.replace('<', "\\3C "));
-                out.push_str("</style>");
+                if !css_body.trim().is_empty() {
+                    out.push_str("<style>");
+                    out.push_str(&css_body);
+                    out.push_str("</style>");
+                }
                 i = after_close;
                 continue;
             } else {
                 let css_body = sanitize_css(&html[gt + 1..]);
-                out.push_str("<style>");
-                out.push_str(&css_body.replace('<', "\\3C "));
-                out.push_str("</style>");
+                if !css_body.trim().is_empty() {
+                    out.push_str("<style>");
+                    out.push_str(&css_body);
+                    out.push_str("</style>");
+                }
                 break;
             }
         }
 
-        // Sanitize attributes on normal tag
+        // Strict tag allowlist check: drop any non-allowlisted tag (<input>, <embed>, <meta>, <link>, <base>, <use>, etc.)
+        let Some(canonical_tag) = canonical_allowed_tag(&lower_name) else {
+            i = gt + 1;
+            continue;
+        };
+
+        // Parse and strictly filter attributes through per-tag allowlist
         let attr_str = inner[name_end..].trim().trim_end_matches('/').trim();
         let attrs = parse_html_attributes(attr_str);
 
-        if lower_name == "meta" {
-            let blocked_meta = attrs.iter().any(|(k, v)| {
-                k.eq_ignore_ascii_case("http-equiv")
-                    && v.as_deref()
-                        .map(|val| {
-                            let n = normalized_uri_for_inspection(val);
-                            n == "refresh"
-                                || n == "content-security-policy"
-                                || n == "set-cookie"
-                        })
-                        .unwrap_or(false)
-            });
-            if blocked_meta {
-                i = gt + 1;
-                continue;
-            }
-        }
-
         out.push('<');
-        out.push_str(tag_name);
+        out.push_str(canonical_tag);
         for (attr_name, attr_val) in attrs {
             if !is_valid_attr_name(&attr_name) {
                 continue;
             }
             let lower_attr = attr_name.to_ascii_lowercase();
-            // Strip all inline event handlers on* and srcdoc
-            if lower_attr.starts_with("on") || lower_attr == "srcdoc" {
+            let Some(canonical_attr) = canonical_allowed_attr(&lower_name, &lower_attr) else {
                 continue;
-            }
+            };
 
-            if lower_attr == "href" || lower_attr == "xlink:href" {
-                if let Some(val) = attr_val {
-                    if is_dangerous_script_uri(&val) {
-                        out.push(' ');
-                        out.push_str(&attr_name);
-                        out.push_str("=\"#\"");
-                        continue;
+            if lower_name == "a" && lower_attr == "href" {
+                if let Some(raw_val) = attr_val {
+                    let decoded = decode_html5_entities(&raw_val);
+                    if !is_allowed_anchor_href(&decoded) {
+                        out.push_str(" href=\"#\"");
+                    } else {
+                        write_escaped_attr(&mut out, canonical_attr, decoded.trim());
                     }
-                    if lower_name != "a" && is_external_or_disallowed_subresource_uri(&val) {
-                        continue;
-                    }
-                    write_escaped_attr(&mut out, &attr_name, &val);
-                } else {
-                    out.push(' ');
-                    out.push_str(&attr_name);
                 }
                 continue;
             }
 
-            if matches!(
-                lower_attr.as_str(),
-                "src" | "poster" | "data" | "background" | "formaction" | "action" | "ping"
-            ) {
-                if let Some(val) = attr_val {
-                    if is_external_or_disallowed_subresource_uri(&val) {
-                        continue;
+            if (lower_name == "img" && lower_attr == "src")
+                || (lower_name == "image" && (lower_attr == "href" || lower_attr == "xlink:href"))
+            {
+                if let Some(raw_val) = attr_val {
+                    let decoded = decode_html5_entities(&raw_val);
+                    if is_allowed_subresource_uri(&decoded) {
+                        write_escaped_attr(&mut out, canonical_attr, decoded.trim());
                     }
-                    write_escaped_attr(&mut out, &attr_name, &val);
                 }
                 continue;
             }
 
-            if lower_attr == "srcset" {
-                if let Some(val) = attr_val {
-                    let filtered: Vec<&str> = val
+            if lower_name == "img" && lower_attr == "srcset" {
+                if let Some(raw_val) = attr_val {
+                    let decoded = decode_html5_entities(&raw_val);
+                    let filtered: Vec<String> = decoded
                         .split(',')
                         .map(|s| s.trim())
-                        .filter(|entry| {
-                            let url_part = entry.split_whitespace().next().unwrap_or("");
-                            !url_part.is_empty()
-                                && !is_external_or_disallowed_subresource_uri(url_part)
+                        .filter_map(|entry| {
+                            let mut parts = entry.split_whitespace();
+                            let url_part = parts.next()?;
+                            if !is_allowed_subresource_uri(url_part) {
+                                return None;
+                            }
+                            let rest: Vec<&str> = parts.collect();
+                            if rest.is_empty() {
+                                Some(url_part.to_string())
+                            } else {
+                                Some(format!("{url_part} {}", rest.join(" ")))
+                            }
                         })
                         .collect();
                     if !filtered.is_empty() {
-                        write_escaped_attr(&mut out, &attr_name, &filtered.join(", "));
+                        write_escaped_attr(&mut out, canonical_attr, &filtered.join(", "));
                     }
                 }
                 continue;
             }
 
             if lower_attr == "style" {
-                if let Some(val) = attr_val {
-                    let cleaned = sanitize_css(&decode_basic_entities(&val));
+                if let Some(raw_val) = attr_val {
+                    let decoded = decode_html5_entities(&raw_val);
+                    let cleaned = sanitize_css(&decoded);
                     if !cleaned.trim().is_empty() {
-                        write_escaped_attr(&mut out, &attr_name, &cleaned);
+                        write_escaped_attr(&mut out, canonical_attr, &cleaned);
                     }
                 }
                 continue;
             }
 
-            if let Some(val) = attr_val {
-                write_escaped_attr(&mut out, &attr_name, &val);
+            if let Some(raw_val) = attr_val {
+                let decoded = decode_html5_entities(&raw_val);
+                write_escaped_attr(&mut out, canonical_attr, &decoded);
             } else {
                 out.push(' ');
-                out.push_str(&attr_name);
+                out.push_str(canonical_attr);
             }
         }
 
@@ -1317,7 +2162,9 @@ fn write_escaped_attr(out: &mut String, name: &str, value: &str) {
     out.push_str("=\"");
     for ch in value.chars() {
         match ch {
+            '&' => out.push_str("&amp;"),
             '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             _ => out.push(ch),
@@ -1449,30 +2296,42 @@ fn parse_html_attributes(input: &str) -> Vec<(String, Option<String>)> {
     attrs
 }
 
-fn inline_local_images(
+/// Inlines local raster images as `data:image/...;base64,...` using a per-path deduplicated
+/// in-memory cache and enforcing a strict cumulative output byte budget so repeated `<img>`
+/// references cannot trigger memory amplification.
+fn inline_local_images_bounded(
     sanitized_html: &str,
     chapter_path: &str,
     manifest_by_path: &HashMap<String, ManifestItem>,
     lookup: &ZipLookup,
     archive: &mut ZipArchive<Cursor<&[u8]>>,
+    asset_cache: &mut HashMap<String, Option<String>>,
+    max_output_bytes: usize,
 ) -> String {
+    let mut projected_total = sanitized_html.len();
+
     img_src_regex()
         .replace_all(sanitized_html, |caps: &regex::Captures<'_>| {
             let prefix = &caps[1];
             let q1 = &caps[2];
-            let src = &caps[3];
+            let raw_src = &caps[3];
             let q2 = &caps[4];
 
-            if src.starts_with("data:") {
+            let src = decode_html5_entities(raw_src);
+            if canonical_allowlisted_raster_data_uri(&src).is_some() {
                 return caps[0].to_string();
             }
 
-            if let Some(resolved) = resolve_relative_archive_path(src, chapter_path) {
+            let Some(resolved) = resolve_relative_archive_path(&src, chapter_path) else {
+                return format!("{prefix}{q1}{q2}");
+            };
+
+            let cached = asset_cache.entry(resolved.clone()).or_insert_with(|| {
                 let mime = manifest_by_path
                     .get(&resolved)
                     .map(|m| m.media_type.as_str())
                     .unwrap_or_else(|| guess_image_mime(&resolved));
-                if matches!(
+                if !matches!(
                     mime,
                     "image/png"
                         | "image/jpeg"
@@ -1481,13 +2340,25 @@ fn inline_local_images(
                         | "image/webp"
                         | "image/avif"
                 ) {
-                    if let Ok(bytes) = lookup.read_bytes(archive, &resolved, MAX_RESOURCE_BYTES) {
-                        let b64 = BASE64_STANDARD.encode(&bytes);
-                        return format!("{prefix}{q1}data:{mime};base64,{b64}{q2}");
-                    }
+                    return None;
+                }
+                let bytes = lookup
+                    .read_bytes(archive, &resolved, MAX_RESOURCE_BYTES.min(max_output_bytes))
+                    .ok()?;
+                let b64 = BASE64_STANDARD.encode(&bytes);
+                Some(format!("data:{mime};base64,{b64}"))
+            });
+
+            if let Some(data_uri) = cached.as_deref() {
+                let growth = data_uri.len().saturating_sub(raw_src.len());
+                if projected_total.saturating_add(growth) <= max_output_bytes {
+                    projected_total = projected_total.saturating_add(growth);
+                    return format!("{prefix}{q1}{data_uri}{q2}");
                 }
             }
-            caps[0].to_string()
+
+            // Missing asset or cumulative output budget reached -> emit empty src
+            format!("{prefix}{q1}{q2}")
         })
         .into_owned()
 }
@@ -1518,7 +2389,7 @@ pub fn extract_plain_text(html: &str) -> String {
     let without_tags = TAG_RE
         .get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap())
         .replace_all(&without_style, " ");
-    let decoded = decode_basic_entities(&without_tags);
+    let decoded = decode_html5_entities(&without_tags);
     collapse_whitespace(&decoded).unwrap_or_default()
 }
 
@@ -1673,5 +2544,183 @@ mod tests {
         assert!(!lower.contains("http-equiv"));
         assert!(ch.html.contains("Texte sûr"));
         assert!(ch.html.contains("data:image/png;base64,"));
+    }
+
+    fn build_test_epub_with_extra_files(
+        chapter_html: &str,
+        extra_files: &[(&str, &[u8])],
+    ) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zip.start_file("mimetype", opts).unwrap();
+            zip.write_all(b"application/epub+zip").unwrap();
+
+            zip.start_file("META-INF/container.xml", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>"#,
+            )
+            .unwrap();
+
+            zip.start_file("OEBPS/content.opf", opts).unwrap();
+            zip.write_all(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Test Sécurité</dc:title>
+                  </metadata>
+                  <manifest>
+                    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="img1" href="cover.png" media-type="image/png"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="ch1"/>
+                  </spine>
+                </package>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+
+            zip.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zip.write_all(chapter_html.as_bytes()).unwrap();
+
+            let png_bytes: &[u8] = &[
+                137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0,
+                1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0,
+                1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+            ];
+            zip.start_file("OEBPS/cover.png", opts).unwrap();
+            zip.write_all(png_bytes).unwrap();
+
+            for (path, content) in extra_files {
+                zip.start_file(*path, opts).unwrap();
+                zip.write_all(content).unwrap();
+            }
+
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn epub_sanitizer_blocks_adversarial_style_breakout_entities_smil_css_and_amplification() {
+        let evil_css = br#"
+            @import/**/"https://evil.example/a.css";
+            @\69mport url("https://evil.example/b.css");
+            body {
+                background-image: url("ht\74ps://evil.example/px.png");
+                list-style-image: url(data:image/svg+xml;base64,PHN2Zy8+);
+                color: #222;
+            }
+            </style><img src="https://evil.example/breakout.png" onerror="alert(99)"/><script>alert(100)</script><style>
+        "#;
+        let non_stylesheet_file = b"body { color: red; } </style><script>pwn()</script>";
+
+        let chapter = r#"<html><head>
+            <link rel="stylesheet" href="evil.css"/>
+            <link rel="alternate" href="not_css.txt"/>
+        </head><body>
+            <a href="javascript&colon;alert(1)">Colon Entity</a>
+            <a href="&#x0000006a;avascript&#x0000003a;alert(2)">Padded Hex</a>
+            <a href="java&tab;script&newline;&colon;alert(3)">Whitespace Entity</a>
+            <img src="https&colon;//evil.example/tracker.png"/>
+            <frame src="https://evil.example/f"/><frameset></frameset>
+            <portal src="https://evil.example/p"></portal>
+            <fencedframe src="https://evil.example/ff"></fencedframe>
+            <input type="text" value="nope"/>
+            <svg viewBox="0 0 10 10">
+                <a href="safe.xhtml">
+                    <set attributeName="href" to="javascript:alert(4)"/>
+                    <animate attributeName="href" values="https://evil.example/x"/>
+                    <animateTransform attributeName="transform" type="rotate"/>
+                    <animateMotion path="M0 0"/>
+                    <foreignObject><script>alert(5)</script></foreignObject>
+                    <rect width="10" height="10"/>
+                </a>
+                <image href="cover.png" width="10" height="10"/>
+                <image xlink:href="https://evil.example/svg-track.png" width="10" height="10"/>
+            </svg>
+            <a href="https://gallica.bnf.fr/search?a=1&b=2">Safe Link</a>
+        </body></html>"#;
+
+        let data = build_test_epub_with_extra_files(
+            chapter,
+            &[
+                ("OEBPS/evil.css", evil_css),
+                ("OEBPS/not_css.txt", non_stylesheet_file),
+            ],
+        );
+        let ch = load_sanitized_chapter(&data, 0).unwrap();
+        let lower = ch.html.to_ascii_lowercase();
+
+        // No <style> breakout or raw script/img from evil.css; non-stylesheet <link> ignored
+        assert!(!lower.contains("</style><img"));
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("pwn()"));
+        assert!(!lower.contains("@import"));
+        assert!(!lower.contains("data:image/svg+xml"));
+        assert!(!lower.contains("a.css"));
+        assert!(!lower.contains("b.css"));
+        assert!(!lower.contains("px.png"));
+
+        // Every <style> block contains ZERO raw '<' inside its body (making </style> breakout impossible)
+        let style_start = lower.find("<style>").expect("expected sanitized <style> block");
+        let after_open = &lower[style_start + "<style>".len()..];
+        let style_end_rel = after_open.find("</style>").expect("closing style tag");
+        let style_body = &after_open[..style_end_rel];
+        assert!(!style_body.contains('<'), "raw '<' found inside <style>: {style_body}");
+        assert!(style_body.contains("color: #222"));
+
+        // HTML body outside <style> has ZERO evil.example / onerror / javascript: / alert()
+        let html_after_style = &after_open[style_end_rel + "</style>".len()..];
+        assert!(!html_after_style.contains("onerror"));
+        assert!(!html_after_style.contains("evil.example"));
+        assert!(!html_after_style.contains("javascript:"));
+        assert!(!html_after_style.contains("javascript&colon;"));
+        assert!(!html_after_style.contains("alert("));
+        assert!(ch.html.contains("href=\"https://gallica.bnf.fr/search?a=1&amp;b=2\""));
+
+        // Disallowed HTML/SVG SMIL/foreignObject tags stripped
+        assert!(!lower.contains("<frame"));
+        assert!(!lower.contains("<frameset"));
+        assert!(!lower.contains("<portal"));
+        assert!(!lower.contains("<fencedframe"));
+        assert!(!lower.contains("<input"));
+        assert!(!lower.contains("<set"));
+        assert!(!lower.contains("<animate"));
+        assert!(!lower.contains("<foreignobject"));
+
+        // Safe SVG presentation & local image preserved
+        assert!(lower.contains("<rect"));
+        assert!(ch.html.contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn epub_repeated_asset_deduplication_and_cumulative_budget_cap() {
+        let mut big_png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        big_png.resize(3_000, 0xAB); // ~4000 bytes base64 per image
+
+        let repeated_imgs = "<img src=\"repeat.png\"/>".repeat(50);
+        let chapter = format!("<html><body><p>Budget test</p>{repeated_imgs}</body></html>");
+        let data = build_test_epub_with_extra_files(&chapter, &[("OEBPS/repeat.png", &big_png)]);
+
+        // Enforce a tight 12 KiB cumulative budget -> only first ~2 images can inline; rest capped!
+        let capped = load_sanitized_chapter_with_budget(&data, 0, 12 * 1024).unwrap();
+        assert!(
+            capped.html.len() <= 12 * 1024,
+            "chapter output {} exceeded 12 KiB budget",
+            capped.html.len()
+        );
+        let inlined_count = capped.html.matches("data:image/png;base64,").count();
+        assert!(inlined_count >= 1 && inlined_count < 50);
+        // No un-inlined relative src="repeat.png" left behind
+        assert!(!capped.html.contains("repeat.png"));
     }
 }

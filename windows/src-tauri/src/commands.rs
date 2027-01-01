@@ -21,9 +21,15 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path, Prefix};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    webview::NewWindowResponse, AppHandle, Emitter, Manager, State, WebviewUrl,
+    WebviewWindowBuilder,
+};
+
+pub const MAX_IMPORT_BYTES: u64 = 250 * 1024 * 1024;
 
 pub struct PendingDuplicateEntry {
     pub bytes: Vec<u8>,
@@ -44,6 +50,7 @@ pub struct BookView {
     pub book: Book,
     pub has_local_file: bool,
     pub is_evicted: bool,
+    pub can_evict: bool,
     pub conflict: Option<ProgressConflict>,
     pub pending_revert: Option<PendingRevertState>,
 }
@@ -102,12 +109,20 @@ pub fn get_library_state(state: State<'_, AppState>) -> Result<LibraryStateRespo
         .map(|book| {
             let has_local_file = state.vault.has_local_book_file(&book.id, book.format);
             let is_evicted = local_prefs.evicted_book_ids.contains(&book.id);
+            let can_evict = has_local_file
+                && !is_evicted
+                && state.sync_engine.can_evict_book_in_state(
+                    &sync_state,
+                    sync_status.is_configured,
+                    &book.id,
+                );
             let conflict = sync_state.conflicts.get(&book.id).cloned();
             let pending_revert = sync_state.pending_reverts.get(&book.id).cloned();
             BookView {
                 book,
                 has_local_file,
                 is_evicted,
+                can_evict,
                 conflict,
                 pending_revert,
             }
@@ -125,15 +140,78 @@ pub fn get_library_state(state: State<'_, AppState>) -> Result<LibraryStateRespo
     })
 }
 
+pub fn validate_local_import_path(raw_path: &str) -> Result<&Path, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Chemin de fichier invalide".into());
+    }
+    // Reject UNC network shares and Win32/NT device namespace paths before any filesystem syscall
+    // (prevents SMB NTLMv2 credential leaks and device-path reads).
+    if trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("\\??\\")
+    {
+        return Err(
+            "Les chemins réseau (UNC) et les périphériques système ne sont pas autorisés".into(),
+        );
+    }
+    let path = Path::new(trimmed);
+    if let Some(Component::Prefix(prefix_comp)) = path.components().next() {
+        match prefix_comp.kind() {
+            Prefix::UNC(..)
+            | Prefix::VerbatimUNC(..)
+            | Prefix::DeviceNS(..)
+            | Prefix::Verbatim(..)
+            | Prefix::VerbatimDisk(..) => {
+                return Err(
+                    "Les chemins réseau (UNC) et les périphériques système ne sont pas autorisés"
+                        .into(),
+                );
+            }
+            Prefix::Disk(_) => {}
+        }
+    }
+    Ok(path)
+}
+
+pub fn read_local_import_file_bounded(raw_path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let path = validate_local_import_path(raw_path)?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Impossible d'accéder au fichier '{raw_path}': {e}"))?;
+    if !meta.is_file() {
+        return Err("Le chemin sélectionné n'est pas un fichier standard".into());
+    }
+    if meta.len() == 0 {
+        return Err("Le fichier sélectionné est vide".into());
+    }
+    if meta.len() > max_bytes {
+        return Err(
+            "Le fichier dépasse la taille maximale autorisée (250 Mo)".into(),
+        );
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("Impossible d'ouvrir le fichier '{raw_path}': {e}"))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(4 * 1024 * 1024));
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Impossible de lire le fichier '{raw_path}': {e}"))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(
+            "Le fichier dépasse la taille maximale autorisée (250 Mo)".into(),
+        );
+    }
+    Ok(bytes)
+}
+
 #[tauri::command]
 pub fn import_book_file(
     state: State<'_, AppState>,
     path: String,
     suggested_title: Option<String>,
 ) -> Result<ImportBookResult, String> {
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("Impossible de lire le fichier '{path}': {e}"))?;
-    let filename = Path::new(&path)
+    let bytes = read_local_import_file_bounded(&path, MAX_IMPORT_BYTES)?;
+    let filename = Path::new(path.trim())
         .file_name()
         .and_then(|s| s.to_str())
         .map(|s| s.to_string());
@@ -509,10 +587,21 @@ pub fn record_reading_session(
 // Eviction & Deletion Commands
 // ============================================================================
 
+pub fn evict_book_file_checked(state: &AppState, book_id: &str) -> Result<(), String> {
+    let can_evict = state.sync_engine.can_evict_book(book_id).map_err(err_str)?;
+    if !can_evict {
+        return Err(
+            "Impossible de libérer l'espace : ce livre n'a pas encore été synchronisé sur votre serveur. Synchronisez d'abord votre bibliothèque."
+                .into(),
+        );
+    }
+    // Strictly local-only: emits NO sync change
+    state.vault.evict_book_file(book_id).map_err(err_str)
+}
+
 #[tauri::command]
 pub fn evict_book_file(state: State<'_, AppState>, book_id: String) -> Result<(), String> {
-    // Strictly local-only: emits NO sync change
-    state.vault.evict_book_file(&book_id).map_err(err_str)
+    evict_book_file_checked(&state, &book_id)
 }
 
 #[tauri::command]
@@ -583,9 +672,8 @@ pub fn save_local_prefs(
     state: State<'_, AppState>,
     prefs: LocalPreferences,
 ) -> Result<LocalPreferences, String> {
-    // Preserve server-managed evictedBookIDs if not intentionally cleared
-    state.vault.save_local_prefs(&prefs).map_err(err_str)?;
-    Ok(prefs)
+    // Atomically preserve eviction-managed evictedBookIDs under EncryptedVault::io_lock
+    state.vault.save_ui_local_prefs(&prefs).map_err(err_str)
 }
 
 // ============================================================================
@@ -601,14 +689,18 @@ pub fn get_web_sources(state: State<'_, AppState>) -> Result<WebSourcesListRespo
     })
 }
 
-#[tauri::command]
-pub fn add_web_source(
-    state: State<'_, AppState>,
+pub fn build_validated_web_source(
     name: String,
     base_url_string: String,
     allowed_hosts: Vec<String>,
 ) -> Result<WebSource, String> {
-    let parsed = WebSourceURLValidator::validate_https_url(&base_url_string, None).map_err(err_str)?;
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err("Le nom de la source web ne peut pas être vide".into());
+    }
+
+    let parsed = WebSourceURLValidator::validate_web_source_base_url(&base_url_string, None)
+        .map_err(err_str)?;
     let mut hosts = Vec::new();
     for h in allowed_hosts {
         hosts.extend(WebSourceURLValidator::parse_allowed_hosts_input(&h));
@@ -618,18 +710,29 @@ pub fn add_web_source(
             hosts.push(WebSourceURLValidator::normalize_host(h));
         }
     }
-    // Verify base URL matches its own allowed hosts
-    WebSourceURLValidator::validate_https_url(parsed.as_str(), Some(&hosts)).map_err(err_str)?;
+    // Verify base URL matches its own allowed hosts and schema/v1.json constraints
+    WebSourceURLValidator::validate_web_source_base_url(parsed.as_str(), Some(&hosts))
+        .map_err(err_str)?;
 
-    let source = WebSource {
+    Ok(WebSource {
         id: new_uuid(),
-        name: name.trim().to_string(),
+        name: trimmed_name.to_string(),
         base_url_string: parsed.to_string(),
         allowed_hosts: hosts,
         is_enabled: true,
         is_built_in: false,
         created_at: Utc::now(),
-    };
+    })
+}
+
+#[tauri::command]
+pub fn add_web_source(
+    state: State<'_, AppState>,
+    name: String,
+    base_url_string: String,
+    allowed_hosts: Vec<String>,
+) -> Result<WebSource, String> {
+    let source = build_validated_web_source(name, base_url_string, allowed_hosts)?;
     let saved = state.vault.add_web_source(source).map_err(err_str)?;
     let _ = state
         .sync_engine
@@ -726,6 +829,9 @@ pub fn open_sandboxed_source_browser(
     let label = format!("source-browser-{}", new_uuid().replace('-', ""));
     let allowed_for_nav = allowed_hosts.clone();
     let app_for_nav = app.clone();
+    let allowed_for_popup = allowed_hosts.clone();
+    let app_for_popup = app.clone();
+    let label_for_popup = label.clone();
 
     WebviewWindowBuilder::new(&app, label, WebviewUrl::External(validated_start))
         .title(format!("Liseuse — {title} (Navigation isolée)"))
@@ -750,6 +856,28 @@ pub fn open_sandboxed_source_browser(
                 return false;
             }
             true
+        })
+        .on_new_window(move |new_url, _features| {
+            // Deny ALL unguarded popups so target="_blank" / window.open can NEVER escape
+            // incognito(true) + allowedHosts. Allowed-host book links trigger download;
+            // allowed-host pages navigate in-place within the same sandboxed window.
+            if let Ok(validated) = WebSourceURLValidator::validate_https_url(
+                new_url.as_str(),
+                Some(&allowed_for_popup),
+            ) {
+                if is_likely_book_download_url(&validated) {
+                    let _ = app_for_popup.emit(
+                        "liseuse://source-download-requested",
+                        SourceDownloadRequestedEvent {
+                            url: validated.to_string(),
+                            allowed_hosts: allowed_for_popup.clone(),
+                        },
+                    );
+                } else if let Some(win) = app_for_popup.get_webview_window(&label_for_popup) {
+                    let _ = win.navigate(validated);
+                }
+            }
+            NewWindowResponse::Deny
         })
         .build()
         .map_err(|e| format!("Impossible d'ouvrir le navigateur isolé : {e}"))?;
@@ -849,4 +977,282 @@ pub async fn resolve_reading_conflict(
         .resolve_reading_conflict(&book_id, choice)
         .await
         .map_err(err_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AppAppearanceMode, BookFormat};
+    use crate::sync_engine::{
+        BlobPutResponse, ChangeAcceptedItem, ChangeLogItem, ChangesGetResponse, ChangesPostRequest,
+        ChangesPostResponse, InMemorySyncCredentialStore, SyncTransport, TransportError,
+        VaultPutRequest, VaultResponse,
+    };
+    use crate::vault::InMemoryMasterKeyProvider;
+    use async_trait::async_trait;
+    use std::collections::HashSet;
+    use tempfile::TempDir;
+
+    #[derive(Default)]
+    struct TestServerState {
+        vault: Option<VaultResponse>,
+        changes: Vec<ChangeLogItem>,
+        blobs: HashMap<String, Vec<u8>>,
+        seen_changes: HashSet<String>,
+    }
+
+    #[derive(Clone, Default)]
+    struct TestTransport(Arc<Mutex<TestServerState>>);
+
+    #[async_trait]
+    impl SyncTransport for TestTransport {
+        async fn get_vault(&self, _: &str, _: &str) -> Result<Option<VaultResponse>, TransportError> {
+            Ok(self.0.lock().unwrap().vault.clone())
+        }
+
+        async fn put_vault(
+            &self,
+            _: &str,
+            _: &str,
+            req: &VaultPutRequest,
+        ) -> Result<VaultResponse, TransportError> {
+            let resp = VaultResponse {
+                protocol_version: req.protocol_version,
+                vault_id: req.vault_id.clone(),
+                vault_salt_base64: req.vault_salt_base64.clone(),
+                kdf: req.kdf.clone(),
+                sentinel_ciphertext_base64: req.sentinel_ciphertext_base64.clone(),
+                created_at: Utc::now(),
+            };
+            self.0.lock().unwrap().vault = Some(resp.clone());
+            Ok(resp)
+        }
+
+        async fn delete_vault(&self, _: &str, _: &str) -> Result<(), TransportError> {
+            let mut g = self.0.lock().unwrap();
+            g.vault = None;
+            g.changes.clear();
+            g.blobs.clear();
+            g.seen_changes.clear();
+            Ok(())
+        }
+
+        async fn get_changes(
+            &self,
+            _: &str,
+            _: &str,
+            since: i64,
+            limit: usize,
+        ) -> Result<ChangesGetResponse, TransportError> {
+            let g = self.0.lock().unwrap();
+            let matching: Vec<_> = g
+                .changes
+                .iter()
+                .filter(|c| c.seq > since)
+                .cloned()
+                .collect();
+            let has_more = matching.len() > limit;
+            let page = matching.into_iter().take(limit).collect();
+            let latest_seq = g.changes.last().map(|c| c.seq).unwrap_or(0);
+            Ok(ChangesGetResponse {
+                changes: page,
+                latest_seq,
+                has_more,
+            })
+        }
+
+        async fn post_changes(
+            &self,
+            _: &str,
+            _: &str,
+            req: &ChangesPostRequest,
+        ) -> Result<ChangesPostResponse, TransportError> {
+            let mut g = self.0.lock().unwrap();
+            let mut accepted = Vec::new();
+            for c in &req.changes {
+                if g.seen_changes.insert(c.change_id.clone()) {
+                    let seq = (g.changes.len() as i64) + 1;
+                    g.changes.push(ChangeLogItem {
+                        seq,
+                        change_id: c.change_id.clone(),
+                        device_id: c.device_id.clone(),
+                        entity_type: c.entity_type,
+                        entity_id: c.entity_id.clone(),
+                        ciphertext_base64: c.ciphertext_base64.clone(),
+                        created_at: Utc::now(),
+                    });
+                    accepted.push(ChangeAcceptedItem {
+                        change_id: c.change_id.clone(),
+                        seq,
+                    });
+                }
+            }
+            let latest_seq = g.changes.last().map(|c| c.seq).unwrap_or(0);
+            Ok(ChangesPostResponse {
+                accepted,
+                latest_seq,
+            })
+        }
+
+        async fn head_blob(&self, _: &str, _: &str, blob_id: &str) -> Result<bool, TransportError> {
+            Ok(self.0.lock().unwrap().blobs.contains_key(blob_id))
+        }
+
+        async fn put_blob(
+            &self,
+            _: &str,
+            _: &str,
+            blob_id: &str,
+            ciphertext: Vec<u8>,
+            ciphertext_sha256: &str,
+        ) -> Result<BlobPutResponse, TransportError> {
+            let len = ciphertext.len();
+            self.0
+                .lock()
+                .unwrap()
+                .blobs
+                .insert(blob_id.to_string(), ciphertext);
+            Ok(BlobPutResponse {
+                blob_id: blob_id.to_string(),
+                size_bytes: len,
+                ciphertext_sha256: ciphertext_sha256.to_string(),
+            })
+        }
+
+        async fn get_blob(&self, _: &str, _: &str, blob_id: &str) -> Result<Vec<u8>, TransportError> {
+            self.0
+                .lock()
+                .unwrap()
+                .blobs
+                .get(blob_id)
+                .cloned()
+                .ok_or_else(|| TransportError::Network("not found".into()))
+        }
+    }
+
+    fn make_app_state(transport: TestTransport) -> (TempDir, AppState) {
+        let dir = TempDir::new().unwrap();
+        let kp = Arc::new(InMemoryMasterKeyProvider::new());
+        let vault = Arc::new(EncryptedVault::open(dir.path().to_path_buf(), kp).unwrap());
+        let creds = Arc::new(InMemorySyncCredentialStore::new());
+        let sync_engine = Arc::new(
+            SyncEngine::new(vault.clone(), creds, Arc::new(transport)).with_fast_test_kdf(1_000),
+        );
+        let state = AppState {
+            vault,
+            sync_engine,
+            pending_duplicates: Mutex::new(HashMap::new()),
+        };
+        (dir, state)
+    }
+
+    #[test]
+    fn unc_and_device_paths_and_oversize_files_are_rejected_before_read() {
+        let bad_paths = [
+            r"\\attacker.example\share\book.pdf",
+            "//attacker.example/share/book.pdf",
+            r"\\?\C:\Windows\System32\drivers\etc\hosts",
+            r"\\.\PhysicalDrive0",
+            r"\??\C:\book.pdf",
+            "",
+            "   ",
+        ];
+        for p in bad_paths {
+            assert!(
+                validate_local_import_path(p).is_err(),
+                "expected path to be rejected: {p}"
+            );
+        }
+
+        let dir = TempDir::new().unwrap();
+        // Directory rejected
+        assert!(read_local_import_file_bounded(dir.path().to_str().unwrap(), 1024).is_err());
+
+        // Oversize file rejected before full allocation
+        let big_file = dir.path().join("big.pdf");
+        std::fs::write(&big_file, vec![b'A'; 2048]).unwrap();
+        assert!(read_local_import_file_bounded(big_file.to_str().unwrap(), 1024).is_err());
+
+        // Normal file within limit succeeds
+        let ok_file = dir.path().join("ok.pdf");
+        std::fs::write(&ok_file, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let bytes = read_local_import_file_bounded(ok_file.to_str().unwrap(), 1024).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+    }
+
+    #[test]
+    fn add_web_source_rejects_fragments_blank_names_and_bad_lengths() {
+        // Blank/whitespace name rejected
+        assert!(build_validated_web_source(
+            "   ".into(),
+            "https://gallica.bnf.fr".into(),
+            vec!["gallica.bnf.fr".into()]
+        )
+        .is_err());
+
+        // '#' fragment rejected
+        assert!(build_validated_web_source(
+            "Gallica".into(),
+            "https://gallica.bnf.fr/#top".into(),
+            vec!["gallica.bnf.fr".into()]
+        )
+        .is_err());
+
+        // URL > 2048 rejected
+        let long_url = format!("https://gallica.bnf.fr/{}", "x".repeat(2040));
+        assert!(build_validated_web_source(
+            "Gallica".into(),
+            long_url,
+            vec!["gallica.bnf.fr".into()]
+        )
+        .is_err());
+
+        // Valid custom source accepted and trimmed
+        let ws = build_validated_web_source(
+            "  Gallica Perso  ".into(),
+            "https://gallica.bnf.fr/catalogue?q=hugo".into(),
+            vec!["gallica.bnf.fr".into()],
+        )
+        .unwrap();
+        assert_eq!(ws.name, "Gallica Perso");
+        assert!(!ws.base_url_string.contains('#'));
+    }
+
+    #[tokio::test]
+    async fn unsynced_book_eviction_guard_and_save_local_prefs_evicted_ids_preservation() {
+        let transport = TestTransport::default();
+        let (_dir, state) = make_app_state(transport);
+
+        let pdf = b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n".to_vec();
+        let book = match import_book_internal(&state, pdf, Some("roman.pdf".into()), Some("Roman".into()), false).unwrap() {
+            ImportBookResult::Imported { book } => book,
+            _ => panic!("expected Imported"),
+        };
+
+        // Before sync is configured/pushed -> canEvict is false and evict_book_file MUST fail!
+        assert!(!state.sync_engine.can_evict_book(&book.id).unwrap());
+        let err = evict_book_file_checked(&state, &book.id).unwrap_err();
+        assert!(err.contains("synchronisé"));
+        assert!(state.vault.has_local_book_file(&book.id, BookFormat::Pdf));
+
+        // Configure sync & push -> remote blob is now confirmed -> canEvict becomes true!
+        state
+            .sync_engine
+            .setup_sync("https://sync.example.com", "tok", "sec", Some("PC".into()))
+            .await
+            .unwrap();
+        assert!(state.sync_engine.can_evict_book(&book.id).unwrap());
+
+        // Eviction now succeeds!
+        evict_book_file_checked(&state, &book.id).unwrap();
+        assert!(!state.vault.has_local_book_file(&book.id, BookFormat::Pdf));
+        assert!(state.vault.is_book_evicted(&book.id).unwrap());
+
+        // Saving UI local preferences with empty evictedBookIDs MUST preserve evictedBookIDs!
+        let mut ui_prefs = LocalPreferences::default();
+        ui_prefs.appearance.mode = AppAppearanceMode::Dark;
+        let saved = state.vault.save_ui_local_prefs(&ui_prefs).unwrap();
+        assert!(saved.evicted_book_ids.contains(&book.id));
+        assert!(state.vault.is_book_evicted(&book.id).unwrap());
+    }
 }

@@ -45,6 +45,8 @@ pub enum VaultError {
     NotFound(String),
     #[error("Fichier local absent (évincé de cet appareil)")]
     LocalFileEvicted,
+    #[error("{0}")]
+    InvalidInput(String),
 }
 
 pub trait MasterKeyProvider: Send + Sync {
@@ -303,6 +305,24 @@ impl EncryptedVault {
     pub fn save_local_prefs(&self, prefs: &LocalPreferences) -> Result<(), VaultError> {
         let _guard = self.io_lock.lock().unwrap();
         self.save_local_prefs_unlocked(prefs)
+    }
+
+    /// Atomically updates UI/reader/eye-protection preferences while preserving
+    /// the on-disk `evicted_book_ids` set under `self.io_lock`.
+    pub fn save_ui_local_prefs(
+        &self,
+        prefs: &LocalPreferences,
+    ) -> Result<LocalPreferences, VaultError> {
+        let _guard = self.io_lock.lock().unwrap();
+        let existing = self.load_local_prefs_unlocked()?;
+        let merged = LocalPreferences {
+            appearance: prefs.appearance.clone(),
+            eye_protection: prefs.eye_protection.clone(),
+            reader_preferences: prefs.reader_preferences.clone(),
+            evicted_book_ids: existing.evicted_book_ids,
+        };
+        self.save_local_prefs_unlocked(&merged)?;
+        Ok(merged)
     }
 
     fn save_local_prefs_unlocked(&self, prefs: &LocalPreferences) -> Result<(), VaultError> {
@@ -760,6 +780,12 @@ impl EncryptedVault {
     }
 
     pub fn create_shelf(&self, name: &str) -> Result<Shelf, VaultError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Le nom de l'étagère ne peut pas être vide".into(),
+            ));
+        }
         let _guard = self.io_lock.lock().unwrap();
         let mut catalog = self.load_catalog_unlocked()?;
         let next_order = catalog
@@ -771,7 +797,7 @@ impl EncryptedVault {
             + 1;
         let shelf = Shelf {
             id: new_uuid(),
-            name: name.trim().to_string(),
+            name: trimmed.to_string(),
             created_at: Utc::now(),
             sort_order: next_order,
         };
@@ -781,6 +807,12 @@ impl EncryptedVault {
     }
 
     pub fn rename_shelf(&self, shelf_id: &str, name: &str) -> Result<Shelf, VaultError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Le nom de l'étagère ne peut pas être vide".into(),
+            ));
+        }
         let id = normalize_uuid(shelf_id).map_err(VaultError::NotFound)?;
         let _guard = self.io_lock.lock().unwrap();
         let mut catalog = self.load_catalog_unlocked()?;
@@ -789,7 +821,7 @@ impl EncryptedVault {
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(|| VaultError::NotFound(id.clone()))?;
-        shelf.name = name.trim().to_string();
+        shelf.name = trimmed.to_string();
         let updated = shelf.clone();
         self.save_catalog_unlocked(&catalog)?;
         Ok(updated)
@@ -882,6 +914,11 @@ impl EncryptedVault {
     }
 
     pub fn add_web_source(&self, source: WebSource) -> Result<WebSource, VaultError> {
+        if source.name.trim().is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Le nom de la source web ne peut pas être vide".into(),
+            ));
+        }
         let _guard = self.io_lock.lock().unwrap();
         let mut catalog = self.load_catalog_unlocked()?;
         if let Some(existing) = catalog.web_sources.iter_mut().find(|w| w.id == source.id) {
@@ -1131,5 +1168,59 @@ mod tests {
         assert_eq!(cat.reading_sessions[0].active_duration_seconds, 420.0);
         assert!(!vault.has_local_book_file(&book.id, BookFormat::Pdf));
         assert!(vault.load_thumbnail(&book.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn save_ui_local_prefs_preserves_evicted_book_ids_and_shelves_reject_blank_names() {
+        let dir = TempDir::new().unwrap();
+        let kp = Arc::new(InMemoryMasterKeyProvider::new());
+        let vault = EncryptedVault::open(dir.path().to_path_buf(), kp).unwrap();
+
+        let pdf = sample_pdf();
+        let book = match vault
+            .import_book_bytes(&pdf, Some("keep.pdf"), Some("Évincé"), false)
+            .unwrap()
+        {
+            ImportBookResult::Imported { book } => book,
+            _ => panic!("expected Imported"),
+        };
+
+        vault.evict_book_file(&book.id).unwrap();
+        assert!(vault.is_book_evicted(&book.id).unwrap());
+
+        // Simulate UI saving updated appearance/theme with an empty/stale evictedBookIDs set
+        let mut stale_ui_prefs = LocalPreferences::default();
+        stale_ui_prefs.appearance.mode = crate::models::AppAppearanceMode::Dark;
+        stale_ui_prefs.eye_protection.enabled = true;
+        stale_ui_prefs.reader_preferences.font_size_points = 22.0;
+        assert!(stale_ui_prefs.evicted_book_ids.is_empty());
+
+        let saved = vault.save_ui_local_prefs(&stale_ui_prefs).unwrap();
+        assert!(saved.evicted_book_ids.contains(&book.id));
+        assert_eq!(saved.appearance.mode, crate::models::AppAppearanceMode::Dark);
+        assert!(saved.eye_protection.enabled);
+
+        let reloaded = vault.load_local_prefs().unwrap();
+        assert!(reloaded.evicted_book_ids.contains(&book.id));
+        assert_eq!(reloaded.reader_preferences.font_size_points, 22.0);
+
+        // Blank/whitespace shelf names must be rejected
+        assert!(matches!(
+            vault.create_shelf(""),
+            Err(VaultError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            vault.create_shelf("   \t\n  "),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        let shelf = vault.create_shelf("  Romans  ").unwrap();
+        assert_eq!(shelf.name, "Romans");
+        assert!(matches!(
+            vault.rename_shelf(&shelf.id, "   "),
+            Err(VaultError::InvalidInput(_))
+        ));
+        let renamed = vault.rename_shelf(&shelf.id, "  Classiques ").unwrap();
+        assert_eq!(renamed.name, "Classiques");
     }
 }
