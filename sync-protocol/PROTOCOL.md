@@ -14,12 +14,14 @@
 2. **Strict credential separation**:
    - `accessToken`: Authenticates HTTP requests to the VPS (`Authorization: Bearer <accessToken>`).
    - `syncSecretKey`: Derives all E2EE keys locally on each device. Never transmitted to the VPS.
-3. **Zero third-party iOS crypto dependencies**: Every primitive maps directly to Apple `CommonCrypto` + `CryptoKit`, Rust (`pbkdf2`, `hkdf`, `aes-gcm`, `hmac`, `sha2`), and Node 24 (`node:crypto`).
-4. **Canonical string normalization**:
+3. **Zero third-party iOS crypto dependencies**: Every primitive maps directly to Apple `CommonCrypto` + `CryptoKit`, Rust (`pbkdf2`, `hkdf`, `aes-gcm`, `hmac`, `sha2`, `unicode-normalization`), and Node 24 (`node:crypto`).
+4. **Canonical string normalization & JSON rules**:
    - All UUIDs (`vaultId`, `deviceId`, `entityId`, `changeId`, `Book.id`, `Shelf.id`, `Bookmark.id`, `Bookmark.bookID`, `ReadingSession.id`, `ReadingSession.bookID`, `WebSource.id`, `shelfIDs[]`) MUST be serialized as **lowercase canonical RFC 4122 strings** (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
      > **iOS note**: Swift's `UUID.uuidString` returns uppercase by default. iOS MUST explicitly call `.lowercased()` before serializing JSON, building AADs, or sending API fields.
    - All SHA-256 digests and `blobId`s MUST be 64-character **lowercase** hexadecimal strings (`^[0-9a-f]{64}$`).
-   - All timestamps MUST be RFC 3339 / ISO-8601 UTC strings (e.g., `2027-01-01T12:00:00Z` or with fractional milliseconds `2027-01-01T12:00:00.000Z`). Comparisons MUST parse timestamps to UTC instants (millisecond precision), never raw string order.
+   - All timestamps MUST be serialized in **canonical UTC millisecond format** `YYYY-MM-DDTHH:MM:SS.sssZ` (always trailing `Z` and exactly 3 fractional digits, e.g., `2027-01-01T12:00:00.000Z`). Decoders MUST accept RFC 3339 / ISO-8601 timestamps both with and without fractional seconds (and timezone offsets if encountered) and compare timestamps as parsed UTC instants (millisecond precision), never raw string order.
+     > **iOS note**: Foundation's `JSONDecoder.DateDecodingStrategy.iso8601` rejects fractional seconds (`.sssZ`), while `ISO8601DateFormatter` with `.withFractionalSeconds` rejects timestamps without fractional seconds. iOS MUST use a custom `DateEncodingStrategy` emitting `YYYY-MM-DDTHH:MM:SS.sssZ` (`.withInternetDateTime`, `.withFractionalSeconds`, UTC `TimeZone(secondsFromGMT: 0)`) and a custom `DateDecodingStrategy` using dual `ISO8601DateFormatter` parsing (try `.withFractionalSeconds` first, then fall back to `.withInternetDateTime` without fractional seconds).
+   - **Optional/nullable JSON fields**: Every nullable field (`type | null`) is optional in JSON objects (omitted from `required` in `schema/v1.json`). An omitted key (e.g., Swift's default synthesized `Encodable.encodeIfPresent`) and an explicit JSON `null` (e.g., Rust/Node serialization) are both valid and MUST be treated as semantically identical on decode.
 
 ---
 
@@ -29,26 +31,30 @@
 
 - **`syncSecretKey`**:
   - High-entropy generated secret (recommended: 32 CSPRNG bytes encoded as unpadded base32 or base64url) or user-entered recovery passphrase.
-  - Before UTF-8 encoding, interactive input MUST be trimmed of leading/trailing ASCII whitespace and Unicode **NFC**-normalized.
+  - Inside `deriveMasterKey` (unconditionally for every derivation path — interactive UI, QR/URI pairing, and stored credentials), `syncSecretKey` MUST be trimmed of leading/trailing ASCII whitespace (`0x20`, `0x09`, `0x0A`, `0x0C`, `0x0D`) and Unicode **NFC**-normalized before UTF-8 encoding.
 - **`vaultSalt`**:
   - 32 CSPRNG bytes generated once when initializing a vault (`PUT /v1/vault`), stored as standard RFC 4648 base64 (`vaultSaltBase64`, 44 chars with `=` padding).
 
 ### 2.2 Master Key Derivation (PBKDF2-HMAC-SHA256)
 
 ```text
+normalizedSecret = NFC(trimAsciiWhitespace(syncSecretKey))
+
 syncMasterKey = PBKDF2-HMAC-SHA256(
-    password   = UTF8(syncSecretKey),
+    password   = UTF8(normalizedSecret),
     salt       = vaultSalt,       // 32 raw bytes
-    iterations = 600000,          // production MUST be >= 600000
+    iterations = 600000,          // MUST satisfy 600000 <= iterations <= 10000000
     dkLen      = 32               // 256-bit master key
 )
 ```
 
 | Platform | Native Primitive |
 | --- | --- |
-| iOS (Swift) | `CommonCrypto.CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), ..., CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 600000, ..., 32)` |
-| Windows (Rust) | `pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password_bytes, &vault_salt, 600_000, &mut master_key)` |
-| Server/Tooling (Node 24) | `crypto.pbkdf2Sync(Buffer.from(syncSecretKey, 'utf8'), vaultSalt, 600_000, 32, 'sha256')` |
+| iOS (Swift) | Trim ASCII whitespace `" \t\r\n\u{0C}"`, `.precomposedStringWithCanonicalMapping`, `Data(normalized.utf8)`, then `CommonCrypto.CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), ..., passwordData.count, ..., CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations), ..., 32)` |
+| Windows (Rust) | `let norm: String = secret.trim_matches(\|c: char\| c.is_ascii_whitespace()).nfc().collect(); pbkdf2::pbkdf2_hmac::<sha2::Sha256>(norm.as_bytes(), &vault_salt, iterations, &mut master_key)` |
+| Server/Tooling (Node 24) | `crypto.pbkdf2Sync(Buffer.from(secret.replace(/^[ \t\r\n\f]+\|[ \t\r\n\f]+$/g, '').normalize('NFC'), 'utf8'), vaultSalt, iterations, 32, 'sha256')` |
+
+> **iOS note**: Always apply `.precomposedStringWithCanonicalMapping` (Unicode NFC) after trimming ASCII whitespace, convert to `Data(normalized.utf8)`, and pass `passwordData.count` (i.e., `utf8.count` — **never** `String.count`, which counts Swift grapheme clusters instead of UTF-8 byte length) to `CCKeyDerivationPBKDF`. Validate `600_000 <= kdf.iterations <= 10_000_000` before converting to `UInt32` to prevent integer overflow and CPU DoS.
 
 ### 2.3 Domain-Separated Subkeys (HKDF-SHA256)
 
@@ -93,6 +99,8 @@ Decryption MUST supply the exact AAD below and reject authentication failure wit
    - **AAD**: `UTF8("liseuse:sync:v1:record:<entityType>:<entityId>:<changeId>")`
    - `<entityType>` is one of: `book`, `shelf`, `bookmark`, `reading_session`, `web_source`.
    - `<entityId>` and `<changeId>` MUST be lowercase canonical UUID strings matching the outer envelope.
+   - After decryption and JSON parsing, clients MUST verify that the decrypted inner `record.id === envelope.entityId` (exact lowercase canonical UUID match) and reject the record without mutating local state on any mismatch.
+   - Note that outer `ChangeLogItem.deviceId` is **not** authenticated by the AAD; clients MUST track locally pushed `changeId`s to skip their own echoed changes and MUST NEVER skip a remote change solely because outer `envelope.deviceId == localDeviceId`.
    - Prevents cross-entity, cross-record, or replay substitution even by a malicious server.
 3. **Binary Blob** (key: `blobKey`):
    - **AAD**: `UTF8("liseuse:sync:v1:blob:<blobId>")`
@@ -138,9 +146,11 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
 ### Strict Validation Rules
 
 1. URI scheme MUST be `liseuse-sync` and host/authority MUST be `pair`.
-2. Query parameter `v` MUST equal `"1"`; `payload` MUST be present and valid base64url (unpadded).
+2. Query parameter `v` MUST equal `"1"`; `payload` MUST be present, match `^[A-Za-z0-9_-]+$` (unpadded base64url), and satisfy `payload.length % 4 !== 1` (rejecting mathematically impossible RFC 4648 base64url lengths).
+   > **iOS note**: Foundation's `Data(base64Encoded:)` requires standard Base64 with `=` padding. After verifying `^[A-Za-z0-9_-]+$` and `payload.count % 4 != 1`, replace `-` with `+` and `_` with `/`, and append `=` padding to the next multiple of 4 (`(4 - payload.count % 4) % 4` characters) before calling `Data(base64Encoded:)`.
 3. Decoded JSON MUST have `v === 1` and non-empty strings `serverUrl`, `accessToken`, `syncSecretKey`.
 4. **`serverUrl` validation** (dedicated sync URL validator — distinct from `WebSources`'s public-IP restriction so split-DNS / self-hosted HTTPS domains work):
+   - Raw `serverUrl` string MUST NOT contain `@`, `?`, or `#` anywhere (rejecting malformed edge cases such as `https://@sync.example.com`, `https://sync.example.com?`, and `https://sync.example.com#` that WHATWG URL parsers normalize to empty `username`/`search`/`hash`).
    - Scheme MUST be `https` (strictly reject `http://`, `file://`, `javascript:`, etc.).
    - Host MUST be non-empty; reject embedded userinfo (`user:pass@host`), query strings (`?`), and fragments (`#`).
    - Normalize by lowercasing scheme/host and stripping trailing slashes (`https://sync.example.com/` → `https://sync.example.com`).
@@ -156,11 +166,11 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
 - Every endpoint **except** `GET /v1/health` MUST include:
   `Authorization: Bearer <accessToken>`
 - The server MUST validate the bearer token using constant-time byte comparison (`crypto.timingSafeEqual`).
-- Error responses use JSON: `{"error":"<code_snake_case>","message":"<description>"}` with standard HTTP status codes:
+- Error responses use JSON: `{"error":"<code_snake_case>","message":"<description>"}` (plus `"missingBlobIds":["<64-hex-blobId>",...]` when `error === "missing_blob"`) with standard HTTP status codes:
   - `400` (`bad_request`, `checksum_mismatch`, `invalid_blob_id`, `missing_confirm_header`)
   - `401` (`unauthorized`)
   - `404` (`not_found`)
-  - `409` (`vault_already_initialized`, `vault_not_initialized`)
+  - `409` (`vault_already_initialized`, `vault_not_initialized`, `missing_blob`)
   - `413` (`payload_too_large`)
   - `429` (`rate_limited`, with `Retry-After` header)
   - `500` (`internal_error`)
@@ -190,6 +200,7 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
   }
   ```
 - **404 Not Found**: Vault has not been initialized yet.
+- **Mandatory client validation before PBKDF2**: Before invoking PBKDF2 on a `200 OK` vault header, clients MUST verify `protocolVersion === 1`, `kdf.algorithm === "pbkdf2-hmac-sha256"`, `kdf.dkLen === 32`, **`600000 <= kdf.iterations <= 10000000`** (preventing server downgrade, `UInt32` overflow, and CPU DoS), decoded `vaultSaltBase64` is exactly 32 bytes, and decoded `sentinelCiphertextBase64` is >= 28 bytes. If any check fails, abort immediately without invoking PBKDF2.
 
 #### `PUT /v1/vault` (authenticated)
 - Initializes the single-user vault on first setup (or after `DELETE /v1/vault`).
@@ -207,7 +218,7 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
     "sentinelCiphertextBase64": "<base64-of-aead-combined>"
   }
   ```
-- Server validates `protocolVersion === 1`, `vaultId` is lowercase UUID, decoded `vaultSaltBase64` is 32 bytes, `kdf.algorithm === "pbkdf2-hmac-sha256"`, `kdf.iterations >= 600000`, `kdf.dkLen === 32`, and decoded `sentinelCiphertextBase64` is >= 28 bytes.
+- Server validates `protocolVersion === 1`, `vaultId` is lowercase UUID, `vaultSaltBase64` and `sentinelCiphertextBase64` are strict RFC 4648 4-character-quantum Base64, decoded `vaultSaltBase64` is 32 bytes, `kdf.algorithm === "pbkdf2-hmac-sha256"`, `600000 <= kdf.iterations <= 10000000`, `kdf.dkLen === 32`, and decoded `sentinelCiphertextBase64` is >= 28 bytes.
 - **201 Created**: Returns the persisted vault header object (with server `createdAt`).
 - **409 Conflict** (`vault_already_initialized`): Vault already exists; caller must reset explicitly via `DELETE /v1/vault` first.
 
@@ -261,6 +272,15 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
   ```
   - `blobRefsAdd` and `blobRefsRemove` are optional arrays (default `[]`).
   - **Idempotency**: If `changeId` already exists, the server does not duplicate the row and does not re-apply its `blobRefsAdd`/`blobRefsRemove`; it returns the original `seq`.
+  - **Mandatory `blobRefsAdd` existence check**: Inside the serialized SQLite transaction, before committing any new change in the batch, the server MUST verify that every `blobId` listed in `blobRefsAdd` (across all non-duplicate changes) currently exists in the server's `blobs` metadata table. If one or more are missing, the server MUST abort/roll back the entire transaction and return HTTP **`409 Conflict`**:
+    ```json
+    {
+      "error": "missing_blob",
+      "message": "One or more referenced blobs are not present on the server",
+      "missingBlobIds": ["<64-hex-blobId>"]
+    }
+    ```
+    Clients receiving `409` `missing_blob` MUST upload each listed blob via `PUT /v1/blobs/:blobId` and retry `POST /v1/changes` with the same `changeId`s.
   - **Transaction atomicity**: Either all new changes in the batch commit or none do.
 - **200 OK**:
   ```json
@@ -282,7 +302,7 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
 - `Content-Type: application/octet-stream`.
 - Streams encrypted `combined` bytes directly to a temporary file, enforcing `>= 28` bytes and server max blob size (default `512 MiB`; `413` on overflow), computing ciphertext SHA-256 incrementally.
 - Optional request header `X-Blob-Sha256`: if provided, server verifies exact match against computed ciphertext SHA-256 (else deletes temp file and returns `400` `checksum_mismatch`).
-- Atomically renames temp file into blob storage directory.
+- Acquires the per-`blobId` lock, atomically renames the temp file into the blob storage directory, and upserts the `blobs` metadata row while incrementing its monotonic `generation` counter (initialized to `1` on first insert), then releases the lock.
 - **200 OK**:
   ```json
   {
@@ -299,21 +319,29 @@ liseuse-sync://pair?v=1&payload=<base64url-no-pad-utf8-json>
 
 ### 4.3 Server-Side Blob Reference Counting & Garbage Collection
 
-- The server maintains a unique pair table `blob_refs(entity_id, blob_id)`.
-- Clients MUST upload any new blob (`HEAD` check → `PUT /v1/blobs/:blobId` if 404) **before** posting the `POST /v1/changes` entry that adds it to `blobRefsAdd`.
-- Within the `POST /v1/changes` transaction (for each newly accepted, non-duplicate change in array order):
-  1. Each `blobId` in `blobRefsAdd` inserts `(change.entityId, blobId)` (ignoring duplicates).
-  2. Each `blobId` in `blobRefsRemove` deletes `(change.entityId, blobId)`.
-- Immediately after commit, for every `blobId` referenced in any `blobRefsRemove` of that batch:
-  - If `COUNT(*) FROM blob_refs WHERE blob_id = ?` is `0`, the server immediately deletes the blob file from disk and removes its blob metadata row.
+- The server maintains:
+  - `blobs(blob_id PRIMARY KEY, size_bytes, ciphertext_sha256, generation INTEGER NOT NULL, uploaded_at TEXT NOT NULL)` — authoritative metadata for stored ciphertext files, where every `PUT /v1/blobs/:blobId` increments `generation`.
+  - `blob_refs(entity_id, blob_id)` (unique pair) — active entity references.
+  - A per-`blobId` in-process async mutex/lock coordinating `PUT /v1/blobs/:blobId` commit/rename with zero-ref deletion so async file unlinking can never race with a concurrent upload.
+- Clients MUST ensure any referenced blob exists (`HEAD` check → `PUT /v1/blobs/:blobId` if 404) **before** posting `POST /v1/changes`, and MUST handle `409` `missing_blob` by uploading the listed `missingBlobIds` and retrying `POST /v1/changes`.
+- Within the serialized `POST /v1/changes` SQLite transaction:
+  1. For every newly accepted (non-duplicate) change in the batch, verify that every `blobId` in `blobRefsAdd` exists in `blobs`. If any are missing, abort/roll back the transaction and return HTTP `409` `missing_blob` with `missingBlobIds`.
+  2. In batch array order (for each newly accepted, non-duplicate change):
+     - Each `blobId` in `blobRefsAdd` inserts `(change.entityId, blobId)` (ignoring duplicates).
+     - Each `blobId` in `blobRefsRemove` deletes `(change.entityId, blobId)`.
+  3. At transaction end, for every distinct `blobId` touched by `blobRefsRemove` in that batch whose `COUNT(*) FROM blob_refs WHERE blob_id = ?` is `0`, record `(blobId, expectedGeneration)` from `blobs` for post-commit cleanup (do **not** unlink inside or race without locking).
+- Immediately after transaction commit, for each candidate `(blobId, expectedGeneration)`:
+  1. Acquire the per-`blobId` lock.
+  2. Re-check inside a serialized SQLite transaction that `COUNT(*) FROM blob_refs WHERE blob_id = ?` is still `0` **and** `blobs.generation == expectedGeneration`.
+  3. Only if both conditions still hold: delete the `blobs` metadata row and unlink the blob file from disk before releasing the per-`blobId` lock. If a concurrent `PUT /v1/blobs/:blobId` incremented `generation` or another `POST /v1/changes` added a reference, skip deletion cleanly so the newly uploaded or newly referenced blob is never lost.
 - **Intentional duplicates**: Two distinct books (`bookA.id != bookB.id`) sharing the same file `sha256` share the same `blobId` but hold separate `(bookA.id, blobId)` and `(bookB.id, blobId)` rows. Deleting `bookA` removes only `(bookA.id, blobId)`; ref count stays `1` and the blob remains intact until `bookB` is also deleted.
-- **Unreferenced orphan uploads**: A blob uploaded via `PUT /v1/blobs/:blobId` that is never attached to any `POST /v1/changes` (e.g. client crash mid-sync) is eligible for periodic GC only after a grace period (recommended: 24 hours) so concurrent uploads are never prematurely deleted.
+- **Unreferenced orphan uploads**: A blob uploaded via `PUT /v1/blobs/:blobId` that is never attached to any `POST /v1/changes` (e.g. client crash mid-sync) is eligible for periodic GC only after a grace period (recommended: 24 hours), executed under the same per-`blobId` lock and `generation` + `COUNT(*) == 0` check so concurrent uploads are never prematurely deleted.
 
 ---
 
 ## 5. Encrypted Entity Payloads (`schemaVersion: 1`)
 
-Every decrypted `ciphertextBase64` payload is a UTF-8 JSON object matching its `entityType` in `sync-protocol/schema/v1.json`. All fields mirror `Liseuse/Sources/Models/LibraryModels.swift` and `ReadingStatus.swift`.
+Every decrypted `ciphertextBase64` payload is a UTF-8 JSON object matching its `entityType` in `sync-protocol/schema/v1.json`. All fields mirror `Liseuse/Sources/Models/LibraryModels.swift` and `ReadingStatus.swift`. Nullable fields (`type | null`) are optional in JSON: both an omitted key and an explicit `null` value are valid and decoded identically.
 
 ### 5.1 `BookSyncRecord` (`entityType: "book"`)
 
@@ -359,11 +387,12 @@ Every decrypted `ciphertextBase64` payload is a UTF-8 JSON object matching its `
 ### 5.4 `ReadingSessionSyncRecord` (`entityType: "reading_session"`)
 
 `schemaVersion` (`1`), `id` (`UUID`), `bookID` (`UUID`), `startedAt` (`ISO-8601 UTC`), `endedAt` (`ISO-8601 UTC`), `activeDurationSeconds` (`number >= 0`).
-- **Strictly append-only**: never deleted or tombstoned on book deletion.
+- **Immutable timing & never deleted**: `startedAt`, `endedAt`, and `activeDurationSeconds` are immutable and sessions are **never** tombstoned or deleted when a book is deleted.
+- **Canonical book-merge remapping**: The sole permitted mutation for an existing `session.id` is remapping `bookID` from a deduplicated loser `L.id` to the canonical winner `W.id` during offline same-`sha256` book deduplication (§6.1).
 
 ### 5.5 `WebSourceSyncRecord` (`entityType: "web_source"`)
 
-`schemaVersion` (`1`), `id` (`UUID`), `name` (`string`), `baseURLString` (`https://...`), `allowedHosts` (`string[]`), `isEnabled` (`boolean`), `isBuiltIn` (`boolean` — clients sync only user-added custom sources where `isBuiltIn == false`), `createdAt` (`ISO-8601 UTC`), `updatedAt` (`ISO-8601 UTC`), `deletedAt` (`ISO-8601 UTC | null`).
+`schemaVersion` (`1`), `id` (`UUID`), `name` (`string`), `baseURLString` (`HttpsWebSourceUrl`: `https://...` allowing query strings `?`, forbidding embedded credentials and fragments `#`), `allowedHosts` (`string[]`), `isEnabled` (`boolean`), `isBuiltIn` (`boolean` — clients sync only user-added custom sources where `isBuiltIn == false`), `createdAt` (`ISO-8601 UTC`), `updatedAt` (`ISO-8601 UTC`), `deletedAt` (`ISO-8601 UTC | null`).
 
 ### 5.6 Strict Local-Only Exclusions (NEVER Synced)
 
@@ -379,6 +408,12 @@ The following fields and preferences MUST NEVER appear in any sync payload or be
 
 ## 6. Deterministic Merge, Conflict, Eviction & Deletion Rules
 
+### Sync Cycle Ordering & Envelope Verification (Mandatory)
+
+1. **Pull-before-push**: On every sync cycle, clients MUST pull and apply `GET /v1/changes` pages until `hasMore == false` **before** building and pushing local mutations via `POST /v1/changes`.
+2. **Inner-vs-outer identity check**: On every pulled `ChangeLogItem`, after AEAD decryption with AAD `liseuse:sync:v1:record:<entityType>:<entityId>:<changeId>`, clients MUST verify decrypted inner `record.id === envelope.entityId` (exact lowercase canonical UUID match). Any mismatch MUST be rejected without mutating local state.
+3. **Echo filtering via `changeId`**: Clients MUST persist the set of locally pushed `changeId`s (`pushedChangeIds`) and skip echoed items whose `envelope.changeId ∈ pushedChangeIds`. Clients MUST NEVER skip a pulled change solely because the unauthenticated outer `envelope.deviceId == localDeviceId`.
+
 ### 6.1 Offline Same-`sha256` Canonical `Book.id` Merge (Non-Destructive Pairing)
 
 Linking a device that already holds local books NEVER wipes local data. When two active (`deletedAt == null`) books `A` and `B` have identical lowercase `sha256`, different `id`s, and **neither** has `isIntentionalDuplicate == true`:
@@ -392,20 +427,26 @@ Linking a device that already holds local books NEVER wipes local data. When two
    - `lastOpenedAt`: latest non-null instant of `W.lastOpenedAt` and `L.lastOpenedAt`.
    - `title`, `author`, `hasThumbnail`, `thumbnailBlobId`: take from the record with newer `metadataUpdatedAt` (tie-break: `W`).
    - Progress: if both `W` and `L` have non-trivial differing progress (`currentPageIndex`, `currentChapterIndex`, `chapterProgressFraction`, or `status`), attach a `ProgressConflict` to `W`; otherwise take the non-trivial progress.
-3. **Remap child records**:
-   - Every `Bookmark` with `bookID == L.id` is remapped to `bookID = W.id` (bumping `updatedAt` and emitting a change).
-   - Every `ReadingSession` with `bookID == L.id` is remapped to `bookID = W.id` (preserving `session.id`).
+3. **Remap child records & propagate across peers**:
+   - Every `Bookmark` with `bookID == L.id` is remapped to `bookID = W.id` (bumping `updatedAt` and emitting an updated `bookmark` change).
+   - Every `ReadingSession` with `bookID == L.id` is remapped to `bookID = W.id` (preserving `session.id` and immutable timing fields `startedAt`, `endedAt`, `activeDurationSeconds`), AND the merging client MUST emit an updated `reading_session` change for each remapped session so peers and newly paired devices replaying `/v1/changes` from `seq=1` update `bookID` cleanly.
+   - Any peer receiving a `BookSyncRecord` tombstone with `mergedIntoBookId = W.id` MUST remap all local `ReadingSession`s and any unsynced local `Bookmark`s referencing `L.id` to `bookID = W.id`.
 4. **Tombstone `L` safely without dropping blob refs**:
-   - In a single atomic `POST /v1/changes` batch, emit `W` **first** with `blobRefsAdd: [W.blobId]` (and `W.thumbnailBlobId` if present), followed by `L` tombstoned (`deletedAt = now`, `mergedIntoBookId = W.id`) with `blobRefsRemove: [L.blobId]` (and `L.thumbnailBlobId` if present). Ref count stays `>= 1`.
+   - In a single atomic `POST /v1/changes` batch, emit `W` **first** with `blobRefsAdd: [W.blobId]` (and `W.thumbnailBlobId` if present), followed by remapped `bookmark`/`reading_session` changes and `L` tombstoned (`deletedAt = now`, `mergedIntoBookId = W.id`) with `blobRefsRemove: [L.blobId]` (and `L.thumbnailBlobId` if present). Ref count stays `>= 1`.
 
 ### 6.2 Non-Conflicting Remote Progress Update & "Revenir" Revision Bump
 
 For each book `B`, a device tracks locally:
-- `lastSyncedProgressRevision: int` (highest `progressRevision` confirmed synced)
+- `progressRevision: int` (current local revision on `B`)
+- `progressBaseRevision: int` (anchored at `lastSyncedProgressRevision` when the first unsynced local edit is made, and kept anchored at `lastSyncedProgressRevision` across subsequent offline edits until pushed)
+- `lastSyncedProgressRevision: int` (highest `progressRevision` confirmed synced with the server)
 - `hasLocalUnsyncedProgress: bool` (set `true` on any local reading position/status edit; reset `false` once pushed)
 
-When a remote `BookSyncRecord` `R` arrives for `B` (`R.deletedAt == null`):
-- If `!hasLocalUnsyncedProgress` AND `R.progressRevision > lastSyncedProgressRevision`:
+When a remote `BookSyncRecord` `R` arrives for `B` (`R.deletedAt == null`, `envelope.changeId ∉ pushedChangeIds`):
+- **Causal descent check**: A non-conflicting remote progress advance occurs **only** when:
+  `!hasLocalUnsyncedProgress && R.progressBaseRevision >= B.progressRevision && R.progressRevision > B.progressRevision`
+  (If `B` currently has an open `ProgressConflict` and `R` causally supersedes both sides — `R.progressBaseRevision >= max(conflict.local.revision, conflict.remote.revision) && R.progressRevision > max(conflict.local.revision, conflict.remote.revision)` — clear the conflict and apply `R` as a resolved advance.)
+- When causal descent holds:
   - Applies identically for **forward** progress, **intentional backward** jumps (e.g. page 120 → page 10), and **status** changes (`toRead`/`reading`/`paused`/`finished`).
   - If `(currentPageIndex, currentChapterIndex, chapterProgressFraction, status)` differs from local `B`:
     1. Save `pendingRevertState = { previousPageIndex, previousChapterIndex, previousChapterProgressFraction, previousStatus, remoteDeviceName: R.progressDeviceName, appliedRemoteRevision: R.progressRevision }`.
@@ -414,31 +455,36 @@ When a remote `BookSyncRecord` `R` arrives for `B` (`R.deletedAt == null`):
     4. Next time the user opens `B`, jump directly to the new position and show a brief, non-blocking toast with a **"Revenir"** action.
   - **When the user clicks "Revenir"**:
     1. Restore `pendingRevertState`'s previous position and status.
-    2. Set `progressRevision = max(B.progressRevision, appliedRemoteRevision) + 1`, `progressBaseRevision = appliedRemoteRevision`, `progressUpdatedAt = now`, `progressDeviceId = localDeviceId`, `progressDeviceName = localDeviceName`.
-    3. Set `hasLocalUnsyncedProgress = true`, clear `pendingRevertState`, persist locally, and push immediately so peers adopt the reverted position instead of jumping back on next open.
+    2. Set `progressBaseRevision = max(B.progressRevision, appliedRemoteRevision)`, `progressRevision = max(B.progressRevision, appliedRemoteRevision) + 1`, `progressUpdatedAt = now`, `progressDeviceId = localDeviceId`, `progressDeviceName = localDeviceName`.
+    3. Set `hasLocalUnsyncedProgress = true`, clear `pendingRevertState`, persist locally, and push immediately (following pull-before-push) so peers see causal descent and adopt the reverted position instead of jumping back on next open.
 
 ### 6.3 True Offline Divergence (Conflict Resolution)
 
-When a remote `BookSyncRecord` `R` arrives for `B` (`R.deletedAt == null`) AND:
-- `hasLocalUnsyncedProgress == true`, AND
-- `R.progressDeviceId != localDeviceId`, AND
-- `R.progressRevision > lastSyncedProgressRevision` (or concurrent edits from the same `progressBaseRevision`):
+When a remote `BookSyncRecord` `R` arrives for `B` (`R.deletedAt == null`, `envelope.changeId ∉ pushedChangeIds`, `R.progressDeviceId != localDeviceId`) and does **not** satisfy §6.2 causal descent, trigger `ProgressConflict` whenever `R` branches concurrently from `B`:
+- **Pre-push local divergence**: `hasLocalUnsyncedProgress == true` AND (`R.progressRevision > lastSyncedProgressRevision` OR (`R.progressRevision == lastSyncedProgressRevision` AND `(currentPageIndex, currentChapterIndex, chapterProgressFraction, status)` differs)), **OR**
+- **Post-push concurrent race** (two devices pushed before pulling each other): `!hasLocalUnsyncedProgress` AND:
+  - `R.progressBaseRevision < B.progressRevision` AND (`R.progressRevision >= B.progressRevision` OR `R.progressRevision > B.progressBaseRevision`), **OR**
+  - `R.progressRevision == B.progressRevision` AND `(currentPageIndex, currentChapterIndex, chapterProgressFraction, status)` differs.
 
-1. If local and remote `(currentPageIndex, currentChapterIndex, chapterProgressFraction, status)` are equal (both devices reached the exact same spot/status): no conflict; set `progressRevision = max(local, remote)` and converge silently.
+(Older superseded ancestors where `!hasLocalUnsyncedProgress && R.progressRevision <= B.progressBaseRevision && R.progressRevision < B.progressRevision` are ignored.)
+
+When a concurrent branch is detected:
+1. If local and remote `(currentPageIndex, currentChapterIndex, chapterProgressFraction, status)` are equal (both devices reached the exact same spot/status): no conflict; converge silently by setting `progressRevision = max(B.progressRevision, R.progressRevision)`, `progressBaseRevision = max(B.progressBaseRevision, R.progressBaseRevision)`, and `lastSyncedProgressRevision = max(lastSyncedProgressRevision, R.progressRevision)`.
 2. Otherwise, do **not** overwrite local reading position; store a persistent `ProgressConflict` on `B` comparing:
    - `local`: `{ currentPageIndex, currentChapterIndex, chapterProgressFraction, progressPercent, status, deviceId, deviceName, updatedAt, revision }`
    - `remote`: `{ currentPageIndex, currentChapterIndex, chapterProgressFraction, progressPercent, status, deviceId, deviceName, updatedAt, revision }`
 3. Opening `B` displays a **Conflict Choice Banner** showing both entries `(deviceName, position/%, status, timestamp)`.
 4. When the user selects either side:
    - Apply the chosen position + status.
-   - Set `progressRevision = max(local.revision, remote.revision) + 1`, `progressBaseRevision = remote.revision`, `progressUpdatedAt = now`, `progressDeviceId = localDeviceId`, `progressDeviceName = localDeviceName`.
-   - Clear the `ProgressConflict`, persist locally, and push so all devices converge cleanly.
+   - Set `progressBaseRevision = max(local.revision, remote.revision)` and `progressRevision = max(local.revision, remote.revision) + 1`, `progressUpdatedAt = now`, `progressDeviceId = localDeviceId`, `progressDeviceName = localDeviceName`.
+   - Set `hasLocalUnsyncedProgress = true`, clear the `ProgressConflict`, persist locally, and push (following pull-before-push) so all devices see causal descent and converge cleanly.
 
-### 6.4 Metadata, Shelves, Bookmarks, WebSources & ReadingSessions Merge
+### 6.4 Metadata, Shelves, Bookmarks, WebSources, Tombstones & ReadingSessions Merge
 
 - **Book metadata** (`title`, `author`, `isFavorite`, `shelfIDs`, `hasThumbnail`, `thumbnailBlobId`): Last-Write-Wins (LWW) by `metadataUpdatedAt` (tie-break: lexicographically higher `changeId`). A book tombstone (`deletedAt != null`) is terminal for that `book.id`.
 - **Shelves, Bookmarks, Custom WebSources**: LWW by `updatedAt` (tie-break: higher `changeId`). Tombstone (`deletedAt != null`) removes the entity across devices.
-- **ReadingSessions**: Append-only set union by `session.id`. Existing sessions are immutable and preserved across book deletions so cumulative reading duration and streaks remain accurate.
+- **Persistent tombstone retention**: Clients MUST retain tombstones durably on disk (e.g., `deletedEntities: Map<(entityType, entityId), { deletedAt, changeId, mergedIntoBookId? }>`) even after hiding/removing deleted entities from active UI collections. Delayed or out-of-order LWW updates with older `updatedAt` / `metadataUpdatedAt` (or any non-tombstone `BookSyncRecord` for a tombstoned `book.id`) MUST be ignored so deleted entities are never resurrected.
+- **ReadingSessions**: Set union by `session.id`. Timing fields (`startedAt`, `endedAt`, `activeDurationSeconds`) are immutable and sessions are **never** tombstoned or deleted when a book is deleted so cumulative reading duration and streaks remain accurate. When an updated `ReadingSessionSyncRecord` arrives for an existing `session.id` with a remapped `bookID` (from canonical offline same-`sha256` book deduplication, §6.1), or when a `BookSyncRecord` tombstone arrives with `mergedIntoBookId = W.id`, clients MUST update `session.bookID` from `L.id` to `W.id` (preserving immutable timing fields) and remap any unsynced local `Bookmark`s from `L.id` to `W.id`.
 
 ### 6.5 Local Eviction (`evictedBookIDs`) & Deletion Lifecycle
 

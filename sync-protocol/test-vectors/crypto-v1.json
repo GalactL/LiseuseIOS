@@ -29,6 +29,7 @@
       "iterations": 1000,
       "dkLen": 32,
       "syncSecretKey": "Liseuse-Été-2027-Clé-Secrète!",
+      "nfdWithAsciiWhitespace": "  \tLiseuse-E\u0301te\u0301-2027-Cle\u0301-Secre\u0300te!\r\n ",
       "vaultSaltHex": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
       "masterKeyHex": "0be2a5cb4d43f3ca7a366cf24c64facf21eb74bbee9fe4fc08f964118d51173e"
     }
@@ -149,6 +150,22 @@
       {
         "reason": "missing_secret_key",
         "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCJ9"
+      },
+      {
+        "reason": "empty_userinfo_at_rejected",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL0BzeW5jLmV4YW1wbGUuY29tIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0"
+      },
+      {
+        "reason": "empty_query_question_mark_rejected",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMuZXhhbXBsZS5jb20_IiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0"
+      },
+      {
+        "reason": "empty_fragment_hash_rejected",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMuZXhhbXBsZS5jb20jIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNCIsInN5bmNTZWNyZXRLZXkiOiJsaXNldXNlLXYxLXRlc3Qtc2VjcmV0LWtleS05ZjNhN2MyZTFiOGQ0MDY1In0"
+      },
+      {
+        "reason": "impossible_base64url_length_mod4_eq_1",
+        "uri": "liseuse-sync://pair?v=1&payload=eyJ2IjoxLCJzZXJ2ZXJVcmwiOiJodHRwczovL3N5bmMubGlzZXVzZS5leGFtcGxlIiwiYWNjZXNzVG9rZW4iOiJ0b2tfdGVzdF85YjRlMWE4ZjNjMmQ3MDU2YTFlNGY4YzliMmQzMDcxNDQiLCJzeW5jU2VjcmV0S2V5IjoibGlzZXVzZS12MS10ZXN0LXNlY3JldC1rZXktOWYzYTdjMmUxYjhkNDA2NSJ9A"
       }
     ]
   }

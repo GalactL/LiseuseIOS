@@ -18,9 +18,13 @@ function check(name, fn) {
   console.log(`PASS: ${name}`);
 }
 
+function normalizeSyncSecret(secret) {
+  return secret.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/g, "").normalize("NFC");
+}
+
 function deriveMasterKey(secret, saltHex, iterations, dkLen) {
   return crypto.pbkdf2Sync(
-    Buffer.from(secret.normalize("NFC"), "utf8"),
+    Buffer.from(normalizeSyncSecret(secret), "utf8"),
     Buffer.from(saltHex, "hex"),
     iterations,
     dkLen,
@@ -83,6 +87,9 @@ function validateHttpsServerUrl(raw) {
   if (typeof raw !== "string" || raw.length === 0) {
     throw new Error("serverUrl must be a non-empty string");
   }
+  if (/[?#@]/.test(raw)) {
+    throw new Error("serverUrl must not contain '@', '?', or '#'");
+  }
   let parsed;
   try {
     parsed = new URL(raw);
@@ -125,7 +132,11 @@ function decodePairingUri(uri) {
     throw new Error("Unsupported pairing URI version");
   }
   const payloadParam = params.get("payload");
-  if (!payloadParam || !/^[A-Za-z0-9_-]+$/.test(payloadParam)) {
+  if (
+    !payloadParam ||
+    !/^[A-Za-z0-9_-]+$/.test(payloadParam) ||
+    payloadParam.length % 4 === 1
+  ) {
     throw new Error("Invalid base64url payload parameter");
   }
   const jsonStr = Buffer.from(payloadParam, "base64url").toString("utf8");
@@ -163,7 +174,10 @@ check("schema/v1.json parses as Draft 2020-12 with all required definitions", ()
     "UUID",
     "Sha256Hex",
     "BlobId",
-    "HttpsUrl",
+    "Base64Standard",
+    "Iso8601Utc",
+    "HttpsServerUrl",
+    "HttpsWebSourceUrl",
     "EntityType",
     "BookFormat",
     "ReadingStatus",
@@ -201,6 +215,78 @@ check("schema/v1.json parses as Draft 2020-12 with all required definitions", ()
     "web_source"
   ]);
   assert.equal(schema.$defs.KdfParams.properties.iterations.minimum, 600000);
+  assert.equal(schema.$defs.KdfParams.properties.iterations.maximum, 10000000);
+  assert.ok(schema.$defs.ErrorResponse.properties.missingBlobIds, "ErrorResponse must support missingBlobIds");
+  assert.equal(schema.$defs.VaultPutRequest.properties.sentinelCiphertextBase64.minLength, 40);
+  assert.equal(schema.$defs.VaultResponse.properties.sentinelCiphertextBase64.minLength, 40);
+  assert.equal(schema.$defs.ChangeUploadItem.properties.ciphertextBase64.minLength, 40);
+  assert.equal(schema.$defs.ChangeLogItem.properties.ciphertextBase64.minLength, 40);
+  assert.equal(schema.$defs.PairingBundle.properties.serverUrl.$ref, "#/$defs/HttpsServerUrl");
+  assert.equal(
+    schema.$defs.WebSourceSyncRecord.properties.baseURLString.$ref,
+    "#/$defs/HttpsWebSourceUrl"
+  );
+
+  // Strict RFC 4648 Base64Standard regex checks
+  const b64Regex = new RegExp(schema.$defs.Base64Standard.pattern);
+  for (const validB64 of ["AAAA", "AAA=", "AA==", "ABEiM0RVZneImaq7zN3u/xAhMkNUZXaHmKm6y9zt/g8="]) {
+    assert.match(validB64, b64Regex, `Expected valid Base64Standard: ${validB64}`);
+  }
+  for (const invalidB64 of ["", "A", "AA", "AAA", "AAAA=", "A===", "AA=A", "AAA=="]) {
+    assert.doesNotMatch(invalidB64, b64Regex, `Expected invalid Base64Standard rejected: ${invalidB64}`);
+  }
+
+  // Strict HttpsServerUrl vs HttpsWebSourceUrl checks
+  const serverUrlRegex = new RegExp(schema.$defs.HttpsServerUrl.pattern);
+  assert.match("https://sync.example.com", serverUrlRegex);
+  assert.match("https://sync.example.com:8443/api", serverUrlRegex);
+  for (const badServerUrl of [
+    "http://sync.example.com",
+    "https://@sync.example.com",
+    "https://user:pass@sync.example.com",
+    "https://sync.example.com?",
+    "https://sync.example.com?a=1",
+    "https://sync.example.com#",
+    "https://sync.example.com#frag"
+  ]) {
+    assert.doesNotMatch(badServerUrl, serverUrlRegex, `HttpsServerUrl must reject ${badServerUrl}`);
+  }
+
+  const webSourceUrlRegex = new RegExp(schema.$defs.HttpsWebSourceUrl.pattern);
+  assert.match("https://gallica.bnf.fr", webSourceUrlRegex);
+  assert.match("https://archive.org/details/texts?tab=collection&lang=fr", webSourceUrlRegex);
+  assert.match("https://example.com?lang=fr", webSourceUrlRegex);
+  for (const badWebSourceUrl of [
+    "http://archive.org/details/texts?lang=fr",
+    "https://@archive.org/details",
+    "https://user:pass@archive.org/details",
+    "https://archive.org/details?lang=fr#section"
+  ]) {
+    assert.doesNotMatch(
+      badWebSourceUrl,
+      webSourceUrlRegex,
+      `HttpsWebSourceUrl must reject ${badWebSourceUrl}`
+    );
+  }
+
+  // Optional/nullable fields must NOT be in required arrays (Swift encodeIfPresent interop)
+  for (const field of ["author", "lastOpenedAt", "thumbnailBlobId", "deletedAt", "mergedIntoBookId"]) {
+    assert.equal(
+      schema.$defs.BookSyncRecord.required.includes(field),
+      false,
+      `BookSyncRecord nullable field ${field} must not be required`
+    );
+  }
+  assert.equal(schema.$defs.ShelfSyncRecord.required.includes("deletedAt"), false);
+  for (const field of ["excerpt", "chapterProgressFraction", "chapterTitle", "deletedAt"]) {
+    assert.equal(
+      schema.$defs.BookmarkSyncRecord.required.includes(field),
+      false,
+      `BookmarkSyncRecord nullable field ${field} must not be required`
+    );
+  }
+  assert.equal(schema.$defs.WebSourceSyncRecord.required.includes("deletedAt"), false);
+
   assert.equal(schema.$defs.BookSyncRecord.additionalProperties, false);
   for (const localOnlyField of ["preferredTheme", "autoCropMargins", "prefersReflowMode"]) {
     assert.equal(
@@ -235,14 +321,23 @@ check("PBKDF2-HMAC-SHA256 production vector (600,000 iterations)", () => {
   assert.equal(derived.toString("hex"), v.masterKeyHex);
 });
 
-check("PBKDF2-HMAC-SHA256 Unicode NFC passphrase vector (1,000 iterations)", () => {
+check("PBKDF2-HMAC-SHA256 Unicode NFC + ASCII trim passphrase vector (1,000 iterations)", () => {
   const v = vectors.pbkdf2.unicodeFast;
   const nfdPassphrase = v.syncSecretKey.normalize("NFD");
   assert.notEqual(nfdPassphrase, v.syncSecretKey, "Test passphrase must distinguish NFD vs NFC");
+  const nfdWithWhitespace = `  \t${nfdPassphrase}\r\n `;
+  assert.equal(v.nfdWithAsciiWhitespace, nfdWithWhitespace);
   const derivedFromNfc = deriveMasterKey(v.syncSecretKey, v.vaultSaltHex, v.iterations, v.dkLen);
   const derivedFromNfd = deriveMasterKey(nfdPassphrase, v.vaultSaltHex, v.iterations, v.dkLen);
+  const derivedFromNfdTrim = deriveMasterKey(
+    v.nfdWithAsciiWhitespace,
+    v.vaultSaltHex,
+    v.iterations,
+    v.dkLen
+  );
   assert.equal(derivedFromNfc.toString("hex"), v.masterKeyHex);
   assert.equal(derivedFromNfd.toString("hex"), v.masterKeyHex);
+  assert.equal(derivedFromNfdTrim.toString("hex"), v.masterKeyHex);
 });
 
 // 4. HKDF-SHA256 subkeys (both fast & production master keys)
@@ -397,6 +492,18 @@ check("Pairing URI encode/decode round-trip and strict HTTPS/schema rejections",
   // Query parameter order independence
   const reordered = `liseuse-sync://pair?payload=${p.payloadBase64Url}&v=1`;
   assert.deepEqual(decodePairingUri(reordered), p.bundle);
+
+  // Direct strict URL validator edge-case rejections
+  for (const malformedUrl of [
+    "https://@sync.example.com",
+    "https://sync.example.com?",
+    "https://sync.example.com#"
+  ]) {
+    assert.throws(
+      () => validateHttpsServerUrl(malformedUrl),
+      `Expected validateHttpsServerUrl to reject ${malformedUrl}`
+    );
+  }
 
   for (const invalid of p.invalidUris) {
     assert.throws(

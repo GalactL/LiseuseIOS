@@ -41,21 +41,28 @@
     "Base64Standard": {
       "type": "string",
       "minLength": 4,
-      "pattern": "^[A-Za-z0-9+/]+={0,2}$",
-      "description": "Standard RFC 4648 base64 string."
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$",
+      "description": "Strict RFC 4648 standard Base64 string in valid 4-character quanta."
     },
     "Iso8601Utc": {
       "type": "string",
       "format": "date-time",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
-      "description": "RFC 3339 / ISO-8601 timestamp (UTC recommended)."
+      "description": "RFC 3339 / ISO-8601 timestamp. Canonical wire serialization is UTC with 3 fractional millisecond digits (YYYY-MM-DDTHH:MM:SS.sssZ); decoders accept with or without fractional seconds."
     },
-    "HttpsUrl": {
+    "HttpsServerUrl": {
       "type": "string",
       "minLength": 9,
       "maxLength": 2048,
-      "pattern": "^https://[^\\s/@?#]+(:[0-9]{1,5})?(/[^\\s?#]*)?$",
-      "description": "Strict HTTPS URL without embedded credentials, query string, or fragment."
+      "pattern": "^https://[^\\s/@?#]+(:[0-9]{1,5})?(/[^\\s@?#]*)?$",
+      "description": "Strict HTTPS sync server base URL forbidding '@', '?', and '#' (no embedded credentials, query string, or fragment)."
+    },
+    "HttpsWebSourceUrl": {
+      "type": "string",
+      "minLength": 9,
+      "maxLength": 2048,
+      "pattern": "^https://[^\\s/@?#]+(:[0-9]{1,5})?(/[^\\s?#]*)?(\\?[^\\s#]*)?$",
+      "description": "HTTPS WebSource URL allowing query strings ('?') while forbidding embedded credentials and fragments ('#')."
     },
     "EntityType": {
       "type": "string",
@@ -84,7 +91,7 @@
       "required": ["v", "serverUrl", "accessToken", "syncSecretKey"],
       "properties": {
         "v": { "type": "integer", "const": 1 },
-        "serverUrl": { "$ref": "#/$defs/HttpsUrl" },
+        "serverUrl": { "$ref": "#/$defs/HttpsServerUrl" },
         "accessToken": {
           "type": "string",
           "minLength": 1,
@@ -104,7 +111,7 @@
       "required": ["algorithm", "iterations", "dkLen"],
       "properties": {
         "algorithm": { "type": "string", "const": "pbkdf2-hmac-sha256" },
-        "iterations": { "type": "integer", "minimum": 600000 },
+        "iterations": { "type": "integer", "minimum": 600000, "maximum": 10000000 },
         "dkLen": { "type": "integer", "const": 32 }
       }
     },
@@ -136,7 +143,10 @@
           "maxLength": 44
         },
         "kdf": { "$ref": "#/$defs/KdfParams" },
-        "sentinelCiphertextBase64": { "$ref": "#/$defs/Base64Standard" }
+        "sentinelCiphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        }
       }
     },
     "VaultResponse": {
@@ -159,7 +169,10 @@
           "maxLength": 44
         },
         "kdf": { "$ref": "#/$defs/KdfParams" },
-        "sentinelCiphertextBase64": { "$ref": "#/$defs/Base64Standard" },
+        "sentinelCiphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
         "createdAt": { "$ref": "#/$defs/Iso8601Utc" }
       }
     },
@@ -180,7 +193,10 @@
         "deviceId": { "$ref": "#/$defs/UUID" },
         "entityType": { "$ref": "#/$defs/EntityType" },
         "entityId": { "$ref": "#/$defs/UUID" },
-        "ciphertextBase64": { "$ref": "#/$defs/Base64Standard" },
+        "ciphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
         "blobRefsAdd": {
           "type": "array",
           "items": { "$ref": "#/$defs/BlobId" },
@@ -246,7 +262,10 @@
         "deviceId": { "$ref": "#/$defs/UUID" },
         "entityType": { "$ref": "#/$defs/EntityType" },
         "entityId": { "$ref": "#/$defs/UUID" },
-        "ciphertextBase64": { "$ref": "#/$defs/Base64Standard" },
+        "ciphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
         "createdAt": { "$ref": "#/$defs/Iso8601Utc" }
       }
     },
@@ -276,21 +295,27 @@
     "ErrorResponse": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Standard JSON error envelope. Includes missingBlobIds when HTTP 409 error is missing_blob on POST /v1/changes.",
       "required": ["error", "message"],
       "properties": {
         "error": { "type": "string", "minLength": 1 },
-        "message": { "type": "string", "minLength": 1 }
+        "message": { "type": "string", "minLength": 1 },
+        "missingBlobIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BlobId" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
       }
     },
     "BookSyncRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Encrypted Book payload. Excludes local-only fields preferredTheme, autoCropMargins, prefersReflowMode.",
+      "description": "Encrypted Book payload. Excludes local-only fields preferredTheme, autoCropMargins, prefersReflowMode. Nullable fields may be omitted or explicitly null.",
       "required": [
         "schemaVersion",
         "id",
         "title",
-        "author",
         "sha256",
         "fileSizeBytes",
         "format",
@@ -302,18 +327,15 @@
         "isFavorite",
         "shelfIDs",
         "addedAt",
-        "lastOpenedAt",
         "hasThumbnail",
         "blobId",
-        "thumbnailBlobId",
         "isIntentionalDuplicate",
         "progressRevision",
         "progressBaseRevision",
         "progressUpdatedAt",
         "progressDeviceId",
         "progressDeviceName",
-        "metadataUpdatedAt",
-        "deletedAt"
+        "metadataUpdatedAt"
       ],
       "properties": {
         "schemaVersion": { "type": "integer", "const": 1 },
@@ -361,7 +383,7 @@
     "ShelfSyncRecord": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schemaVersion", "id", "name", "createdAt", "sortOrder", "updatedAt", "deletedAt"],
+      "required": ["schemaVersion", "id", "name", "createdAt", "sortOrder", "updatedAt"],
       "properties": {
         "schemaVersion": { "type": "integer", "const": 1 },
         "id": { "$ref": "#/$defs/UUID" },
@@ -382,12 +404,8 @@
         "id",
         "bookID",
         "pageIndex",
-        "excerpt",
         "createdAt",
-        "chapterProgressFraction",
-        "chapterTitle",
-        "updatedAt",
-        "deletedAt"
+        "updatedAt"
       ],
       "properties": {
         "schemaVersion": { "type": "integer", "const": 1 },
@@ -412,7 +430,7 @@
     "ReadingSessionSyncRecord": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Append-only immutable reading session record. Never tombstoned when a book is deleted.",
+      "description": "Reading session record with immutable timing fields (startedAt, endedAt, activeDurationSeconds). Never tombstoned or deleted on book deletion; bookID may be updated only when remapped by canonical offline same-sha256 book deduplication.",
       "required": [
         "schemaVersion",
         "id",
@@ -442,14 +460,13 @@
         "isEnabled",
         "isBuiltIn",
         "createdAt",
-        "updatedAt",
-        "deletedAt"
+        "updatedAt"
       ],
       "properties": {
         "schemaVersion": { "type": "integer", "const": 1 },
         "id": { "$ref": "#/$defs/UUID" },
         "name": { "type": "string", "minLength": 1 },
-        "baseURLString": { "$ref": "#/$defs/HttpsUrl" },
+        "baseURLString": { "$ref": "#/$defs/HttpsWebSourceUrl" },
         "allowedHosts": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
