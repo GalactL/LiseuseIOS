@@ -19,7 +19,7 @@ Liseuse **EPUB et PDF** minimaliste, chiffrée et 100 % locale pour **iPhone / i
 
 ## Méthode 1 — Installer le fichier `.ipa` (sideloading)
 
-Chaque mise à jour publiée sur `main` génère automatiquement un fichier `Liseuse.ipa` non signé dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest) :
+Les versions stables (`vX.Y.Z`) publient un fichier `Liseuse.ipa` non signé dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest) *(les builds de test au fil de `main` sont disponibles sur la pré-version `dev`)* :
 
 1. Téléchargez **`Liseuse.ipa`** depuis la [dernière release GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest).
 2. Installez le fichier avec votre outil de sideloading préféré :
@@ -68,7 +68,7 @@ open Liseuse.xcodeproj
 
 ### Méthode 1 — Installer depuis GitHub Releases (recommandée)
 
-Chaque mise à jour de `windows/` sur `main` publie des installateurs Windows (`.exe` NSIS et `.msi`) dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest). Téléchargez l'installateur et lancez-le.
+Les versions stables (`vX.Y.Z`) publient des installateurs Windows (`.exe` NSIS et `.msi`) dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest) *(et sur la pré-version `dev` pour les builds de test de `main`)*. Téléchargez l'installateur et lancez-le.
 
 ### Méthode 2 — Compiler en local (Windows 10/11)
 
@@ -96,3 +96,4 @@ Pour synchroniser votre bibliothèque chiffrée de bout en bout entre iOS et Win
 - **`main`** : branche principale unique réunissant iOS, Windows et le serveur de synchronisation, avec pipelines CI filtrés par dossier (build de `Liseuse.ipa`, installateurs Windows, tests et vérification Docker).
 - **`windows-simulation`** : branche séparée contenant l'ancien simulateur web iPhone de développement (`preview/`).
 - **Convention de développement** : branches courtes nommées `ios/<sujet>`, `win/<sujet>` ou `sync/<sujet>`, mergées dans `main` puis supprimées.
+- **Versioning & Releases** : versions stables SemVer unifiées (`vX.Y.Z`, iOS + Windows ensemble) publiées à la demande via le workflow **Publish Release**, plus une pré-version glissante `dev` mise à jour automatiquement à chaque push sur `main`. Le serveur de synchronisation (`sync-server/`) est versionné indépendamment selon le protocole `v1`.

@@ -1,0 +1,175 @@
+name: Publish Release (iOS + Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Type de montée de version (SemVer)
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: Version explicite X.Y.Z (utilisée uniquement si bump = custom)
+        required: false
+        type: string
+        default: ""
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare & Validate Release Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve version, sync manifests, and create tag
+        id: resolve
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "::error::Manual releases must be triggered from the main branch (got ${GITHUB_REF})."
+              exit 1
+            fi
+            BUMP="${{ inputs.bump }}"
+            CUSTOM="${{ inputs.custom_version }}"
+            if [ "${BUMP}" = "custom" ]; then
+              if [ -z "${CUSTOM}" ]; then
+                echo "::error::custom_version is required when bump=custom (format X.Y.Z)."
+                exit 1
+              fi
+              TARGET="${CUSTOM#v}"
+            else
+              TARGET="${BUMP}"
+            fi
+
+            VERSION="$(node .github/scripts/bump-version.mjs bump "${TARGET}")"
+            TAG="v${VERSION}"
+
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "::error::Tag ${TAG} already exists."
+              exit 1
+            fi
+
+            if ! git diff --quiet; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add project.yml windows/package.json windows/src-tauri/tauri.conf.json windows/src-tauri/Cargo.toml windows/src-tauri/Cargo.lock
+              git commit -m "chore(release): ${TAG}"
+              git push origin HEAD:main
+            fi
+
+            git tag -a "${TAG}" -m "Liseuse ${VERSION}"
+            git push origin "refs/tags/${TAG}"
+            SHA="$(git rev-parse HEAD)"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            node .github/scripts/bump-version.mjs check "${VERSION}"
+            SHA="${GITHUB_SHA}"
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "sha=${SHA}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Prepared release ${TAG} at commit ${SHA}"
+
+  build-ios:
+    name: Build & Test iOS (.ipa)
+    needs: [prepare]
+    uses: ./.github/workflows/ios-build.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      skip_dev_publish: true
+
+  build-windows:
+    name: Build & Test Windows (.exe / .msi)
+    needs: [prepare]
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      skip_dev_publish: true
+
+  publish-release:
+    name: Publish Unified GitHub Release
+    runs-on: ubuntu-latest
+    needs: [prepare, build-ios, build-windows]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Liseuse.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Liseuse-ipa
+          path: dist-ios
+
+      - name: Download Windows installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Liseuse-windows-installers
+          path: dist-windows
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "dist-ios/Liseuse.ipa" ]; then
+            echo "::error::Missing dist-ios/Liseuse.ipa"
+            exit 1
+          fi
+          mapfile -t WIN_ASSETS < <(find dist-windows -type f \( -name '*.exe' -o -name '*.msi' \) | sort)
+          if [ "${#WIN_ASSETS[@]}" -eq 0 ]; then
+            echo "::error::No Windows installers (.exe or .msi) found in dist-windows"
+            exit 1
+          fi
+          ASSETS=("dist-ios/Liseuse.ipa" "${WIN_ASSETS[@]}")
+          printf 'Publishing %s with assets:\n' "${TAG}"
+          printf '  - %s\n' "${ASSETS[@]}"
+
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" -R "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${TAG}" -R "${GITHUB_REPOSITORY}" --title "Liseuse ${VERSION}" --latest
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              -R "${GITHUB_REPOSITORY}" \
+              --title "Liseuse ${VERSION}" \
+              --generate-notes \
+              --target "${SHA}" \
+              --latest
+          fi
