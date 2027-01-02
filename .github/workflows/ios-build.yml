@@ -202,6 +202,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Ensure Xcode 26+ is selected
         run: |
@@ -281,6 +283,8 @@ jobs:
       - name: Build unsigned Release app for iOS
         run: |
           set -euo pipefail
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          echo "Using monotonic build number: ${BUILD_NUMBER}"
           xcodebuild build \
             -project Liseuse.xcodeproj \
             -scheme Liseuse \
@@ -289,7 +293,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -derivedDataPath build/ReleaseDerivedData \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -488,18 +492,17 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
-          MIN_OS: ${{ steps.meta.outputs.min_os }}
         run: |
           set -euo pipefail
-          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
-          NOTES="$(printf "Version %s (build %s) pour iOS %s+.\n\n- %s\n" "${VERSION}" "${BUILD_VERSION}" "${MIN_OS}" "${COMMIT_SUBJECT}")"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/Liseuse.ipa --clobber
-            gh release edit "${TAG}" --title "Liseuse ${VERSION} (build ${BUILD_VERSION})" --notes "${NOTES}" --latest
           else
-            gh release create "${TAG}" dist/Liseuse.ipa \
+            if ! gh release create "${TAG}" dist/Liseuse.ipa \
               --title "Liseuse ${VERSION} (build ${BUILD_VERSION})" \
-              --notes "${NOTES}" \
+              --generate-notes \
               --target "${GITHUB_SHA}" \
-              --latest
+              --latest; then
+              gh release view "${TAG}" >/dev/null 2>&1
+              gh release upload "${TAG}" dist/Liseuse.ipa --clobber
+            fi
           fi

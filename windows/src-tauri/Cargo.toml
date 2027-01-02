@@ -1,6 +1,6 @@
 [package]
 name = "liseuse-windows"
-version = "1.0.0"
+version = "0.2.0"
 description = "Liseuse — Lecteur PDF et EPUB chiffré de bout en bout pour Windows"
 authors = ["Liseuse"]
 edition = "2021"

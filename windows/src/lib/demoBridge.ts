@@ -768,7 +768,7 @@ export function createDemoBridge(): DemoBridgeController {
           previousChapterIndex: 0,
           previousChapterProgressFraction: 0.15,
           previousStatus: 'reading',
-          remoteDeviceName: 'iPhone de Robin',
+          remoteDeviceName: 'Mon iPhone',
           appliedRemoteRevision: 5,
         },
       ],

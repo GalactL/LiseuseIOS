@@ -1209,7 +1209,7 @@ try {
   const healthJson = await healthRes.json();
   assert.deepEqual(healthJson, { status: "ok", protocolVersion: 1 });
 
-  const deviceA = new SyncDeviceClient("iPhone de Robin", {
+  const deviceA = new SyncDeviceClient("Mon iPhone", {
     appearanceMode: "light",
     readerTheme: "papier",
     fontSizePoints: 16,
@@ -1349,7 +1349,7 @@ try {
   assert.equal(bEpubAfterJump.chapterProgressFraction, 0.5);
   assert.equal(bEpubAfterJump.status, "reading");
   assert.ok(bEpubMeta.pendingRevertState, "Expected pendingRevertState after remote jump");
-  assert.equal(bEpubMeta.pendingRevertState.remoteDeviceName, "iPhone de Robin");
+  assert.equal(bEpubMeta.pendingRevertState.remoteDeviceName, "Mon iPhone");
   assert.equal(bEpubMeta.pendingRevertState.previousChapterIndex, 1);
   assert.equal(bEpubMeta.pendingRevertState.previousStatus, "paused");
 
@@ -1407,7 +1407,7 @@ try {
   assert.equal(conflict.local.deviceName, "PC Windows");
   assert.equal(conflict.local.status, "finished");
   assert.equal(conflict.local.currentPageIndex, 1199);
-  assert.equal(conflict.remote.deviceName, "iPhone de Robin");
+  assert.equal(conflict.remote.deviceName, "Mon iPhone");
   assert.equal(conflict.remote.status, "reading");
   assert.equal(conflict.remote.currentPageIndex, 45);
   // Local position must NOT have been overwritten prior to user choice

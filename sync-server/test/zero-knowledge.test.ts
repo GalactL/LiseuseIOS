@@ -158,7 +158,7 @@ describe("zero-knowledge disk audit with golden E2EE vectors", () => {
       { label: "title UTF-8", needle: Buffer.from("Les Misérables", "utf8") },
       { label: "title ASCII fragment", needle: Buffer.from("Misérables", "utf8") },
       { label: "author UTF-8", needle: Buffer.from("Victor Hugo", "utf8") },
-      { label: "device name UTF-8", needle: Buffer.from("iPhone de Robin", "utf8") },
+      { label: "device name UTF-8", needle: Buffer.from("Mon iPhone", "utf8") },
       { label: "PDF header", needle: Buffer.from("%PDF-1.4", "utf8") },
       { label: "PDF golden marker", needle: Buffer.from("Liseuse-E2EE-Golden-Vector", "utf8") },
       {

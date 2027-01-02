@@ -495,7 +495,7 @@ describe('Active reader sync, PDF pageCount=0 clamping, PDF search highlight & t
                   previousChapterIndex: 0,
                   previousChapterProgressFraction: 0,
                   previousStatus: 'reading',
-                  remoteDeviceName: 'iPhone de Robin',
+                  remoteDeviceName: 'Mon iPhone',
                   appliedRemoteRevision: 99,
                 },
               }

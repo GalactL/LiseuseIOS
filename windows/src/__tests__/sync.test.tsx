@@ -98,13 +98,13 @@ describe('Sync Settings & Reader Sync Overlays', () => {
     render(<App />);
     await screen.findByTestId('books-grid');
 
-    // Open "Les Misérables" (EPUB with pendingRevert from iPhone de Robin)
+    // Open "Les Misérables" (EPUB with pendingRevert from Mon iPhone)
     const card = screen.getByTestId('book-card-11111111-1111-4111-8111-111111111101');
     fireEvent.click(within(card).getByRole('button', { name: /Ouvrir Les Misérables/i }));
 
     expect(await screen.findByTestId('epub-reader-view')).toBeInTheDocument();
     const revertToast = await screen.findByTestId('sync-revert-toast');
-    expect(revertToast).toHaveTextContent(/Repris depuis iPhone de Robin/i);
+    expect(revertToast).toHaveTextContent(/Repris depuis Mon iPhone/i);
 
     fireEvent.click(within(revertToast).getByRole('button', { name: /Revenir/i }));
 

@@ -140,3 +140,65 @@ jobs:
             windows/src-tauri/target/release/bundle/msi/*.msi
           retention-days: 30
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (.exe / .msi)
+    runs-on: ubuntu-latest
+    needs: [frontend-check, rust-check, build-installer]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Windows installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Liseuse-windows-installers
+          path: dist-windows
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          BUILD_VERSION="$(git rev-list --count HEAD)"
+          VERSION="$(python3 -c 'import json; print(json.load(open("windows/src-tauri/tauri.conf.json", encoding="utf-8"))["version"].strip())')"
+          TAG="v${VERSION}-b${BUILD_VERSION}"
+          {
+            echo "version=${VERSION}"
+            echo "build_version=${BUILD_VERSION}"
+            echo "tag=${TAG}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved Windows release metadata: tag=${TAG}"
+
+      - name: Publish GitHub Release with Windows installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+        run: |
+          set -euo pipefail
+          mapfile -t ASSETS < <(find dist-windows -type f \( -name '*.exe' -o -name '*.msi' \) | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "::error::No Windows installer (.exe or .msi) found in dist-windows"
+            exit 1
+          fi
+          printf 'Uploading assets:\n'
+          printf '  - %s\n' "${ASSETS[@]}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            if ! gh release create "${TAG}" "${ASSETS[@]}" \
+              --title "Liseuse ${VERSION} (build ${BUILD_VERSION})" \
+              --generate-notes \
+              --target "${GITHUB_SHA}" \
+              --latest; then
+              gh release view "${TAG}" >/dev/null 2>&1
+              gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            fi
+          fi
