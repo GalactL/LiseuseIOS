@@ -64,9 +64,35 @@ open Liseuse.xcodeproj
 
 ---
 
+## Installation sur Windows
+
+### Méthode 1 — Installer depuis GitHub Releases (recommandée)
+
+Chaque mise à jour de `windows/` sur `main` publie des installateurs Windows (`.exe` NSIS et `.msi`) dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest). Téléchargez l'installateur et lancez-le.
+
+### Méthode 2 — Compiler en local (Windows 10/11)
+
+- **Prérequis** : **Node.js 20+**, **pnpm**, **Rust** (`rustup`) et **WebView2**.
+
+```bash
+cd windows
+pnpm install
+pnpm tauri build
+```
+
+---
+
+## Serveur de synchronisation VPS (optionnel)
+
+Pour synchroniser votre bibliothèque chiffrée de bout en bout entre iOS et Windows via votre propre VPS Linux (Docker Compose + HTTPS automatique Caddy), suivez le guide dédié : [sync-server/README.md](sync-server/README.md).
+
+---
+
 ## Structure du dépôt et branches
 
 - **`Liseuse/` & `LiseuseTests/`** : application iOS 18+ et tests unitaires / captures d'écran.
 - **`windows/`** : application desktop Windows (Tauri + React + Rust).
 - **`sync-server/` & `sync-protocol/`** : serveur de synchronisation E2EE auto-hébergé et spécification/vecteurs cryptographiques partagés.
-- **`main`** : branche principale et pipelines CI/CD (build et publication de `Liseuse.ipa` sur GitHub Releases, installateurs Windows, tests et image Docker du serveur de synchronisation).
+- **`main`** : branche principale unique réunissant iOS, Windows et le serveur de synchronisation, avec pipelines CI filtrés par dossier (build de `Liseuse.ipa`, installateurs Windows, tests et vérification Docker).
+- **`windows-simulation`** : branche séparée contenant l'ancien simulateur web iPhone de développement (`preview/`).
+- **Convention de développement** : branches courtes nommées `ios/<sujet>`, `win/<sujet>` ou `sync/<sujet>`, mergées dans `main` puis supprimées.
