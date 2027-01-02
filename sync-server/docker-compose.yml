@@ -1,0 +1,61 @@
+services:
+  liseuse-sync:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: liseuse-sync
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8787
+      DATA_DIR: /data
+      TRUST_PROXY: "true"
+    volumes:
+      - liseuse_data:/data
+    expose:
+      - "8787"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8787/v1/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: liseuse-caddy
+    restart: unless-stopped
+    depends_on:
+      liseuse-sync:
+        condition: service_healthy
+    environment:
+      SYNC_DOMAIN: ${SYNC_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  liseuse_data:
+  caddy_data:
+  caddy_config:

@@ -2,6 +2,7 @@ import SwiftUI
 
 enum SettingsNavigationRoute: Hashable, Sendable {
     case authorizedSources
+    case sync
 }
 
 struct SettingsView: View {
@@ -12,9 +13,11 @@ struct SettingsView: View {
     @Environment(EyeProtectionController.self) private var eyeProtection
     @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
     @State private var fallbackReadingDisplayPrefs = ReadingDisplayPreferencesStore()
 
@@ -96,17 +99,38 @@ struct SettingsView: View {
                         .frame(height: 0)
                         .id("scroll-top-anchor")
 
-                    VStack(alignment: .leading, spacing: 24) {
-                        appearanceSection
-                        readingSection
-                        publicSourcesSection
-                        authorizedSourcesSection
-                        securitySection
+                    Group {
+                        if horizontalSizeClass == .regular {
+                            HStack(alignment: .top, spacing: 24) {
+                                VStack(alignment: .leading, spacing: 24) {
+                                    appearanceSection
+                                    readingSection
+                                }
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                                VStack(alignment: .leading, spacing: 24) {
+                                    syncSection
+                                    publicSourcesSection
+                                    authorizedSourcesSection
+                                    securitySection
+                                }
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 24) {
+                                appearanceSection
+                                readingSection
+                                syncSection
+                                publicSourcesSection
+                                authorizedSourcesSection
+                                securitySection
+                            }
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 1020 : 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -132,6 +156,10 @@ struct SettingsView: View {
             switch route {
             case .authorizedSources:
                 AuthorizedSourcesSettingsView(store: webSourcesStore)
+            case .sync:
+                if let syncStore {
+                    SyncSettingsView(syncStore: syncStore)
+                }
             }
         }
         .alert("Action impossible", isPresented: isErrorAlertPresented) {
@@ -194,11 +222,6 @@ struct SettingsView: View {
                         .tint(palette.accentFill)
                         .accessibilityHint("Remplace les surfaces translucides Liquid Glass par des fonds opaques et mats")
 
-                    Text("Remplace la transparence et les reflets Liquid Glass par des surfaces opaques mates pour un rendu plus sobre et plus fluide.")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
                     if systemReduceTransparency {
                         Text("Activé automatiquement par le réglage iOS « Réduire la transparence ».")
                             .font(.caption)
@@ -238,11 +261,6 @@ struct SettingsView: View {
                     backgroundPresetButton(preset)
                 }
             }
-
-            Text("Couleur unie appliquée en arrière-plan de l'application, adaptée aux modes Clair et Sombre.")
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -392,6 +410,63 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Section 2b: Synchronisation
+
+    private var syncStatusSummary: String {
+        guard let syncStore else {
+            return "Désactivée"
+        }
+        return syncStore.status.displayLabel
+    }
+
+    private var syncSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Synchronisation")
+
+            NavigationLink(value: SettingsNavigationRoute.sync) {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.body)
+                        .foregroundStyle(palette.accentText)
+                        .accessibilityHidden(true)
+
+                    Text("Synchronisation")
+                        .font(.body)
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+
+                    Text(syncStatusSummary)
+                        .font(.subheadline)
+                        .foregroundStyle(
+                            syncStore?.isConfigured == true
+                                ? palette.accentText
+                                : palette.textSecondary
+                        )
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(syncStore == nil)
+            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+            .accessibilityLabel("Synchronisation, \(syncStatusSummary)")
+            .accessibilityHint("Configurer votre serveur VPS chiffré de bout en bout et synchroniser vos appareils")
+
+            Text("Synchronisez votre bibliothèque, vos livres, marque-pages et statistiques entre iOS et Windows via votre propre serveur HTTPS chiffré de bout en bout.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
     // MARK: - Section 3: Sources publiques intégrées
 
     private var publicSourcesSection: some View {
@@ -461,47 +536,21 @@ struct SettingsView: View {
     // MARK: - Section 5: Sécurité et confidentialité
 
     private var securitySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("Sécurité et confidentialité")
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.shield")
+                .font(.footnote)
+                .foregroundStyle(palette.textSecondary)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 0) {
-                securitySummaryRow(
-                    icon: "lock.fill",
-                    title: "HTTPS obligatoire",
-                    detail: "Les liens HTTP non chiffrés et les adresses locales ou privées sont bloqués automatiquement."
-                )
-
-                hairlineDivider
-                    .padding(.leading, 36)
-
-                securitySummaryRow(
-                    icon: "safari",
-                    title: "Navigateur cloisonné éphémère",
-                    detail: "La navigation est limitée à vos domaines autorisés, sans cookies ni historique conservés."
-                )
-
-                hairlineDivider
-                    .padding(.leading, 36)
-
-                securitySummaryRow(
-                    icon: "lock.shield",
-                    title: "Coffre-fort local chiffré AES-GCM",
-                    detail: "Vos livres, couvertures et réglages restent chiffrés localement sur cet appareil."
-                )
-
-                hairlineDivider
-                    .padding(.leading, 36)
-
-                securitySummaryRow(
-                    icon: "hand.raised",
-                    title: "Aucune télémétrie",
-                    detail: "Aucun compte requis, aucun suivi et aucune requête réseau en arrière-plan."
-                )
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .liquidGlassSurface(.card, cornerRadius: LiquidGlassRadii.sectionCard, palette: palette)
+            Text("Bibliothèque chiffrée localement (AES-GCM), HTTPS obligatoire, navigateur sans cookies et aucune télémétrie.")
+                .font(.caption)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Sécurité et confidentialité : bibliothèque chiffrée localement (AES-GCM), HTTPS obligatoire, navigateur sans cookies et aucune télémétrie.")
     }
 
     // MARK: - Shared Helpers
@@ -519,33 +568,5 @@ struct SettingsView: View {
         Rectangle()
             .fill(palette.hairline)
             .frame(height: 0.5)
-    }
-
-    private func securitySummaryRow(
-        icon: String,
-        title: String,
-        detail: String
-    ) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(palette.accentText)
-                .frame(width: 24, alignment: .center)
-                .padding(.top, 2)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.textPrimary)
-
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 10)
-        .accessibilityElement(children: .combine)
     }
 }

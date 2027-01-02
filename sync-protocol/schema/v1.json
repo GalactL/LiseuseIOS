@@ -1,0 +1,521 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://liseuse.app/schemas/sync-protocol/v1.json",
+  "title": "Liseuse E2EE Sync Protocol v1 Schema",
+  "description": "JSON Schema (Draft 2020-12) for Liseuse Sync Protocol v1 wire payloads, encrypted entity records, pairing bundle, and conflict objects.",
+  "oneOf": [
+    { "$ref": "#/$defs/SentinelPlaintext" },
+    { "$ref": "#/$defs/PairingBundle" },
+    { "$ref": "#/$defs/HealthResponse" },
+    { "$ref": "#/$defs/VaultPutRequest" },
+    { "$ref": "#/$defs/VaultResponse" },
+    { "$ref": "#/$defs/VaultResetResponse" },
+    { "$ref": "#/$defs/ChangesPostRequest" },
+    { "$ref": "#/$defs/ChangesPostResponse" },
+    { "$ref": "#/$defs/ChangesGetResponse" },
+    { "$ref": "#/$defs/BlobPutResponse" },
+    { "$ref": "#/$defs/ErrorResponse" },
+    { "$ref": "#/$defs/BookSyncRecord" },
+    { "$ref": "#/$defs/ShelfSyncRecord" },
+    { "$ref": "#/$defs/BookmarkSyncRecord" },
+    { "$ref": "#/$defs/ReadingSessionSyncRecord" },
+    { "$ref": "#/$defs/WebSourceSyncRecord" },
+    { "$ref": "#/$defs/ProgressConflict" }
+  ],
+  "$defs": {
+    "UUID": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Lowercase canonical RFC 4122 UUID."
+    },
+    "Sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "64-character lowercase hexadecimal SHA-256 digest."
+    },
+    "BlobId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "64-character lowercase hexadecimal HMAC-SHA256 opaque blob identifier."
+    },
+    "Base64Standard": {
+      "type": "string",
+      "minLength": 4,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$",
+      "description": "Strict RFC 4648 standard Base64 string in valid 4-character quanta."
+    },
+    "Iso8601Utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
+      "description": "RFC 3339 / ISO-8601 timestamp. Canonical wire serialization is UTC with 3 fractional millisecond digits (YYYY-MM-DDTHH:MM:SS.sssZ); decoders accept with or without fractional seconds."
+    },
+    "HttpsServerUrl": {
+      "type": "string",
+      "minLength": 9,
+      "maxLength": 2048,
+      "pattern": "^https://[^\\s/@?#]+(:[0-9]{1,5})?(/[^\\s@?#]*)?$",
+      "description": "Strict HTTPS sync server base URL forbidding '@', '?', and '#' (no embedded credentials, query string, or fragment)."
+    },
+    "HttpsWebSourceUrl": {
+      "type": "string",
+      "minLength": 9,
+      "maxLength": 2048,
+      "pattern": "^https://[^\\s/@?#]+(:[0-9]{1,5})?(/[^\\s?#]*)?(\\?[^\\s#]*)?$",
+      "description": "HTTPS WebSource URL allowing query strings ('?') while forbidding embedded credentials and fragments ('#')."
+    },
+    "EntityType": {
+      "type": "string",
+      "enum": ["book", "shelf", "bookmark", "reading_session", "web_source"]
+    },
+    "BookFormat": {
+      "type": "string",
+      "enum": ["pdf", "epub"]
+    },
+    "ReadingStatus": {
+      "type": "string",
+      "enum": ["toRead", "reading", "paused", "finished"]
+    },
+    "SentinelPlaintext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "magic"],
+      "properties": {
+        "v": { "type": "integer", "const": 1 },
+        "magic": { "type": "string", "const": "liseuse-sync-vault-v1" }
+      }
+    },
+    "PairingBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "serverUrl", "accessToken", "syncSecretKey"],
+      "properties": {
+        "v": { "type": "integer", "const": 1 },
+        "serverUrl": { "$ref": "#/$defs/HttpsServerUrl" },
+        "accessToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$"
+        },
+        "syncSecretKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "KdfParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "iterations", "dkLen"],
+      "properties": {
+        "algorithm": { "type": "string", "const": "pbkdf2-hmac-sha256" },
+        "iterations": { "type": "integer", "minimum": 600000, "maximum": 10000000 },
+        "dkLen": { "type": "integer", "const": 32 }
+      }
+    },
+    "HealthResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "protocolVersion"],
+      "properties": {
+        "status": { "type": "string", "const": "ok" },
+        "protocolVersion": { "type": "integer", "const": 1 }
+      }
+    },
+    "VaultPutRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "vaultId",
+        "vaultSaltBase64",
+        "kdf",
+        "sentinelCiphertextBase64"
+      ],
+      "properties": {
+        "protocolVersion": { "type": "integer", "const": 1 },
+        "vaultId": { "$ref": "#/$defs/UUID" },
+        "vaultSaltBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 44,
+          "maxLength": 44
+        },
+        "kdf": { "$ref": "#/$defs/KdfParams" },
+        "sentinelCiphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        }
+      }
+    },
+    "VaultResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "vaultId",
+        "vaultSaltBase64",
+        "kdf",
+        "sentinelCiphertextBase64",
+        "createdAt"
+      ],
+      "properties": {
+        "protocolVersion": { "type": "integer", "const": 1 },
+        "vaultId": { "$ref": "#/$defs/UUID" },
+        "vaultSaltBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 44,
+          "maxLength": 44
+        },
+        "kdf": { "$ref": "#/$defs/KdfParams" },
+        "sentinelCiphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
+        "createdAt": { "$ref": "#/$defs/Iso8601Utc" }
+      }
+    },
+    "VaultResetResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reset"],
+      "properties": {
+        "reset": { "type": "boolean", "const": true }
+      }
+    },
+    "ChangeUploadItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["changeId", "deviceId", "entityType", "entityId", "ciphertextBase64"],
+      "properties": {
+        "changeId": { "$ref": "#/$defs/UUID" },
+        "deviceId": { "$ref": "#/$defs/UUID" },
+        "entityType": { "$ref": "#/$defs/EntityType" },
+        "entityId": { "$ref": "#/$defs/UUID" },
+        "ciphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
+        "blobRefsAdd": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BlobId" },
+          "uniqueItems": true,
+          "default": []
+        },
+        "blobRefsRemove": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BlobId" },
+          "uniqueItems": true,
+          "default": []
+        }
+      }
+    },
+    "ChangesPostRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["changes"],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/ChangeUploadItem" }
+        }
+      }
+    },
+    "ChangeAcceptedItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["changeId", "seq"],
+      "properties": {
+        "changeId": { "$ref": "#/$defs/UUID" },
+        "seq": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ChangesPostResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "latestSeq"],
+      "properties": {
+        "accepted": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangeAcceptedItem" }
+        },
+        "latestSeq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ChangeLogItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "changeId",
+        "deviceId",
+        "entityType",
+        "entityId",
+        "ciphertextBase64",
+        "createdAt"
+      ],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "changeId": { "$ref": "#/$defs/UUID" },
+        "deviceId": { "$ref": "#/$defs/UUID" },
+        "entityType": { "$ref": "#/$defs/EntityType" },
+        "entityId": { "$ref": "#/$defs/UUID" },
+        "ciphertextBase64": {
+          "$ref": "#/$defs/Base64Standard",
+          "minLength": 40
+        },
+        "createdAt": { "$ref": "#/$defs/Iso8601Utc" }
+      }
+    },
+    "ChangesGetResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["changes", "latestSeq", "hasMore"],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangeLogItem" }
+        },
+        "latestSeq": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" }
+      }
+    },
+    "BlobPutResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "sizeBytes", "ciphertextSha256"],
+      "properties": {
+        "blobId": { "$ref": "#/$defs/BlobId" },
+        "sizeBytes": { "type": "integer", "minimum": 28 },
+        "ciphertextSha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Standard JSON error envelope. Includes missingBlobIds when HTTP 409 error is missing_blob on POST /v1/changes.",
+      "required": ["error", "message"],
+      "properties": {
+        "error": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "missingBlobIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BlobId" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "BookSyncRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Encrypted Book payload. Excludes local-only fields preferredTheme, autoCropMargins, prefersReflowMode. Nullable fields may be omitted or explicitly null.",
+      "required": [
+        "schemaVersion",
+        "id",
+        "title",
+        "sha256",
+        "fileSizeBytes",
+        "format",
+        "pageCount",
+        "currentPageIndex",
+        "currentChapterIndex",
+        "chapterProgressFraction",
+        "status",
+        "isFavorite",
+        "shelfIDs",
+        "addedAt",
+        "hasThumbnail",
+        "blobId",
+        "isIntentionalDuplicate",
+        "progressRevision",
+        "progressBaseRevision",
+        "progressUpdatedAt",
+        "progressDeviceId",
+        "progressDeviceName",
+        "metadataUpdatedAt"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "id": { "$ref": "#/$defs/UUID" },
+        "title": { "type": "string", "minLength": 1 },
+        "author": { "type": ["string", "null"] },
+        "sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "fileSizeBytes": { "type": "integer", "minimum": 0 },
+        "format": { "$ref": "#/$defs/BookFormat" },
+        "pageCount": { "type": "integer", "minimum": 0 },
+        "currentPageIndex": { "type": "integer", "minimum": 0 },
+        "currentChapterIndex": { "type": "integer", "minimum": 0 },
+        "chapterProgressFraction": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "status": { "$ref": "#/$defs/ReadingStatus" },
+        "isFavorite": { "type": "boolean" },
+        "shelfIDs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/UUID" },
+          "uniqueItems": true
+        },
+        "addedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "lastOpenedAt": {
+          "oneOf": [{ "$ref": "#/$defs/Iso8601Utc" }, { "type": "null" }]
+        },
+        "hasThumbnail": { "type": "boolean" },
+        "blobId": { "$ref": "#/$defs/BlobId" },
+        "thumbnailBlobId": {
+          "oneOf": [{ "$ref": "#/$defs/BlobId" }, { "type": "null" }]
+        },
+        "isIntentionalDuplicate": { "type": "boolean" },
+        "progressRevision": { "type": "integer", "minimum": 0 },
+        "progressBaseRevision": { "type": "integer", "minimum": 0 },
+        "progressUpdatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "progressDeviceId": { "$ref": "#/$defs/UUID" },
+        "progressDeviceName": { "type": "string", "minLength": 1 },
+        "metadataUpdatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "deletedAt": {
+          "oneOf": [{ "$ref": "#/$defs/Iso8601Utc" }, { "type": "null" }]
+        },
+        "mergedIntoBookId": {
+          "oneOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }]
+        }
+      }
+    },
+    "ShelfSyncRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "id", "name", "createdAt", "sortOrder", "updatedAt"],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "id": { "$ref": "#/$defs/UUID" },
+        "name": { "type": "string", "minLength": 1 },
+        "createdAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "deletedAt": {
+          "oneOf": [{ "$ref": "#/$defs/Iso8601Utc" }, { "type": "null" }]
+        }
+      }
+    },
+    "BookmarkSyncRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "id",
+        "bookID",
+        "pageIndex",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "id": { "$ref": "#/$defs/UUID" },
+        "bookID": { "$ref": "#/$defs/UUID" },
+        "pageIndex": { "type": "integer", "minimum": 0 },
+        "excerpt": { "type": ["string", "null"] },
+        "createdAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "chapterProgressFraction": {
+          "oneOf": [
+            { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            { "type": "null" }
+          ]
+        },
+        "chapterTitle": { "type": ["string", "null"] },
+        "updatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "deletedAt": {
+          "oneOf": [{ "$ref": "#/$defs/Iso8601Utc" }, { "type": "null" }]
+        }
+      }
+    },
+    "ReadingSessionSyncRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Reading session record with immutable timing fields (startedAt, endedAt, activeDurationSeconds). Never tombstoned or deleted on book deletion; bookID may be updated only when remapped by canonical offline same-sha256 book deduplication.",
+      "required": [
+        "schemaVersion",
+        "id",
+        "bookID",
+        "startedAt",
+        "endedAt",
+        "activeDurationSeconds"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "id": { "$ref": "#/$defs/UUID" },
+        "bookID": { "$ref": "#/$defs/UUID" },
+        "startedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "endedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "activeDurationSeconds": { "type": "number", "minimum": 0 }
+      }
+    },
+    "WebSourceSyncRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "id",
+        "name",
+        "baseURLString",
+        "allowedHosts",
+        "isEnabled",
+        "isBuiltIn",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "id": { "$ref": "#/$defs/UUID" },
+        "name": { "type": "string", "minLength": 1 },
+        "baseURLString": { "$ref": "#/$defs/HttpsWebSourceUrl" },
+        "allowedHosts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "isEnabled": { "type": "boolean" },
+        "isBuiltIn": { "type": "boolean" },
+        "createdAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "updatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "deletedAt": {
+          "oneOf": [{ "$ref": "#/$defs/Iso8601Utc" }, { "type": "null" }]
+        }
+      }
+    },
+    "ProgressSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currentPageIndex",
+        "currentChapterIndex",
+        "chapterProgressFraction",
+        "progressPercent",
+        "status",
+        "deviceId",
+        "deviceName",
+        "updatedAt",
+        "revision"
+      ],
+      "properties": {
+        "currentPageIndex": { "type": "integer", "minimum": 0 },
+        "currentChapterIndex": { "type": "integer", "minimum": 0 },
+        "chapterProgressFraction": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "progressPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "status": { "$ref": "#/$defs/ReadingStatus" },
+        "deviceId": { "$ref": "#/$defs/UUID" },
+        "deviceName": { "type": "string", "minLength": 1 },
+        "updatedAt": { "$ref": "#/$defs/Iso8601Utc" },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ProgressConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Local conflict record created on true offline progress divergence.",
+      "required": ["bookId", "local", "remote"],
+      "properties": {
+        "bookId": { "$ref": "#/$defs/UUID" },
+        "local": { "$ref": "#/$defs/ProgressSnapshot" },
+        "remote": { "$ref": "#/$defs/ProgressSnapshot" }
+      }
+    }
+  }
+}

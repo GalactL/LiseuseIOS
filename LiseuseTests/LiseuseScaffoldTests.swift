@@ -110,7 +110,7 @@ final class LiseuseScaffoldTests: XCTestCase {
                 includingPropertiesForKeys: nil
             )
             let appExtensions = contents.filter { $0.pathExtension.lowercased() == "appex" }
-            XCTAssertTrue(appExtensions.isEmpty, "Single-target AltStore app must not embed .appex extensions")
+            XCTAssertTrue(appExtensions.isEmpty, "Single-target iOS app must not embed .appex extensions")
         }
     }
 }

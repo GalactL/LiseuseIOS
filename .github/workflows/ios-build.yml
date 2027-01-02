@@ -1,22 +1,34 @@
-name: Build iOS AltStore (.ipa)
+name: Build iOS (.ipa)
 
 on:
   push:
     branches:
       - main
+    paths:
+      - 'Liseuse/**'
+      - 'LiseuseTests/**'
+      - 'project.yml'
+      - 'sync-protocol/**'
+      - '.github/workflows/ios-build.yml'
   pull_request:
+    paths:
+      - 'Liseuse/**'
+      - 'LiseuseTests/**'
+      - 'project.yml'
+      - 'sync-protocol/**'
+      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-altstore-${{ github.ref }}
+  group: ios-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: Test Simulator & Build Unsigned AltStore IPA
+  unit-tests:
+    name: Run iOS Unit Tests
     runs-on: macos-26
     permissions:
       contents: read
@@ -95,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
           xcodegen generate --spec project.yml
           if [ ! -d "Liseuse.xcodeproj" ] || [ ! -f "Liseuse.xcodeproj/project.pbxproj" ]; then
@@ -169,12 +181,102 @@ jobs:
       - name: Run unit tests on iOS Simulator
         run: |
           set -euo pipefail
+          xcrun simctl boot "${SIMULATOR_UDID}" >/dev/null 2>&1 || true
           xcodebuild test \
             -project Liseuse.xcodeproj \
             -scheme Liseuse \
             -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
             -derivedDataPath build/TestDerivedData \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO
+
+  build-ipa:
+    name: Build & Verify Unsigned IPA
+    runs-on: macos-26
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Xcode 26+ is selected
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob
+          import plistlib
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def parse_xcode_version(text: str):
+              match = re.search(r"Xcode\s+(\d+(?:\.\d+)*)", text)
+              if not match:
+                  return ()
+              return tuple(int(part) for part in match.group(1).split("."))
+
+          current = subprocess.run(
+              ["xcodebuild", "-version"],
+              capture_output=True,
+              text=True,
+          )
+          current_ver = parse_xcode_version(current.stdout) if current.returncode == 0 else ()
+
+          candidates = []
+          discovered = []
+          for app_str in sorted(glob.glob("/Applications/Xcode*.app")):
+              app_path = Path(app_str)
+              plist_path = app_path / "Contents" / "Info.plist"
+              ver = ()
+              if plist_path.is_file():
+                  try:
+                      with plist_path.open("rb") as f:
+                          info = plistlib.load(f)
+                      short_ver = str(info.get("CFBundleShortVersionString", "")).strip()
+                      if short_ver:
+                          ver = tuple(int(part) for part in re.findall(r"\d+", short_ver))
+                  except Exception:
+                      ver = ()
+              discovered.append((app_str, ver))
+              if ver and ver[0] >= 26:
+                  candidates.append((ver, app_str))
+
+          if candidates:
+              candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+              selected_ver, selected_app = candidates[0]
+              if not current_ver or current_ver[0] < 26 or selected_ver > current_ver:
+                  dev_dir = f"{selected_app}/Contents/Developer"
+                  version_str = ".".join(str(part) for part in selected_ver)
+                  print(f"Switching Xcode to {selected_app} (version {version_str})")
+                  subprocess.run(["sudo", "xcode-select", "-s", dev_dir], check=True)
+          elif not current_ver or current_ver[0] < 26:
+              print(
+                  "ERROR: No Xcode 26+ installation found on runner. "
+                  f"Current: {current.stdout.strip()!r}. "
+                  f"Available /Applications/Xcode*.app: {discovered}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          subprocess.run(["xcodebuild", "-version"], check=True)
+          PY
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+          if [ ! -d "Liseuse.xcodeproj" ] || [ ! -f "Liseuse.xcodeproj/project.pbxproj" ]; then
+            echo "::error::Liseuse.xcodeproj was not generated cleanly by XcodeGen."
+            exit 1
+          fi
 
       - name: Build unsigned Release app for iOS
         run: |
@@ -186,13 +288,14 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath build/ReleaseDerivedData \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO
 
-      - name: Package unsigned Liseuse.ipa for AltStore Classic
+      - name: Package unsigned Liseuse.ipa
         run: |
           set -euo pipefail
           APP_PATH="build/ReleaseDerivedData/Build/Products/Release-iphoneos/Liseuse.app"
@@ -209,7 +312,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify AltStore Classic .ipa compliance
+      - name: Verify iOS .ipa compliance
         run: |
           set -euo pipefail
           VERIFY_DIR="$(mktemp -d)"
@@ -291,11 +394,11 @@ jobs:
 
           plugins_dir = app_dir / "PlugIns"
           assert not plugins_dir.exists(), (
-              f"AltStore Classic compliance failure: PlugIns directory must not exist ({plugins_dir})"
+              f"Single-target sideloading compliance failure: PlugIns directory must not exist ({plugins_dir})"
           )
           appex_dirs = [p for p in app_dir.rglob("*.appex") if p.is_dir()]
           assert not appex_dirs, (
-              f"AltStore Classic compliance failure: found .appex bundles: {appex_dirs}"
+              f"Single-target sideloading compliance failure: found .appex bundles: {appex_dirs}"
           )
 
           all_ipa_paths = [p.relative_to(verify_dir).as_posix() for p in verify_dir.rglob("*")]
@@ -310,7 +413,7 @@ jobs:
           )
 
           print(
-              f"AltStore Classic .ipa compliance verification passed "
+              f"iOS .ipa compliance verification passed "
               f"(version={short_ver}, build={build_ver}, minOS={min_os_version})."
           )
           PY
@@ -323,10 +426,10 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  publish-altstore:
-    name: Publish GitHub Release & AltStore Source
+  publish-release:
+    name: Publish GitHub Release (.ipa)
     runs-on: ubuntu-latest
-    needs: build-and-test
+    needs: [unit-tests, build-ipa]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -399,146 +502,4 @@ jobs:
               --notes "${NOTES}" \
               --target "${GITHUB_SHA}" \
               --latest
-          fi
-
-      - name: Update altstore-source.json on altstore branch
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
-          BUNDLE_ID: ${{ steps.meta.outputs.bundle_id }}
-          MIN_OS: ${{ steps.meta.outputs.min_os }}
-          SIZE: ${{ steps.meta.outputs.size }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          DATE_ISO: ${{ steps.meta.outputs.date_iso }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
-          ICON_SRC="Liseuse/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
-          if [ ! -f "${ICON_SRC}" ]; then
-            echo "::error::Missing app icon at ${ICON_SRC}"
-            exit 1
-          fi
-
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "${WORK_DIR}"' EXIT
-          cp "${ICON_SRC}" "${WORK_DIR}/icon.png"
-
-          if git ls-remote --exit-code --heads origin altstore >/dev/null 2>&1; then
-            git fetch origin altstore
-            git show origin/altstore:altstore-source.json > "${WORK_DIR}/existing.json" 2>/dev/null || true
-          fi
-
-          WORK_DIR="${WORK_DIR}" COMMIT_SUBJECT="${COMMIT_SUBJECT}" python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          work_dir = Path(os.environ["WORK_DIR"])
-          repo = os.environ["REPO"]
-          version = os.environ["VERSION"]
-          build_version = os.environ["BUILD_VERSION"]
-          bundle_id = os.environ["BUNDLE_ID"]
-          min_os = os.environ["MIN_OS"]
-          size = int(os.environ["SIZE"])
-          tag = os.environ["TAG"]
-          date_iso = os.environ["DATE_ISO"]
-          commit_subject = os.environ["COMMIT_SUBJECT"].strip()
-
-          icon_url = f"https://raw.githubusercontent.com/{repo}/altstore/icon.png"
-          source_url = f"https://raw.githubusercontent.com/{repo}/altstore/altstore-source.json"
-          download_url = f"https://github.com/{repo}/releases/download/{tag}/Liseuse.ipa"
-
-          new_entry = {
-              "version": version,
-              "buildVersion": build_version,
-              "date": date_iso,
-              "localizedDescription": f"Version {version} (build {build_version}) — {commit_subject}",
-              "downloadURL": download_url,
-              "size": size,
-              "minOSVersion": min_os,
-          }
-
-          prior_versions = []
-          existing_path = work_dir / "existing.json"
-          if existing_path.is_file():
-              try:
-                  existing = json.loads(existing_path.read_text(encoding="utf-8"))
-                  apps = existing.get("apps", [])
-                  if apps and isinstance(apps[0], dict):
-                      prior_versions = [
-                          v for v in apps[0].get("versions", [])
-                          if isinstance(v, dict)
-                          and not (
-                              str(v.get("version")) == version
-                              and str(v.get("buildVersion")) == build_version
-                          )
-                      ]
-              except Exception:
-                  prior_versions = []
-
-          versions = [new_entry] + prior_versions[:19]
-
-          source = {
-              "name": "Liseuse",
-              "identifier": f"{bundle_id}.source",
-              "subtitle": "Liseuse PDF minimaliste et 100 % locale pour iOS.",
-              "description": "Source AltStore Classic officielle pour installer et mettre à jour Liseuse sur iPhone et iPad (iOS 18.0+).",
-              "iconURL": icon_url,
-              "website": f"https://github.com/{repo}",
-              "sourceURL": source_url,
-              "tintColor": "#1C1B18",
-              "featuredApps": [bundle_id],
-              "apps": [
-                  {
-                      "name": "Liseuse",
-                      "bundleIdentifier": bundle_id,
-                      "developerName": "GalactL",
-                      "subtitle": "Liseuse PDF sobre et 100 % locale",
-                      "localizedDescription": (
-                          "Liseuse transforme vos documents PDF en une expérience de lecture sobre, "
-                          "100 % locale et sans aucune télémétrie, optimisée pour AltStore Classic "
-                          "(cible unique, 1 seul App ID)."
-                      ),
-                      "iconURL": icon_url,
-                      "tintColor": "#1C1B18",
-                      "category": "lifestyle",
-                      "screenshots": [],
-                      "versions": versions,
-                      "appPermissions": {
-                          "entitlements": [],
-                          "privacy": {},
-                      },
-                  }
-              ],
-              "news": [],
-          }
-
-          out_path = work_dir / "altstore-source.json"
-          out_path.write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          parsed = json.loads(out_path.read_text(encoding="utf-8"))
-          assert parsed["apps"][0]["bundleIdentifier"] == bundle_id
-          assert parsed["apps"][0]["versions"][0]["downloadURL"] == download_url
-          assert parsed["apps"][0]["versions"][0]["size"] == size
-          print(f"Generated valid altstore-source.json ({len(versions)} version(s)).")
-          PY
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if git ls-remote --exit-code --heads origin altstore >/dev/null 2>&1; then
-            git checkout -B altstore origin/altstore
-          else
-            git checkout --orphan altstore
-            git rm -rf . >/dev/null 2>&1 || true
-          fi
-
-          cp "${WORK_DIR}/altstore-source.json" ./altstore-source.json
-          cp "${WORK_DIR}/icon.png" ./icon.png
-          git add altstore-source.json icon.png
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(altstore): publish Liseuse ${VERSION} (build ${BUILD_VERSION})"
-            git push origin altstore
-          else
-            echo "altstore-source.json already up to date."
           fi

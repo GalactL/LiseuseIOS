@@ -7,11 +7,36 @@ DerivedData/
 build/
 .build/
 dist/
+dist-test/
 *.ipa
 
 # Xcode user state
 *.xcuserstate
 xcuserdata/
+
+# Node, Vite, TypeScript & test artifacts (Windows app & VPS sync server)
+node_modules/
+.vite/
+coverage/
+*.tsbuildinfo
+*.local
+
+# Rust & Tauri build outputs
+target/
+windows/src-tauri/gen/
+*.msi
+*.nsis.zip
+
+# Environment secrets & local runtime data
+.env
+.env.*
+!.env.example
+sync-server/data/
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
 
 # Local AI / agent tooling & internal documentation
 .gearbox/
@@ -20,6 +45,12 @@ xcuserdata/
 .claude/
 docs/
 
-# macOS & editor noise
+# macOS, Windows & editor noise
 .DS_Store
+Thumbs.db
+Desktop.ini
 *.swp
+*.swo
+*~
+.vscode/
+.idea/

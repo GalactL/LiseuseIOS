@@ -151,9 +151,9 @@ final class LiseuseScreenshotTests: XCTestCase {
             description: "Barre de navigation Sources"
         )
         waitForElement(
-            app.staticTexts["Import par lien HTTPS direct"],
+            app.staticTexts["Import par lien HTTPS"],
             timeout: 10,
-            description: "Carte Import par lien HTTPS direct"
+            description: "Carte Import par lien HTTPS"
         )
         pause(0.6)
         captureScreenshot(named: "09-sources.png")

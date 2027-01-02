@@ -36,6 +36,8 @@ struct EPUBReaderView: View {
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
     @State private var hasEnteredIdleTimer: Bool = false
+    @State private var periodicSyncTask: Task<Void, Never>? = nil
+    @State private var remoteJumpToastDismissTask: Task<Void, Never>? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -47,6 +49,7 @@ struct EPUBReaderView: View {
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
     @Environment(ReaderIdleTimerController.self) private var idleTimer: ReaderIdleTimerController?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
 
     init(book: Book, store: LibraryStore) {
         self.store = store
@@ -283,6 +286,45 @@ struct EPUBReaderView: View {
                         .allowsHitTesting(!isHUDScrubbing)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
+
+                    if let conflict = store.readingConflicts[readerState.bookID],
+                       readerState.session != nil,
+                       readerState.errorMessage == nil {
+                        VStack {
+                            SyncProgressConflictBanner(
+                                conflict: conflict,
+                                bookFormat: .epub,
+                                glass: glass,
+                                onChooseLocal: {
+                                    resolveSyncConflict(chooseRemote: false)
+                                },
+                                onChooseRemote: {
+                                    resolveSyncConflict(chooseRemote: true)
+                                }
+                            )
+                            .padding(.top, readerState.isHUDVisible ? 74 : 18)
+                            Spacer(minLength: 0)
+                        }
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    } else if let pendingRevert = store.pendingRemoteJumpReverts[readerState.bookID],
+                              readerState.session != nil,
+                              readerState.errorMessage == nil {
+                        VStack {
+                            SyncRemoteJumpRevertToast(
+                                revert: pendingRevert,
+                                glass: glass,
+                                onRevert: {
+                                    revertSyncRemoteJump()
+                                },
+                                onDismiss: {
+                                    dismissSyncRemoteJumpToast()
+                                }
+                            )
+                            .padding(.top, readerState.isHUDVisible ? 74 : 18)
+                            Spacer(minLength: 0)
+                        }
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    }
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: readerState.isAdjustingBrightness)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isPinchPillVisible)
@@ -453,6 +495,25 @@ struct EPUBReaderView: View {
                 activeIdleTimer.registerActivity()
             }
         }
+        .onChange(of: store.pendingRemoteJumpReverts[readerState.bookID]) { _, newRevert in
+            guard !isDismissing else {
+                return
+            }
+            guard newRevert != nil else {
+                remoteJumpToastDismissTask?.cancel()
+                remoteJumpToastDismissTask = nil
+                return
+            }
+            if let updatedBook = store.books.first(where: { $0.id == readerState.bookID }) {
+                readerState.goToChapter(
+                    updatedBook.currentChapterIndex,
+                    progressFraction: updatedBook.chapterProgressFraction,
+                    startAtEnd: false,
+                    persist: false
+                )
+            }
+            scheduleRemoteJumpToastAutoDismissIfNeeded()
+        }
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
@@ -468,12 +529,18 @@ struct EPUBReaderView: View {
             }
             readerState.openAsync()
             sessionTracker.start()
+            startPeriodicReaderSyncIfNeeded()
+            scheduleRemoteJumpToastAutoDismissIfNeeded()
             if readerState.session != nil {
                 maybeShowDoubleTapHint()
             }
         }
         .onDisappear {
             isDismissing = true
+            periodicSyncTask?.cancel()
+            periodicSyncTask = nil
+            remoteJumpToastDismissTask?.cancel()
+            remoteJumpToastDismissTask = nil
             exitOrientationLockIfNeeded()
             exitIdleTimerIfNeeded()
             endBrightnessDragAdjustment()
@@ -487,6 +554,7 @@ struct EPUBReaderView: View {
                 sessionTracker.stopAndFlush()
                 readerState.closeSession()
                 store.flushPendingReadingStateSaves()
+                syncStore?.triggerAutomaticSync()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -974,6 +1042,10 @@ struct EPUBReaderView: View {
 
     private func closeReader() {
         isDismissing = true
+        periodicSyncTask?.cancel()
+        periodicSyncTask = nil
+        remoteJumpToastDismissTask?.cancel()
+        remoteJumpToastDismissTask = nil
         exitOrientationLockIfNeeded()
         exitIdleTimerIfNeeded()
         endBrightnessDragAdjustment()
@@ -989,8 +1061,82 @@ struct EPUBReaderView: View {
         readerState.closeSession()
         if !readerState.didDeleteCurrentBook {
             store.flushPendingReadingStateSaves()
+            syncStore?.triggerAutomaticSync()
         }
         dismiss()
+    }
+
+    private func startPeriodicReaderSyncIfNeeded() {
+        periodicSyncTask?.cancel()
+        guard let syncStore, syncStore.isConfigured else {
+            return
+        }
+        periodicSyncTask = Task { @MainActor in
+            let intervalNanos = UInt64(SyncStore.defaultPeriodicReaderSyncIntervalSeconds * 1_000_000_000)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: intervalNanos)
+                guard !Task.isCancelled, !isDismissing, scenePhase == .active else {
+                    continue
+                }
+                store.flushPendingReadingStateSaves()
+                await syncStore.syncNow()
+            }
+        }
+    }
+
+    private func scheduleRemoteJumpToastAutoDismissIfNeeded() {
+        remoteJumpToastDismissTask?.cancel()
+        guard store.pendingRemoteJumpReverts[readerState.bookID] != nil else {
+            return
+        }
+        remoteJumpToastDismissTask = Task { @MainActor in
+            let nanos: UInt64 = UIAccessibility.isVoiceOverRunning ? 12_000_000_000 : 8_000_000_000
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else {
+                return
+            }
+            dismissSyncRemoteJumpToast()
+        }
+    }
+
+    private func revertSyncRemoteJump() {
+        remoteJumpToastDismissTask?.cancel()
+        remoteJumpToastDismissTask = nil
+        registerUserActivity()
+        if let updatedBook = syncStore?.revertRemoteJump(for: readerState.bookID) {
+            readerState.goToChapter(
+                updatedBook.currentChapterIndex,
+                progressFraction: updatedBook.chapterProgressFraction,
+                startAtEnd: false,
+                persist: false
+            )
+        } else {
+            store.pendingRemoteJumpReverts.removeValue(forKey: readerState.bookID)
+        }
+    }
+
+    private func dismissSyncRemoteJumpToast() {
+        remoteJumpToastDismissTask?.cancel()
+        remoteJumpToastDismissTask = nil
+        if let syncStore {
+            syncStore.dismissRemoteJumpRevert(for: readerState.bookID)
+        } else {
+            store.pendingRemoteJumpReverts.removeValue(forKey: readerState.bookID)
+        }
+    }
+
+    private func resolveSyncConflict(chooseRemote: Bool) {
+        registerUserActivity()
+        if let updatedBook = syncStore?.resolveConflict(for: readerState.bookID, chooseRemote: chooseRemote) {
+            readerState.goToChapter(
+                updatedBook.currentChapterIndex,
+                progressFraction: updatedBook.chapterProgressFraction,
+                startAtEnd: false,
+                persist: false
+            )
+        } else {
+            store.readingConflicts.removeValue(forKey: readerState.bookID)
+        }
     }
 
     private func activeScreen() -> UIScreen? {

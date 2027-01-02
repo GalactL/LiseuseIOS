@@ -27,11 +27,15 @@ struct StatisticsView: View {
     private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var bookToOpen: Book? = nil
+    @State private var offlineEvictedAlertMessage: String? = nil
+    @State private var onDemandDownloadingBookID: UUID? = nil
     @State private var hasFrozenLibraryForReader: Bool = false
     @State private var cachedSummary: ReadingStatisticsSummary? = nil
     @State private var existingBookIDs: Set<UUID> = []
@@ -152,6 +156,58 @@ struct StatisticsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             refreshSummary()
         }
+        .alert(
+            "Livre non téléchargé",
+            isPresented: Binding(
+                get: { offlineEvictedAlertMessage != nil },
+                set: { if !$0 { offlineEvictedAlertMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                offlineEvictedAlertMessage = nil
+            }
+        } message: {
+            Text(offlineEvictedAlertMessage ?? SyncStore.offlineEvictedBookMessage)
+        }
+    }
+
+    private func openBookFromStatistics(_ book: Book) {
+        if store.isBookEvicted(book.id) {
+            guard onDemandDownloadingBookID == nil else {
+                return
+            }
+            guard let syncStore, syncStore.isConfigured else {
+                offlineEvictedAlertMessage = SyncStore.offlineEvictedBookMessage
+                return
+            }
+            onDemandDownloadingBookID = book.id
+            Task {
+                defer { onDemandDownloadingBookID = nil }
+                do {
+                    try await syncStore.downloadEvictedBookOnDemand(book)
+                    guard let refreshedBook = store.books.first(where: { $0.id == book.id }) else {
+                        refreshSummary()
+                        return
+                    }
+                    if let onOpenBook {
+                        onOpenBook(refreshedBook)
+                    } else {
+                        store.markBookOpened(id: refreshedBook.id)
+                        bookToOpen = store.books.first(where: { $0.id == refreshedBook.id }) ?? refreshedBook
+                    }
+                } catch {
+                    offlineEvictedAlertMessage = SyncStore.offlineEvictedBookMessage
+                }
+            }
+            return
+        }
+
+        if let onOpenBook {
+            onOpenBook(book)
+        } else {
+            store.markBookOpened(id: book.id)
+            bookToOpen = store.books.first(where: { $0.id == book.id }) ?? book
+        }
     }
 
     @ViewBuilder
@@ -200,7 +256,7 @@ struct StatisticsView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 960 : 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -248,7 +304,7 @@ struct StatisticsView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 960 : 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -274,7 +330,11 @@ struct StatisticsView: View {
                 .textCase(.uppercase)
                 .padding(.horizontal, 4)
 
-            LazyVGrid(columns: metricColumns, spacing: 12) {
+            let columns: [GridItem] = horizontalSizeClass == .regular
+                ? Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
+                : metricColumns
+
+            LazyVGrid(columns: columns, spacing: 12) {
                 metricCard(
                     title: "Aujourd'hui",
                     value: ReadingDurationFormatter.format(summary.todayDurationSeconds),
@@ -287,6 +347,15 @@ struct StatisticsView: View {
                     value: ReadingDurationFormatter.format(summary.thisWeekDurationSeconds),
                     caption: "cumul hebdomadaire",
                     systemImage: "calendar"
+                )
+
+                metricCard(
+                    title: "Total",
+                    value: ReadingDurationFormatter.format(summary.totalDurationSeconds),
+                    caption: summary.totalSessionCount == 1
+                        ? "1 séance"
+                        : "\(summary.totalSessionCount) séances",
+                    systemImage: "book"
                 )
 
                 metricCard(
@@ -367,24 +436,37 @@ struct StatisticsView: View {
                     let ratio = min(max(stat.totalDurationSeconds / maxDuration, 0.04), 1.0)
 
                     if isExistingBook {
+                        let isEvicted = store.isBookEvicted(stat.bookID)
+                        let isDownloading = onDemandDownloadingBookID == stat.bookID
                         Button {
                             guard let matchingBook = store.books.first(where: { $0.id == stat.bookID }) else {
                                 refreshSummary()
                                 return
                             }
-                            if let onOpenBook {
-                                onOpenBook(matchingBook)
-                            } else {
-                                store.markBookOpened(id: matchingBook.id)
-                                bookToOpen = store.books.first(where: { $0.id == matchingBook.id }) ?? matchingBook
-                            }
+                            openBookFromStatistics(matchingBook)
                         } label: {
-                            bookStatRow(stat: stat, ratio: ratio, isInteractive: true)
+                            bookStatRow(
+                                stat: stat,
+                                ratio: ratio,
+                                isInteractive: true,
+                                isEvicted: isEvicted,
+                                isDownloading: isDownloading
+                            )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Ouvre ce livre dans le lecteur")
+                        .accessibilityHint(
+                            isEvicted
+                                ? "Télécharge puis ouvre ce livre dans le lecteur"
+                                : "Ouvre ce livre dans le lecteur"
+                        )
                     } else {
-                        bookStatRow(stat: stat, ratio: ratio, isInteractive: false)
+                        bookStatRow(
+                            stat: stat,
+                            ratio: ratio,
+                            isInteractive: false,
+                            isEvicted: false,
+                            isDownloading: false
+                        )
                     }
 
                     if index < stats.count - 1 {
@@ -402,7 +484,9 @@ struct StatisticsView: View {
     private func bookStatRow(
         stat: BookReadingStatistic,
         ratio: Double,
-        isInteractive: Bool
+        isInteractive: Bool,
+        isEvicted: Bool,
+        isDownloading: Bool
     ) -> some View {
         let formattedDuration = ReadingDurationFormatter.format(stat.totalDurationSeconds)
 
@@ -414,7 +498,9 @@ struct StatisticsView: View {
                     bookDurationCluster(
                         format: stat.format,
                         formattedDuration: formattedDuration,
-                        isInteractive: isInteractive
+                        isInteractive: isInteractive,
+                        isEvicted: isEvicted,
+                        isDownloading: isDownloading
                     )
                 }
 
@@ -423,7 +509,9 @@ struct StatisticsView: View {
                     bookDurationCluster(
                         format: stat.format,
                         formattedDuration: formattedDuration,
-                        isInteractive: isInteractive
+                        isInteractive: isInteractive,
+                        isEvicted: isEvicted,
+                        isDownloading: isDownloading
                     )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,7 +560,9 @@ struct StatisticsView: View {
     private func bookDurationCluster(
         format: BookFormat,
         formattedDuration: String,
-        isInteractive: Bool
+        isInteractive: Bool,
+        isEvicted: Bool,
+        isDownloading: Bool
     ) -> some View {
         HStack(spacing: 8) {
             Text(format.displayName)
@@ -495,10 +585,21 @@ struct StatisticsView: View {
                 .fixedSize()
 
             if isInteractive {
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary.opacity(0.75))
-                    .accessibilityHidden(true)
+                if isDownloading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.accentText)
+                } else if isEvicted {
+                    Image(systemName: "icloud.and.arrow.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary.opacity(0.75))
+                        .accessibilityHidden(true)
+                }
             }
         }
         .fixedSize(horizontal: true, vertical: false)

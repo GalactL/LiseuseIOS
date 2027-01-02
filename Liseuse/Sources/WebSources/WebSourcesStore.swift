@@ -42,6 +42,7 @@ final class WebSourcesStore {
     private let importBookHandler: @MainActor (_ data: Data, _ fileExtension: String?, _ suggestedTitle: String?) -> Book?
     private let importFailureMessageProvider: (@MainActor () -> String?)?
     @ObservationIgnored var onOpenImportedBook: (@MainActor (Book) -> Void)?
+    @ObservationIgnored var onWebSourceMutation: (@MainActor (SyncableLocalMutation) -> Void)? = nil
 
     internal var currentVault: EncryptedVault? {
         vault
@@ -424,6 +425,7 @@ final class WebSourcesStore {
             _ = try activeVault.addWebSource(source)
             settingsErrorMessage = nil
             reloadCatalog(forSettings: true)
+            onWebSourceMutation?(.webSourceChanged(sourceID: source.id))
             VaultLogger.info("Added authorized web source to encrypted catalog")
             return true
         } catch {
@@ -476,6 +478,7 @@ final class WebSourcesStore {
             _ = try activeVault.updateWebSource(updated)
             settingsErrorMessage = nil
             reloadCatalog(forSettings: true)
+            onWebSourceMutation?(.webSourceChanged(sourceID: updated.id))
             VaultLogger.info("Updated authorized web source in encrypted catalog")
             return true
         } catch {
@@ -489,11 +492,15 @@ final class WebSourcesStore {
         guard let activeVault = ensureVault(forSettings: true) else {
             return
         }
+        let existingSource = webSources.first { $0.id == id }
 
         do {
             try activeVault.deleteWebSource(id: id)
             settingsErrorMessage = nil
             reloadCatalog(forSettings: true)
+            if let existingSource {
+                onWebSourceMutation?(.webSourceDeleted(source: existingSource))
+            }
             VaultLogger.info("Deleted authorized web source from encrypted catalog")
         } catch {
             settingsErrorMessage = Self.localizedMessage(for: error)
@@ -534,6 +541,7 @@ final class WebSourcesStore {
             _ = try activeVault.addWebSource(source)
             settingsErrorMessage = nil
             reloadCatalog(forSettings: true)
+            onWebSourceMutation?(.webSourceChanged(sourceID: source.id))
             VaultLogger.info("Added recommended public-domain source preset")
         } catch {
             settingsErrorMessage = Self.localizedMessage(for: error)

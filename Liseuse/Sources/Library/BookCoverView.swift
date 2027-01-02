@@ -577,9 +577,9 @@ struct BookCoverView: View {
 
     private var favoriteBadge: some View {
         Image(systemName: "star.fill")
-            .font(.system(size: isCompact ? 9 : 11.5, weight: .semibold))
+            .font(isCompact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
             .foregroundStyle(palette.favoriteStar)
-            .frame(width: isCompact ? 20 : 26, height: isCompact ? 20 : 26)
+            .frame(width: isCompact ? 22 : 26, height: isCompact ? 22 : 26)
             .background {
                 Circle()
                     .fill(isReducedGlass ? palette.reducedTransparencyNavBg : palette.coverBadgeBg)

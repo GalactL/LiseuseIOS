@@ -8,7 +8,9 @@ struct LibraryView: View {
     private let scrollToTopTrigger: Int
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var isImporterPresented: Bool = false
@@ -20,6 +22,8 @@ struct LibraryView: View {
     @State private var isBatchMoveSheetPresented: Bool = false
     @State private var shouldOpenShelvesAfterBatchMove: Bool = false
     @State private var isBatchDeleteDialogPresented: Bool = false
+    @State private var offlineEvictedAlertMessage: String? = nil
+    @State private var onDemandDownloadingBookID: UUID? = nil
     @State private var activeZoomSourceID: String? = nil
     @State private var safeAreaBottom: CGFloat = 0
     @State private var lastLongPressAt: Date = .distantPast
@@ -27,9 +31,12 @@ struct LibraryView: View {
 
     @Namespace private var readerZoomNamespace
 
-    private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)
-    ]
+    private var adaptiveGridColumns: [GridItem] {
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 165, maximum: 210), spacing: 20, alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)]
+    }
 
     init(
         store: LibraryStore,
@@ -353,22 +360,66 @@ struct LibraryView: View {
         } message: {
             Text(store.errorMessage ?? VaultError.ioFailure.localizedDescription)
         }
+        .alert(
+            "Livre non téléchargé",
+            isPresented: Binding(
+                get: { offlineEvictedAlertMessage != nil },
+                set: { if !$0 { offlineEvictedAlertMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                offlineEvictedAlertMessage = nil
+            }
+        } message: {
+            Text(offlineEvictedAlertMessage ?? SyncStore.offlineEvictedBookMessage)
+        }
         .confirmationDialog(
             batchDeleteDialogTitle,
             isPresented: $isBatchDeleteDialogPresented,
             titleVisibility: .visible
         ) {
-            Button(batchDeleteConfirmLabel, role: .destructive) {
-                let idsToDelete = selectedBookIDs
-                store.deleteBooks(ids: idsToDelete)
-                selectedBookIDs.removeAll()
-                if store.books.isEmpty {
-                    exitSelectionMode()
+            if let syncStore, syncStore.isConfigured {
+                let evictableIDs = selectedBookIDs.filter { syncStore.canEvictBookLocally($0) }
+                Button("Supprimer partout", role: .destructive) {
+                    let idsToDelete = selectedBookIDs
+                    for id in idsToDelete {
+                        syncStore.deleteBookEverywhere(id: id)
+                    }
+                    selectedBookIDs.removeAll()
+                    if store.books.isEmpty {
+                        exitSelectionMode()
+                    }
+                }
+                if !evictableIDs.isEmpty {
+                    Button("Libérer l'espace sur cet appareil") {
+                        for id in evictableIDs {
+                            syncStore.evictBookLocally(id: id)
+                        }
+                        selectedBookIDs.removeAll()
+                        exitSelectionMode()
+                    }
+                }
+            } else {
+                Button(batchDeleteConfirmLabel, role: .destructive) {
+                    let idsToDelete = selectedBookIDs
+                    store.deleteBooks(ids: idsToDelete)
+                    selectedBookIDs.removeAll()
+                    if store.books.isEmpty {
+                        exitSelectionMode()
+                    }
                 }
             }
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text("Les livres sélectionnés, leurs couvertures, marque-pages et séances de lecture seront définitivement effacés de cet appareil.")
+            if let syncStore, syncStore.isConfigured {
+                if selectedBookIDs.contains(where: { syncStore.canEvictBookLocally($0) }) {
+                    Text("« Supprimer partout » efface les livres de tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement les fichiers locaux déjà synchronisés.")
+                } else {
+                    Text("« Supprimer partout » efface les livres sélectionnés de tous vos appareils tout en conservant votre historique de lecture.")
+                }
+            } else {
+                Text("Les livres sélectionnés, leurs couvertures, marque-pages et séances de lecture seront définitivement effacés de cet appareil.")
+            }
         }
         .confirmationDialog(
             "Réinitialiser le coffre-fort ?",
@@ -444,20 +495,26 @@ struct LibraryView: View {
         weight: Font.Weight = .medium
     ) -> some View {
         let icon = Image(systemName: systemName)
-            .font(.system(size: 16, weight: weight))
+            .font(.body.weight(weight))
             .foregroundStyle(tint)
             .frame(width: 36, height: 36)
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             icon
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         } else {
             icon
                 .liquidGlassCapsule(.nav, palette: palette)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         #else
         icon
             .liquidGlassCapsule(.nav, palette: palette)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         #endif
     }
 
@@ -678,6 +735,12 @@ struct LibraryView: View {
                     showBadges: false
                 )
                 .frame(width: 50, height: 75)
+                .overlay(alignment: .bottomTrailing) {
+                    if store.isBookEvicted(book.id) || onDemandDownloadingBookID == book.id {
+                        evictedCloudBadge(isDownloading: onDemandDownloadingBookID == book.id, isCompact: true)
+                            .padding(4)
+                    }
+                }
                 .matchedTransitionSource(id: transitionID, in: readerZoomNamespace)
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -952,7 +1015,7 @@ struct LibraryView: View {
     // MARK: - Grid & List Representations
 
     private func booksGridView(books: [Book]) -> some View {
-        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 20) {
+        LazyVGrid(columns: adaptiveGridColumns, alignment: .leading, spacing: horizontalSizeClass == .regular ? 24 : 20) {
             ForEach(books) { book in
                 gridBookCard(for: book)
             }
@@ -985,6 +1048,12 @@ struct LibraryView: View {
                     .overlay(alignment: .topLeading) {
                         if isSelectionMode {
                             selectionBadge(isSelected: isSelected)
+                                .padding(8)
+                        }
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        if !isSelectionMode && (store.isBookEvicted(book.id) || onDemandDownloadingBookID == book.id) {
+                            evictedCloudBadge(isDownloading: onDemandDownloadingBookID == book.id, isCompact: false)
                                 .padding(8)
                         }
                     }
@@ -1101,6 +1170,12 @@ struct LibraryView: View {
                         showBadges: false
                     )
                     .frame(width: 48, height: 72)
+                    .overlay(alignment: .bottomTrailing) {
+                        if store.isBookEvicted(book.id) || onDemandDownloadingBookID == book.id {
+                            evictedCloudBadge(isDownloading: onDemandDownloadingBookID == book.id, isCompact: true)
+                                .padding(4)
+                        }
+                    }
                     .modifier(
                         OptionalZoomTransitionSourceModifier(
                             isEnabled: !isSelectionMode,
@@ -1374,7 +1449,52 @@ struct LibraryView: View {
         store.displayMode = store.displayMode == .grid ? .list : .grid
     }
 
+    private func evictedCloudBadge(isDownloading: Bool, isCompact: Bool) -> some View {
+        Group {
+            if isDownloading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(palette.coverBadgeText)
+            } else {
+                Image(systemName: "icloud.and.arrow.down")
+                    .font(.system(size: isCompact ? 10 : 12, weight: .semibold))
+                    .foregroundStyle(palette.coverBadgeText)
+            }
+        }
+        .frame(width: isCompact ? 20 : 26, height: isCompact ? 20 : 26)
+        .background {
+            Circle()
+                .fill(palette.coverBadgeBg)
+        }
+        .overlay {
+            Circle()
+                .strokeBorder(palette.coverBadgeBorder, lineWidth: 0.8)
+        }
+        .accessibilityLabel(isDownloading ? "Téléchargement en cours" : "Stocké dans le nuage, à télécharger")
+    }
+
     private func openBook(_ book: Book, sourceID: String) {
+        if store.isBookEvicted(book.id) {
+            guard onDemandDownloadingBookID == nil else {
+                return
+            }
+            guard let syncStore, syncStore.isConfigured else {
+                offlineEvictedAlertMessage = SyncStore.offlineEvictedBookMessage
+                return
+            }
+            onDemandDownloadingBookID = book.id
+            Task {
+                defer { onDemandDownloadingBookID = nil }
+                do {
+                    try await syncStore.downloadEvictedBookOnDemand(book)
+                    activeZoomSourceID = sourceID
+                    store.openBook(liveBook(for: book))
+                } catch {
+                    offlineEvictedAlertMessage = SyncStore.offlineEvictedBookMessage
+                }
+            }
+            return
+        }
         activeZoomSourceID = sourceID
         store.openBook(book)
     }

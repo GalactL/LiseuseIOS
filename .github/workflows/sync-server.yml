@@ -1,0 +1,77 @@
+name: Test & Build Sync Server
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'sync-server/**'
+      - 'sync-protocol/**'
+      - '.github/workflows/sync-server.yml'
+  pull_request:
+    paths:
+      - 'sync-server/**'
+      - 'sync-protocol/**'
+      - '.github/workflows/sync-server.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-docker:
+    name: Verify Protocol, Sync Server, E2E & Docker Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: sync-server/pnpm-lock.yaml
+
+      - name: Verify sync-protocol cryptographic golden vectors
+        run: node sync-protocol/scripts/verify-vectors.mjs
+
+      - name: Install sync-server dependencies
+        run: pnpm --dir sync-server install --frozen-lockfile
+
+      - name: Typecheck sync-server
+        run: pnpm --dir sync-server run typecheck
+
+      - name: Build sync-server
+        run: pnpm --dir sync-server run build
+
+      - name: Run sync-server unit tests
+        run: pnpm --dir sync-server test
+
+      - name: Run cross-system E2E sync verification harness
+        run: node sync-protocol/e2e/run-e2e.mjs
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate sync-server Docker image build
+        uses: docker/build-push-action@v6
+        with:
+          context: sync-server
+          file: sync-server/Dockerfile
+          push: false
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
           xcodegen generate --spec project.yml
           if [ ! -d "Liseuse.xcodeproj" ] || [ ! -f "Liseuse.xcodeproj/project.pbxproj" ]; then
@@ -190,7 +190,8 @@ jobs:
             -scheme LiseuseScreenshots \
             -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
             -derivedDataPath build/UITestDerivedData \
-            -resultBundlePath build/LiseuseScreenshots.xcresult
+            -resultBundlePath build/LiseuseScreenshots.xcresult \
+            COMPILER_INDEX_STORE_ENABLE=NO
 
           python3 - <<'PY'
           import json

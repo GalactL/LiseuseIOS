@@ -9,6 +9,7 @@ struct BookDetailsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
+    @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var isDeleteDialogPresented: Bool = false
@@ -209,19 +210,50 @@ struct BookDetailsSheet: View {
         .tint(accentFill)
         .optionalEyeProtectionOverlay(eyeProtection, isDarkSurface: isDarkSurface)
         .confirmationDialog(
-            "Supprimer définitivement ce livre ?",
+            syncStore?.isConfigured == true
+                ? "Que souhaitez-vous supprimer ?"
+                : "Supprimer définitivement ce livre ?",
             isPresented: $isDeleteDialogPresented,
             titleVisibility: .visible
         ) {
-            Button("Supprimer définitivement", role: .destructive) {
-                let targetID = liveBook.id
-                onDidDelete?()
-                store.deleteBook(id: targetID)
-                dismiss()
+            if let syncStore, syncStore.isConfigured {
+                Button("Supprimer partout", role: .destructive) {
+                    let targetID = liveBook.id
+                    onDidDelete?()
+                    syncStore.deleteBookEverywhere(id: targetID)
+                    dismiss()
+                }
+                if syncStore.canEvictBookLocally(liveBook.id) {
+                    Button("Libérer l'espace sur cet appareil") {
+                        let targetID = liveBook.id
+                        if readerTheme != nil {
+                            onDidDelete?()
+                        }
+                        syncStore.evictBookLocally(id: targetID)
+                        dismiss()
+                    }
+                }
+            } else {
+                Button("Supprimer définitivement", role: .destructive) {
+                    let targetID = liveBook.id
+                    onDidDelete?()
+                    store.deleteBook(id: targetID)
+                    dismiss()
+                }
             }
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text("« \(liveBook.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")
+            if let syncStore, syncStore.isConfigured {
+                if syncStore.canEvictBookLocally(liveBook.id) {
+                    Text("« Supprimer partout » efface « \(liveBook.title) » sur tous vos appareils tout en conservant votre historique de lecture. « Libérer l'espace sur cet appareil » supprime uniquement le fichier local.")
+                } else if store.isBookEvicted(liveBook.id) {
+                    Text("« \(liveBook.title) » sera supprimé de tous vos appareils. Votre historique de temps de lecture restera conservé.")
+                } else {
+                    Text("« \(liveBook.title) » n'est pas encore synchronisé sur votre serveur. « Supprimer partout » l'effacera tout en conservant votre historique de lecture.")
+                }
+            } else {
+                Text("« \(liveBook.title) », sa couverture, ses marque-pages et ses séances de lecture seront définitivement effacés de cet appareil.")
+            }
         }
     }
 
@@ -272,7 +304,7 @@ struct BookDetailsSheet: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(textSecondary)
                         .frame(width: 32, height: 32)
                         .background(
@@ -283,6 +315,8 @@ struct BookDetailsSheet: View {
                             Circle()
                                 .strokeBorder(hairlineColor, lineWidth: 0.75)
                         )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Fermer")
