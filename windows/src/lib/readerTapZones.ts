@@ -28,6 +28,8 @@ const INTERACTIVE_READER_SELECTOR = [
   'textarea',
   'summary',
   'label',
+  'audio[controls]',
+  'video[controls]',
   '[role="button"]',
   '[role="link"]',
   '[contenteditable="true"]',
@@ -131,6 +133,32 @@ export function hasActiveTextSelection(): boolean {
     return false;
   }
   return (window.getSelection()?.toString().trim().length ?? 0) > 0;
+}
+
+export function isViewportScrollbarPoint(
+  viewport: Pick<
+    HTMLElement,
+    'getBoundingClientRect' | 'clientLeft' | 'clientTop' | 'clientWidth' | 'clientHeight'
+  >,
+  clientX: number,
+  clientY: number
+): boolean {
+  const rect = viewport.getBoundingClientRect();
+  if (
+    viewport.clientWidth > 0 &&
+    (clientX < rect.left + viewport.clientLeft ||
+      clientX >= rect.left + viewport.clientLeft + viewport.clientWidth)
+  ) {
+    return true;
+  }
+  if (
+    viewport.clientHeight > 0 &&
+    (clientY < rect.top + viewport.clientTop ||
+      clientY >= rect.top + viewport.clientTop + viewport.clientHeight)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isPointerDrag(

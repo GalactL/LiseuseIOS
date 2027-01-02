@@ -29,6 +29,7 @@ import {
   hasActiveTextSelection,
   isInteractiveReaderTarget,
   isPointerDrag,
+  isViewportScrollbarPoint,
   type ReaderTapController,
 } from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
@@ -504,7 +505,13 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   );
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) {
+    const vp = viewportRef.current;
+    if (
+      e.button !== 0 ||
+      !vp ||
+      isInteractiveReaderTarget(e.target) ||
+      isViewportScrollbarPoint(vp, e.clientX, e.clientY)
+    ) {
       pointerDownRef.current = null;
       return;
     }
@@ -518,19 +525,23 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const start = pointerDownRef.current;
     pointerDownRef.current = null;
+    if (!start) return;
     if (isLoadingDoc || loadError !== null) return;
     if (e.button !== 0) return;
     if (isInteractiveReaderTarget(e.target)) return;
     if (isPointerDrag(start, { x: e.clientX, y: e.clientY })) return;
-    if (start?.hadSelection || hasActiveTextSelection()) return;
+    if (start.hadSelection || hasActiveTextSelection()) return;
 
     const vp = viewportRef.current;
     if (!vp) return;
+    if (isViewportScrollbarPoint(vp, e.clientX, e.clientY)) return;
     const rect = vp.getBoundingClientRect();
+    const contentLeft = rect.left + vp.clientLeft;
+    const contentWidth = vp.clientWidth > 0 ? vp.clientWidth : rect.width;
     const action = tapControllerRef.current!.resolve(
       { x: e.clientX, y: e.clientY },
-      rect.left,
-      rect.width
+      contentLeft,
+      contentWidth
     );
     if (action === 'previous') {
       stepPage(-1);
@@ -836,6 +847,9 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
         ref={viewportRef}
         className="reader-viewport"
         onPointerDown={handleViewportPointerDown}
+        onPointerCancel={() => {
+          pointerDownRef.current = null;
+        }}
         onClick={handleViewportClick}
       >
         {isLoadingDoc ? (

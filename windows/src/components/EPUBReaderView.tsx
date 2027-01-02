@@ -27,6 +27,7 @@ import {
   hasActiveTextSelection,
   isInteractiveReaderTarget,
   isPointerDrag,
+  isViewportScrollbarPoint,
   type ReaderTapController,
 } from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
@@ -173,10 +174,12 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
       vp.scrollTop = Math.round(scrollable * clampedFrac);
     }
     window.requestAnimationFrame(() => {
-      const vp = viewportRef.current;
-      if (vp) {
-        const scrollable = Math.max(0, vp.scrollHeight - vp.clientHeight);
-        vp.scrollTop = Math.round(scrollable * clampedFrac);
+      if (programmaticScrollSeqRef.current === seq) {
+        const vp = viewportRef.current;
+        if (vp) {
+          const scrollable = Math.max(0, vp.scrollHeight - vp.clientHeight);
+          vp.scrollTop = Math.round(scrollable * clampedFrac);
+        }
       }
       window.requestAnimationFrame(() => {
         if (programmaticScrollSeqRef.current === seq) {
@@ -457,7 +460,13 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   };
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) {
+    const vp = viewportRef.current;
+    if (
+      e.button !== 0 ||
+      !vp ||
+      isInteractiveReaderTarget(e.target) ||
+      isViewportScrollbarPoint(vp, e.clientX, e.clientY)
+    ) {
       pointerDownRef.current = null;
       return;
     }
@@ -471,19 +480,23 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const start = pointerDownRef.current;
     pointerDownRef.current = null;
+    if (!start) return;
     if (loading || loadError !== null) return;
     if (e.button !== 0) return;
     if (isInteractiveReaderTarget(e.target)) return;
     if (isPointerDrag(start, { x: e.clientX, y: e.clientY })) return;
-    if (start?.hadSelection || hasActiveTextSelection()) return;
+    if (start.hadSelection || hasActiveTextSelection()) return;
 
     const vp = viewportRef.current;
     if (!vp) return;
+    if (isViewportScrollbarPoint(vp, e.clientX, e.clientY)) return;
     const rect = vp.getBoundingClientRect();
+    const contentLeft = rect.left + vp.clientLeft;
+    const contentWidth = vp.clientWidth > 0 ? vp.clientWidth : rect.width;
     const action = tapControllerRef.current!.resolve(
       { x: e.clientX, y: e.clientY },
-      rect.left,
-      rect.width
+      contentLeft,
+      contentWidth
     );
     if (action === 'toggleHUD') {
       setHudVisible((v) => !v);
@@ -503,9 +516,11 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
         isProgrammaticScrollRef.current = true;
         vp.scrollTop = step.nextScrollTop;
         window.requestAnimationFrame(() => {
-          if (programmaticScrollSeqRef.current === seq) {
-            isProgrammaticScrollRef.current = false;
-          }
+          window.requestAnimationFrame(() => {
+            if (programmaticScrollSeqRef.current === seq) {
+              isProgrammaticScrollRef.current = false;
+            }
+          });
         });
         const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
         const nextFrac =
@@ -790,6 +805,9 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
         className="reader-viewport"
         onScroll={handleViewportScroll}
         onPointerDown={handleViewportPointerDown}
+        onPointerCancel={() => {
+          pointerDownRef.current = null;
+        }}
         onClick={handleViewportClick}
       >
         {loading ? (
