@@ -1,14 +1,12 @@
 # Liseuse
 
-Liseuse **EPUB et PDF** minimaliste, chiffrée et 100 % locale pour iPhone et iPad (**iOS 18.0+**), conçue pour **AltStore Classic** (cible unique, 1 seul App ID, aucune télémétrie).
+Liseuse **EPUB et PDF** minimaliste, chiffrée et 100 % locale pour **iPhone / iPad (iOS 18.0+)** et **Windows**, avec synchronisation chiffrée de bout en bout (E2EE) optionnelle sur votre propre serveur VPS. Aucune télémétrie, cible iOS unique (1 seul App ID).
 
 ## Fonctionnalités
 
-- **Interface iOS Liquid Glass** : barre d'onglets flottante navigable par balayage, synchronisation clair/sombre, mode *verre réduit* et filtre de protection visuelle.
-- **Bibliothèque locale chiffrée** : import depuis *Fichiers* ou *Partager*, étagères personnalisées, sélection multiple, favoris, filtres et miniatures stockés uniquement sur l'appareil.
-- **Lecteur EPUB & PDF façon Kindle** : thèmes *Papier*, *Sépia* et *Nuit*, réglages typographiques (EPUB), recadrage des marges (PDF), mode double page sur iPad en paysage, double-tap pour le HUD et reprise exacte.
-- **Confort de lecture** : dictionnaire hors-ligne intégré, temps de lecture restant estimé (masquable en un geste), marque-pages, sommaire hiérarchique, recherche plein texte avec surbrillance et statistiques locales (temps actif et série de jours).
-- **Sources web sécurisées** : accès rapide aux catalogues publics (ex. Internet Archive) et sites HTTPS autorisés dans un navigateur cloisonné.
+- **Application iOS 18+ (SwiftUI)** : interface Liquid Glass, bibliothèque locale chiffrée, lecteur EPUB & PDF façon Kindle (*Papier*, *Sépia*, *Nuit*), dictionnaire hors-ligne, statistiques locales et sources web sécurisées.
+- **Application Windows (Tauri / Rust + React)** : même bibliothèque locale chiffrée et expérience de lecture sur bureau, distribuée en installateurs `.exe` (NSIS) et `.msi`.
+- **Synchronisation E2EE auto-hébergée (optionnelle)** : serveur léger (`sync-server/`) déployable sur votre propre VPS via Docker, sans accès en clair à vos livres ni à votre progression.
 
 ---
 
@@ -19,39 +17,16 @@ Liseuse **EPUB et PDF** minimaliste, chiffrée et 100 % locale pour iPhone et iP
 
 ---
 
-## Méthode 1 (recommandée) — Installer via AltStore Classic
+## Méthode 1 — Installer le fichier `.ipa` (sideloading)
 
-Ajoutez la source officielle **une seule fois** dans **AltStore Classic** pour installer Liseuse et recevoir les futures mises à jour en 1 tap :
-
-```text
-https://raw.githubusercontent.com/GalactL/LiseuseIOS/altstore/altstore-source.json
-```
-
-### Étapes
-
-1. **Installer AltStore Classic** sur votre iPhone ou iPad :
-   - Sur **Windows ou macOS** : installez [AltServer](https://altstore.io/) sur votre ordinateur, connectez votre iPhone/iPad en USB et installez AltStore Classic.
-   - En **Union européenne** : si vous utilisez déjà **AltStore PAL**, vous pouvez installer **AltStore Classic** directement depuis AltStore PAL (ou via AltServer sur ordinateur).
-2. Ouvrez **AltStore Classic** sur votre iPhone/iPad.
-3. Allez dans l'onglet **Sources** → appuyez sur **`+`** en haut à droite.
-4. Collez l'URL de la source ci-dessus et validez.
-5. Touchez **Liseuse** puis **Install** (connectez-vous avec votre identifiant Apple si AltStore le demande pour signer l'application localement).
-
----
-
-## Méthode 2 — Installer manuellement le fichier `.ipa`
-
-Chaque mise à jour publiée sur `main` génère automatiquement un fichier `Liseuse.ipa` non signé prêt pour le sideloading :
+Chaque mise à jour publiée sur `main` génère automatiquement un fichier `Liseuse.ipa` non signé dans les [releases GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest) :
 
 1. Téléchargez **`Liseuse.ipa`** depuis la [dernière release GitHub](https://github.com/GalactL/LiseuseIOS/releases/latest).
-2. Installez le fichier avec votre outil préféré :
-   - **AltStore Classic** : dans *My Apps*, appuyez sur **`+`** en haut à gauche et sélectionnez `Liseuse.ipa`.
-   - **SideStore** : même principe depuis l'onglet *My Apps* → **`+`**.
-   - **Sideloadly** (Windows / macOS) : branchez l'iPhone/iPad, glissez `Liseuse.ipa` dans Sideloadly et cliquez sur **Start**.
+2. Installez le fichier avec votre outil de sideloading préféré :
+   - **Sideloadly** (Windows / macOS) : branchez l'iPhone/iPad, glissez `Liseuse.ipa` dans Sideloadly, saisissez votre identifiant Apple et cliquez sur **Start**.
+   - **SideStore** (iPhone / iPad) : dans l'onglet *My Apps*, appuyez sur **`+`** et sélectionnez `Liseuse.ipa`.
 
----
-
-## Première ouverture sur iPhone / iPad
+### Première ouverture sur iPhone / iPad
 
 Lors de la toute première installation hors App Store, iOS demande deux autorisations système :
 
@@ -62,22 +37,20 @@ Lors de la toute première installation hors App Store, iOS demande deux autoris
    - Ouvrez **Réglages → Général → VPN et gestion de l'appareil**.
    - Touchez votre identifiant Apple sous *App de développement*, puis **Faire confiance**.
 
----
-
-## Renouvellement tous les 7 jours (compte Apple gratuit)
+### Renouvellement tous les 7 jours (compte Apple gratuit)
 
 Avec un compte Apple gratuit, les applications installées par sideloading expirent au bout de **7 jours** :
 
-- Ouvrez **AltStore Classic → My Apps → Refresh All** au moins une fois par semaine (en Wi-Fi avec AltServer lancé sur votre ordinateur, ou via Remote AltServer sur AltStore Classic 2.3+).
+- Renouvelez la signature au moins une fois par semaine via **Sideloadly** (auto-refresh Wi-Fi ou USB) ou **SideStore** (*My Apps → Refresh All*).
 - Le renouvellement et les mises à jour **conservent intacte toute votre bibliothèque chiffrée**, vos marque-pages et vos statistiques (ne désinstallez pas l'application avant de rafraîchir).
 
 ---
 
-## Méthode 3 — Compiler et installer depuis Xcode (macOS)
+## Méthode 2 — Compiler et installer depuis Xcode (macOS)
 
 Pour compiler directement depuis les sources sur un Mac :
 
-- **Prérequis** : macOS avec **Xcode 16+** et **XcodeGen** (`brew install xcodegen`).
+- **Prérequis** : macOS avec **Xcode 26+** (ou Xcode 16+) et **XcodeGen** (`brew install xcodegen`).
 
 ```bash
 git clone https://github.com/GalactL/LiseuseIOS.git
@@ -91,8 +64,9 @@ open Liseuse.xcodeproj
 
 ---
 
-## Branches du dépôt
+## Structure du dépôt et branches
 
-- **`main`** : code source de l'application iOS uniquement et pipeline de build/publication automatique du fichier `Liseuse.ipa` (les captures d'écran iOS restent disponibles à la demande via le workflow manuel *Capture iOS Screenshots (Manual)*).
-- **`windows-simulation`** : simulateur interactif de l'application pour Windows 11 (`preview/`).
-- **`altstore`** : flux `altstore-source.json` mis à jour automatiquement pour AltStore Classic.
+- **`Liseuse/` & `LiseuseTests/`** : application iOS 18+ et tests unitaires / captures d'écran.
+- **`windows/`** : application desktop Windows (Tauri + React + Rust).
+- **`sync-server/` & `sync-protocol/`** : serveur de synchronisation E2EE auto-hébergé et spécification/vecteurs cryptographiques partagés.
+- **`main`** : branche principale et pipelines CI/CD (build et publication de `Liseuse.ipa` sur GitHub Releases, installateurs Windows, tests et image Docker du serveur de synchronisation).

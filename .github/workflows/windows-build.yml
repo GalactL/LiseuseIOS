@@ -23,8 +23,73 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: Test & Build Windows Installers (NSIS / MSI)
+  frontend-check:
+    name: Frontend Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      COREPACK_ENABLE_STRICT: "0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+
+      - name: Verify sync-protocol cryptographic golden vectors
+        run: node sync-protocol/scripts/verify-vectors.mjs
+
+      - name: Install Windows frontend dependencies
+        run: pnpm --dir windows install --frozen-lockfile
+
+      - name: Typecheck Windows frontend
+        run: pnpm --dir windows run typecheck
+
+      - name: Run Windows frontend unit tests
+        run: pnpm --dir windows test
+
+      - name: Build Windows frontend bundle
+        run: pnpm --dir windows run build
+
+  rust-check:
+    name: Rust Tests & Clippy
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+
+      - name: Run Rust backend tests
+        run: cargo test --manifest-path windows/src-tauri/Cargo.toml
+
+      - name: Run Rust Clippy correctness lints
+        run: cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D clippy::correctness
+
+  build-installer:
+    name: Build Windows Installer
     runs-on: windows-latest
     permissions:
       contents: read
@@ -55,25 +120,15 @@ jobs:
         with:
           workspaces: windows/src-tauri -> target
 
-      - name: Verify sync-protocol cryptographic golden vectors
-        run: node sync-protocol/scripts/verify-vectors.mjs
-
       - name: Install Windows frontend dependencies
         run: pnpm --dir windows install --frozen-lockfile
 
-      - name: Typecheck Windows frontend
-        run: pnpm --dir windows run typecheck
-
-      - name: Run Windows frontend unit tests
-        run: pnpm --dir windows test
-
-      - name: Build Windows frontend bundle
-        run: pnpm --dir windows run build
-
-      - name: Run Rust backend tests
-        run: cargo test --manifest-path windows/src-tauri/Cargo.toml
+      - name: Build Windows desktop installer bundle (NSIS)
+        if: github.event_name == 'pull_request'
+        run: pnpm --dir windows tauri build --bundles nsis
 
       - name: Build Windows desktop installer bundles (NSIS & MSI)
+        if: github.event_name != 'pull_request'
         run: pnpm --dir windows tauri build --bundles nsis,msi
 
       - name: Upload Windows installer artifacts
