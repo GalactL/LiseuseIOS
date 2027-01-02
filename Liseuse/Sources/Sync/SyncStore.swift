@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 @Observable
 final class SyncStore {
-    static let defaultStateFileName = "sync-state.json"
+    nonisolated static let defaultStateFileName = "sync-state.json"
     static let defaultAutoSyncDebounceSeconds: TimeInterval = 1.2
     static let defaultPeriodicReaderSyncIntervalSeconds: TimeInterval = 60.0
     static let offlineEvictedBookMessage = "Ce livre n'est pas téléchargé sur cet appareil — connecte-toi à internet pour le récupérer."
@@ -43,7 +43,7 @@ final class SyncStore {
         syncState
     }
 
-    static func defaultStateFileURL(fileManager: FileManager = .default) -> URL {
+    nonisolated static func defaultStateFileURL(fileManager: FileManager = .default) -> URL {
         let base: URL
         if let appSupport = fileManager.urls(
             for: .applicationSupportDirectory,

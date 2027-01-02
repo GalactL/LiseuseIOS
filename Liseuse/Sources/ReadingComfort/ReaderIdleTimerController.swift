@@ -8,7 +8,7 @@ import UIKit
 @Observable
 final class ReaderIdleTimerController {
     static let shared = ReaderIdleTimerController()
-    static let defaultInactivityTimeoutSeconds: TimeInterval = 600.0
+    nonisolated static let defaultInactivityTimeoutSeconds: TimeInterval = 600.0
 
     let inactivityTimeout: TimeInterval
 
