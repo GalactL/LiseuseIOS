@@ -24,6 +24,13 @@ import {
   type ReaderFooterDisplayMode,
 } from '../lib/eta';
 import { computeBookProgressPercent } from '../lib/libraryHelpers';
+import {
+  createReaderTapController,
+  hasActiveTextSelection,
+  isInteractiveReaderTarget,
+  isPointerDrag,
+  type ReaderTapController,
+} from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
 import { getReaderShellStyle } from '../lib/theme';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
@@ -161,6 +168,12 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const [historyBack, setHistoryBack] = useState<number[]>([]);
   const [historyForward, setHistoryForward] = useState<number[]>([]);
 
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const tapControllerRef = useRef<ReaderTapController | null>(null);
+  if (tapControllerRef.current === null) {
+    tapControllerRef.current = createReaderTapController();
+  }
+  const pointerDownRef = useRef<{ x: number; y: number; hadSelection: boolean } | null>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -490,6 +503,44 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
     [currentPageIndex, navigateToPage, twoPageSpread]
   );
 
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) {
+      pointerDownRef.current = null;
+      return;
+    }
+    pointerDownRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      hadSelection: hasActiveTextSelection(),
+    };
+  };
+
+  const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const start = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (isLoadingDoc || loadError !== null) return;
+    if (e.button !== 0) return;
+    if (isInteractiveReaderTarget(e.target)) return;
+    if (isPointerDrag(start, { x: e.clientX, y: e.clientY })) return;
+    if (start?.hadSelection || hasActiveTextSelection()) return;
+
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const action = tapControllerRef.current!.resolve(
+      { x: e.clientX, y: e.clientY },
+      rect.left,
+      rect.width
+    );
+    if (action === 'previous') {
+      stepPage(-1);
+    } else if (action === 'next') {
+      stepPage(1);
+    } else if (action === 'toggleHUD') {
+      setHudVisible((v) => !v);
+    }
+  };
+
   const goHistoryBack = useCallback(() => {
     if (historyBack.length === 0) return;
     const prevPage = historyBack[historyBack.length - 1];
@@ -782,8 +833,10 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
 
       {/* Main PDF Viewport */}
       <div
+        ref={viewportRef}
         className="reader-viewport"
-        onDoubleClick={() => setHudVisible((v) => !v)}
+        onPointerDown={handleViewportPointerDown}
+        onClick={handleViewportClick}
       >
         {isLoadingDoc ? (
           <div style={{ margin: 'auto', fontSize: 15, opacity: 0.75 }}>

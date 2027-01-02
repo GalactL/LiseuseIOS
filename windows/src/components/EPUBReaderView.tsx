@@ -21,6 +21,14 @@ import {
 } from '../lib/eta';
 import { sanitizeAndHighlightEpubHtml } from '../lib/epubSanitize';
 import { computeBookProgressPercent } from '../lib/libraryHelpers';
+import {
+  computeEpubScreenScrollStep,
+  createReaderTapController,
+  hasActiveTextSelection,
+  isInteractiveReaderTarget,
+  isPointerDrag,
+  type ReaderTapController,
+} from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
 import { EDITORIAL_THEMES, getReaderShellStyle } from '../lib/theme';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
@@ -114,6 +122,11 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   const [historyForward, setHistoryForward] = useState<number[]>([]);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const tapControllerRef = useRef<ReaderTapController | null>(null);
+  if (tapControllerRef.current === null) {
+    tapControllerRef.current = createReaderTapController();
+  }
+  const pointerDownRef = useRef<{ x: number; y: number; hadSelection: boolean } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const trackerRef = useRef<ActiveReadingSessionTracker | null>(null);
   const scrollSaveTimerRef = useRef<number | null>(null);
@@ -443,6 +456,76 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
     }, 500);
   };
 
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) {
+      pointerDownRef.current = null;
+      return;
+    }
+    pointerDownRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      hadSelection: hasActiveTextSelection(),
+    };
+  };
+
+  const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const start = pointerDownRef.current;
+    pointerDownRef.current = null;
+    if (loading || loadError !== null) return;
+    if (e.button !== 0) return;
+    if (isInteractiveReaderTarget(e.target)) return;
+    if (isPointerDrag(start, { x: e.clientX, y: e.clientY })) return;
+    if (start?.hadSelection || hasActiveTextSelection()) return;
+
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const action = tapControllerRef.current!.resolve(
+      { x: e.clientX, y: e.clientY },
+      rect.left,
+      rect.width
+    );
+    if (action === 'toggleHUD') {
+      setHudVisible((v) => !v);
+      return;
+    }
+    if (action === 'next' || action === 'previous') {
+      const direction: 1 | -1 = action === 'next' ? 1 : -1;
+      const step = computeEpubScreenScrollStep(
+        vp.scrollTop,
+        vp.clientHeight,
+        vp.scrollHeight,
+        direction
+      );
+      if (step.kind === 'scroll') {
+        clearPendingScrollSave();
+        const seq = ++programmaticScrollSeqRef.current;
+        isProgrammaticScrollRef.current = true;
+        vp.scrollTop = step.nextScrollTop;
+        window.requestAnimationFrame(() => {
+          if (programmaticScrollSeqRef.current === seq) {
+            isProgrammaticScrollRef.current = false;
+          }
+        });
+        const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        const nextFrac =
+          maxScroll > 0 ? Math.min(1, Math.max(0, step.nextScrollTop / maxScroll)) : 0;
+        chapterFractionRef.current = nextFrac;
+        setChapterFraction(nextFrac);
+        trackerRef.current?.recordActivity();
+        persistProgress(chapterIndex, nextFrac);
+      } else if (step.kind === 'nextChapter') {
+        if (chapterIndex < totalChapters - 1) {
+          navigateToChapter(chapterIndex + 1, false, 0);
+        }
+      } else if (step.kind === 'previousChapter') {
+        if (chapterIndex > 0) {
+          navigateToChapter(chapterIndex - 1, false, 1);
+        }
+      }
+    }
+  };
+
   const goHistoryBack = () => {
     if (historyBack.length === 0) return;
     clearPendingScrollSave();
@@ -706,7 +789,8 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
         ref={viewportRef}
         className="reader-viewport"
         onScroll={handleViewportScroll}
-        onDoubleClick={() => setHudVisible((v) => !v)}
+        onPointerDown={handleViewportPointerDown}
+        onClick={handleViewportClick}
       >
         {loading ? (
           <div style={{ margin: 'auto', fontSize: 15, opacity: 0.75 }}>
