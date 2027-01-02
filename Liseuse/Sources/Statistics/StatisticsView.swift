@@ -29,6 +29,7 @@ struct StatisticsView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
@@ -255,7 +256,7 @@ struct StatisticsView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 960 : 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -303,7 +304,7 @@ struct StatisticsView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 720)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 960 : 720)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -329,7 +330,11 @@ struct StatisticsView: View {
                 .textCase(.uppercase)
                 .padding(.horizontal, 4)
 
-            LazyVGrid(columns: metricColumns, spacing: 12) {
+            let columns: [GridItem] = horizontalSizeClass == .regular
+                ? Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
+                : metricColumns
+
+            LazyVGrid(columns: columns, spacing: 12) {
                 metricCard(
                     title: "Aujourd'hui",
                     value: ReadingDurationFormatter.format(summary.todayDurationSeconds),
@@ -342,6 +347,15 @@ struct StatisticsView: View {
                     value: ReadingDurationFormatter.format(summary.thisWeekDurationSeconds),
                     caption: "cumul hebdomadaire",
                     systemImage: "calendar"
+                )
+
+                metricCard(
+                    title: "Total",
+                    value: ReadingDurationFormatter.format(summary.totalDurationSeconds),
+                    caption: summary.totalSessionCount == 1
+                        ? "1 séance"
+                        : "\(summary.totalSessionCount) séances",
+                    systemImage: "book"
                 )
 
                 metricCard(

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { EPUBReaderView } from './components/EPUBReaderView';
 import { EyeProtectionOverlay } from './components/EyeProtectionOverlay';
@@ -24,6 +24,21 @@ const LiseuseShell: React.FC = () => {
     dismissToast,
   } = useLiseuseStore();
 
+  const mainRef = useRef<HTMLElement | null>(null);
+  const isReaderOpen = Boolean(activeReaderBook);
+
+  useEffect(() => {
+    const mainEl = mainRef.current;
+    if (!mainEl) {
+      return;
+    }
+    if (isReaderOpen) {
+      mainEl.setAttribute('inert', '');
+    } else {
+      mainEl.removeAttribute('inert');
+    }
+  }, [isReaderOpen]);
+
   const isDarkSurface = activeReaderBook
     ? EDITORIAL_THEMES[
         activeReaderBook.preferredTheme ?? localPrefs.readerPreferences.theme
@@ -32,14 +47,18 @@ const LiseuseShell: React.FC = () => {
 
   return (
     <div className="app-shell">
-      <main className="app-main-scroll">
+      <main
+        ref={mainRef}
+        className="app-main-scroll"
+        aria-hidden={isReaderOpen || undefined}
+      >
         <div className="app-content-container">
           {isLoading ? (
             <div
               className="glass-card"
               style={{ padding: 36, textAlign: 'center', marginTop: 32 }}
             >
-              Chargement de votre bibliothèque chiffrée…
+              Chargement…
             </div>
           ) : (
             <>
@@ -79,12 +98,11 @@ const LiseuseShell: React.FC = () => {
               <span>{toast.message}</span>
               <button
                 type="button"
-                className="btn btn-ghost btn-icon"
-                style={{ width: 26, height: 26, padding: 2 }}
+                className="btn btn-ghost btn-icon-compact"
                 aria-label="Fermer la notification"
                 onClick={() => dismissToast(toast.id)}
               >
-                <X size={14} />
+                <X size={15} />
               </button>
             </div>
           ))}

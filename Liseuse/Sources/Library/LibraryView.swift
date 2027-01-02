@@ -10,6 +10,7 @@ struct LibraryView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(SyncStore.self) private var syncStore: SyncStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var isImporterPresented: Bool = false
@@ -30,9 +31,12 @@ struct LibraryView: View {
 
     @Namespace private var readerZoomNamespace
 
-    private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)
-    ]
+    private var adaptiveGridColumns: [GridItem] {
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 165, maximum: 210), spacing: 20, alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 145, maximum: 190), spacing: 16, alignment: .top)]
+    }
 
     init(
         store: LibraryStore,
@@ -491,20 +495,26 @@ struct LibraryView: View {
         weight: Font.Weight = .medium
     ) -> some View {
         let icon = Image(systemName: systemName)
-            .font(.system(size: 16, weight: weight))
+            .font(.body.weight(weight))
             .foregroundStyle(tint)
             .frame(width: 36, height: 36)
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             icon
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         } else {
             icon
                 .liquidGlassCapsule(.nav, palette: palette)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         #else
         icon
             .liquidGlassCapsule(.nav, palette: palette)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         #endif
     }
 
@@ -1005,7 +1015,7 @@ struct LibraryView: View {
     // MARK: - Grid & List Representations
 
     private func booksGridView(books: [Book]) -> some View {
-        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 20) {
+        LazyVGrid(columns: adaptiveGridColumns, alignment: .leading, spacing: horizontalSizeClass == .regular ? 24 : 20) {
             ForEach(books) { book in
                 gridBookCard(for: book)
             }

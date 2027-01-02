@@ -65,13 +65,13 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
           aria-live="polite"
           data-testid="sync-revert-toast"
         >
-          <div style={{ flex: 1, fontSize: 13.5, lineHeight: 1.35 }}>
+          <div style={{ flex: 1, fontSize: 13.5, lineHeight: 1.3 }}>
             <strong>Repris depuis {pendingRevert.remoteDeviceName}</strong>
           </div>
           <button
             type="button"
             className="btn btn-primary"
-            style={{ padding: '6px 12px', fontSize: 12.5 }}
+            style={{ minHeight: 34, padding: '5px 12px', fontSize: 12.5 }}
             disabled={busy}
             onClick={() => void handleRevert()}
           >
@@ -80,12 +80,11 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
           </button>
           <button
             type="button"
-            className="btn btn-ghost btn-icon"
-            style={{ width: 28, height: 28, padding: 4 }}
+            className="btn btn-ghost btn-icon-compact"
             aria-label="Fermer la notification"
             onClick={() => setDismissedRevertKey(revertKey)}
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
       )}
@@ -97,16 +96,10 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
           data-testid="sync-conflict-banner"
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <AlertTriangle size={18} style={{ color: 'var(--accent-fill)', flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
-              <strong style={{ fontSize: 14 }}>
-                Conflit de progression détecté entre deux appareils
-              </strong>
-              <div className="reader-hud-muted" style={{ fontSize: 12.5 }}>
-                Deux lectures hors ligne ont divergé. Choisissez la position à conserver sur tous vos
-                appareils :
-              </div>
-            </div>
+            <AlertTriangle size={17} style={{ color: 'var(--accent-fill)', flexShrink: 0 }} />
+            <strong style={{ fontSize: 14 }}>
+              Deux positions enregistrées hors ligne — choisissez celle à conserver
+            </strong>
           </div>
 
           <div className="sync-conflict-grid">
@@ -116,12 +109,11 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
                 <Monitor size={15} />
-                <span>Cet appareil ({conflict.local.deviceName})</span>
+                <span>{conflict.local.deviceName}</span>
               </div>
               <div style={{ fontSize: 13 }}>{describePosition(book, conflict.local)}</div>
               <div className="reader-hud-muted" style={{ fontSize: 12 }}>
-                Statut : {statusLabelFr(conflict.local.status)} ·{' '}
-                {formatTimestampFr(conflict.local.updatedAt)}
+                {statusLabelFr(conflict.local.status)} · {formatTimestampFr(conflict.local.updatedAt)}
               </div>
               <button
                 type="button"
@@ -130,7 +122,7 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
                 disabled={busy}
                 onClick={() => void handleResolveConflict('local')}
               >
-                Garder cette position ({conflict.local.deviceName})
+                Garder ({conflict.local.deviceName})
               </button>
             </div>
 
@@ -140,12 +132,11 @@ export const ReaderSyncOverlays: React.FC<ReaderSyncOverlaysProps> = ({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
                 <Smartphone size={15} />
-                <span>Appareil distant ({conflict.remote.deviceName})</span>
+                <span>{conflict.remote.deviceName}</span>
               </div>
               <div style={{ fontSize: 13 }}>{describePosition(book, conflict.remote)}</div>
               <div className="reader-hud-muted" style={{ fontSize: 12 }}>
-                Statut : {statusLabelFr(conflict.remote.status)} ·{' '}
-                {formatTimestampFr(conflict.remote.updatedAt)}
+                {statusLabelFr(conflict.remote.status)} · {formatTimestampFr(conflict.remote.updatedAt)}
               </div>
               <button
                 type="button"

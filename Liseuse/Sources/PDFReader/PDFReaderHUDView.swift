@@ -182,7 +182,7 @@ struct PDFReaderHUDView: View {
                     Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(isCurrentPageBookmarked ? glass.bookmarkAccent : glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -200,7 +200,7 @@ struct PDFReaderHUDView: View {
                     Image(systemName: "list.bullet")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -210,7 +210,7 @@ struct PDFReaderHUDView: View {
                     Image(systemName: "textformat.size")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -233,7 +233,7 @@ struct PDFReaderHUDView: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

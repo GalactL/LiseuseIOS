@@ -212,7 +212,7 @@ struct EPUBReaderHUDView: View {
                 Image(systemName: "chevron.backward")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(glass.textPrimary)
-                    .frame(width: 40, height: 40)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -232,7 +232,7 @@ struct EPUBReaderHUDView: View {
                     Image(systemName: isCurrentPositionBookmarked ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .foregroundStyle(isCurrentPositionBookmarked ? glass.bookmarkAccent : glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -250,7 +250,7 @@ struct EPUBReaderHUDView: View {
                     Image(systemName: "list.bullet")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -260,7 +260,7 @@ struct EPUBReaderHUDView: View {
                     Image(systemName: "textformat.size")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -283,7 +283,7 @@ struct EPUBReaderHUDView: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.body.weight(.medium))
                         .foregroundStyle(glass.textPrimary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

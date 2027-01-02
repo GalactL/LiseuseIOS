@@ -5,10 +5,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark as BookmarkIcon,
+  BookMarked,
   Columns2,
   Crop,
   List,
-  Maximize2,
   Search,
   Undo2,
   Redo2,
@@ -34,6 +34,7 @@ import {
 } from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
 import { getReaderShellStyle } from '../lib/theme';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 import type { Book, BookView } from '../lib/types';
 import { ReaderSyncOverlays } from './ReaderSyncOverlays';
@@ -178,6 +179,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
   const trackerRef = useRef<ActiveReadingSessionTracker | null>(null);
   const thumbnailCapturedRef = useRef(book.hasThumbnail);
   const inFlightLocalSavesRef = useRef(0);
@@ -189,6 +191,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
   const lastBookIdRef = useRef<string>(book.id);
 
   const effectiveTheme = book.preferredTheme ?? localPrefs.readerPreferences.theme;
+  useDialogFocusTrap(drawerPanelRef, activeDrawer !== 'none');
   const isReducedGlass =
     localPrefs.appearance.reducedGlass ||
     (typeof document !== 'undefined' && document.documentElement.dataset.reducedGlass === 'true');
@@ -380,12 +383,13 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
     };
   }, [book.id]);
 
-  // Render active page(s) to canvas with optional auto margin cropping
+  // Render active page(s) to canvas with optional auto margin cropping and task cancellation
   useEffect(() => {
     if (!pdfDoc) {
       return;
     }
     let cancelled = false;
+    const activeTasks: { cancel?: () => void }[] = [];
 
     const renderSinglePage = async (pageIndex: number, targetCanvas: HTMLCanvasElement | null) => {
       if (!targetCanvas || pageIndex < 0 || pageIndex >= pdfDoc.numPages) {
@@ -404,7 +408,13 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
       if (!offCtx) {
         return;
       }
-      await page.render({ canvas: offscreen, canvasContext: offCtx, viewport }).promise;
+      const renderTask = page.render({ canvas: offscreen, canvasContext: offCtx, viewport });
+      activeTasks.push(renderTask);
+      try {
+        await renderTask.promise;
+      } catch {
+        return;
+      }
       if (cancelled) {
         return;
       }
@@ -452,6 +462,13 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
 
     return () => {
       cancelled = true;
+      for (const task of activeTasks) {
+        try {
+          task.cancel?.();
+        } catch {
+          // Ignore already completed render tasks
+        }
+      }
     };
   }, [pdfDoc, currentPageIndex, zoom, twoPageSpread, autoCrop, book.id]);
 
@@ -821,7 +838,7 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
               title="Tous les signets"
               onClick={() => setActiveDrawer((d) => (d === 'bookmarks' ? 'none' : 'bookmarks'))}
             >
-              <Maximize2 size={14} />
+              <BookMarked size={15} />
             </button>
             <button
               type="button"
@@ -935,9 +952,14 @@ export const PDFReaderView: React.FC<PDFReaderViewProps> = ({ book, onClose }) =
             }
           }}
         >
-          <div className="glass-sheet drawer-panel" style={{ color: 'var(--text-primary)' }}>
+          <div
+            ref={drawerPanelRef}
+            tabIndex={-1}
+            className="glass-sheet drawer-panel"
+            style={{ color: 'var(--text-primary)' }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 id="pdf-drawer-title" style={{ margin: 0, fontSize: 18 }}>
+              <h3 id="pdf-drawer-title" className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
                 {activeDrawer === 'toc'
                   ? 'Sommaire'
                   : activeDrawer === 'bookmarks'

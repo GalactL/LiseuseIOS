@@ -74,6 +74,14 @@ interface LiseuseContextValue {
     autoCropMargins?: boolean | null;
     prefersReflowMode?: boolean | null;
   }) => Promise<void>;
+  updateBooksLocalOverridesBatch: (
+    entries: {
+      bookId: string;
+      preferredTheme?: ReadingTheme | null;
+      autoCropMargins?: boolean | null;
+      prefersReflowMode?: boolean | null;
+    }[]
+  ) => Promise<void>;
   saveReadingProgress: (args: {
     bookId: string;
     currentPageIndex: number;
@@ -184,6 +192,7 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const systemReduceTransparencyRef = useRef(false);
   const localPrefsRef = useRef<LocalPreferences>(DEFAULT_LOCAL_PREFERENCES);
   const prefsSaveSeqRef = useRef(0);
+  const requestedThumbnailsRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -198,6 +207,7 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshLibrary = useCallback(async () => {
+    const seqBeforeFetch = prefsSaveSeqRef.current;
     const bridge = getBridge();
     const [state, sourcesResp] = await Promise.all([
       bridge.getLibraryState(),
@@ -209,8 +219,10 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setReadingSessions(state.readingSessions);
     setWebSources(sourcesResp.customSources);
     setPresets(sourcesResp.presets);
-    localPrefsRef.current = state.localPrefs;
-    setLocalPrefs(state.localPrefs);
+    if (prefsSaveSeqRef.current === seqBeforeFetch) {
+      localPrefsRef.current = state.localPrefs;
+      setLocalPrefs(state.localPrefs);
+    }
     setSyncStatus(state.syncStatus);
     syncConfiguredRef.current = state.syncStatus.isConfigured;
   }, []);
@@ -381,20 +393,18 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [handleImportResult, pushToast]);
 
-  const ensureThumbnail = useCallback(
-    async (bookId: string) => {
-      if (bookId in thumbnails) {
-        return;
-      }
-      try {
-        const uri = await getBridge().getBookThumbnail({ bookId });
-        setThumbnails((prev) => ({ ...prev, [bookId]: uri }));
-      } catch {
-        setThumbnails((prev) => ({ ...prev, [bookId]: null }));
-      }
-    },
-    [thumbnails]
-  );
+  const ensureThumbnail = useCallback(async (bookId: string) => {
+    if (requestedThumbnailsRef.current.has(bookId)) {
+      return;
+    }
+    requestedThumbnailsRef.current.add(bookId);
+    try {
+      const uri = await getBridge().getBookThumbnail({ bookId });
+      setThumbnails((prev) => ({ ...prev, [bookId]: uri }));
+    } catch {
+      setThumbnails((prev) => ({ ...prev, [bookId]: null }));
+    }
+  }, []);
 
   const openBook = useCallback(
     async (book: BookView) => {
@@ -501,6 +511,27 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prefersReflowMode?: boolean | null;
     }) => {
       await getBridge().updateBookLocalOverrides(args);
+      await refreshLibrary();
+    },
+    [refreshLibrary]
+  );
+
+  const updateBooksLocalOverridesBatch = useCallback(
+    async (
+      entries: {
+        bookId: string;
+        preferredTheme?: ReadingTheme | null;
+        autoCropMargins?: boolean | null;
+        prefersReflowMode?: boolean | null;
+      }[]
+    ) => {
+      if (entries.length === 0) {
+        return;
+      }
+      const bridge = getBridge();
+      for (const entry of entries) {
+        await bridge.updateBookLocalOverrides(entry);
+      }
       await refreshLibrary();
     },
     [refreshLibrary]
@@ -805,6 +836,7 @@ export const LiseuseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         cancelDuplicate,
         updateBookMetadata,
         updateBookLocalOverrides,
+        updateBooksLocalOverridesBatch,
         saveReadingProgress,
         setBookStatus,
         toggleFavorite,

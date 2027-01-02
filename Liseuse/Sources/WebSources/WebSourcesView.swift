@@ -10,6 +10,7 @@ struct WebSourcesView: View {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.tabBarScrollClearance) private var tabBarScrollClearance
 
     @State private var activeBrowserSource: WebSource? = nil
@@ -72,7 +73,7 @@ struct WebSourcesView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, tabBarScrollClearance)
-                    .frame(maxWidth: 680)
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 920 : 680)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -179,7 +180,8 @@ struct WebSourcesView: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
-                    .frame(minWidth: 28, minHeight: 28)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Fermer la confirmation d'import")
@@ -208,7 +210,8 @@ struct WebSourcesView: View {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
-                    .frame(minWidth: 28, minHeight: 28)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Fermer le message d'erreur")
@@ -226,16 +229,9 @@ struct WebSourcesView: View {
 
     private var directImportCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Import par lien HTTPS direct")
-                    .font(.system(.headline, design: .serif).weight(.medium))
-                    .foregroundStyle(palette.textPrimary)
-
-                Text("Collez l'adresse HTTPS d'un fichier EPUB sans DRM ou PDF pour l'ajouter directement à votre coffre-fort chiffré.")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("Import par lien HTTPS")
+                .font(.system(.headline, design: .serif).weight(.medium))
+                .foregroundStyle(palette.textPrimary)
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {

@@ -20,6 +20,7 @@ import {
   formatFileSizeFr,
   statusLabelFr,
 } from '../lib/libraryHelpers';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 import type {
   BookView,
@@ -65,6 +66,11 @@ export const LibraryTab: React.FC = () => {
   } = useLiseuseStore();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const detailDrawerRef = useRef<HTMLDivElement | null>(null);
+  const deleteModalRef = useRef<HTMLDivElement | null>(null);
+  const duplicateModalRef = useRef<HTMLDivElement | null>(null);
+  const shelfModalRef = useRef<HTMLDivElement | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<LibraryStatusFilter>('all');
   const [selectedShelfId, setSelectedShelfId] = useState<string | null>(null);
@@ -102,6 +108,14 @@ export const LibraryTab: React.FC = () => {
   const detailBook = useMemo(
     () => (detailBookId ? books.find((b) => b.id === detailBookId) ?? null : null),
     [books, detailBookId]
+  );
+
+  useDialogFocusTrap(deleteModalRef, Boolean(deleteTargetBook));
+  useDialogFocusTrap(duplicateModalRef, Boolean(pendingDuplicate));
+  useDialogFocusTrap(shelfModalRef, shelfManagerOpen && !deleteTargetBook && !pendingDuplicate);
+  useDialogFocusTrap(
+    detailDrawerRef,
+    Boolean(detailBook) && !deleteTargetBook && !pendingDuplicate && !shelfManagerOpen
   );
 
   useEffect(() => {
@@ -168,7 +182,7 @@ export const LibraryTab: React.FC = () => {
         title: editTitle.trim(),
         author: editAuthor.trim() ? editAuthor.trim() : null,
       });
-      pushToast('Informations du livre enregistrées.', 'success');
+      pushToast('Informations enregistrées.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -306,14 +320,9 @@ export const LibraryTab: React.FC = () => {
       onDrop={(e) => void handleDrop(e)}
     >
       <header className="page-header">
-        <div>
-          <h1 className="page-title">Bibliothèque</h1>
-          <p className="page-subtitle">
-            {books.length} livre{books.length > 1 ? 's' : ''} · Coffre chiffré local
-          </p>
-        </div>
+        <h1 className="page-title">Bibliothèque</h1>
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             ref={fileInputRef}
             type="file"
@@ -329,14 +338,6 @@ export const LibraryTab: React.FC = () => {
           />
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload size={16} />
-            Importer un livre
-          </button>
-          <button
-            type="button"
             className="btn"
             onClick={() => {
               if (selectionMode) {
@@ -346,75 +347,92 @@ export const LibraryTab: React.FC = () => {
               }
             }}
           >
-            <CheckSquare size={16} />
-            {selectionMode ? 'Terminer la sélection' : 'Sélectionner'}
+            <CheckSquare size={15} />
+            {selectionMode ? 'Terminer' : 'Sélectionner'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShelfManagerOpen(true)}
+            aria-label="Gérer les étagères"
+          >
+            <FolderPlus size={15} />
+            Étagères
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Plus size={16} />
+            Importer
           </button>
         </div>
       </header>
 
-      {/* Continue Reading Hero Card (excludes paused and finished) */}
+      {/* Compact iOS-style Continue Reading Card */}
       {continueReadingBook && !searchQuery.trim() && statusFilter === 'all' && !selectedShelfId && (
-        <article className="glass-hero continue-hero" data-testid="continue-reading-hero">
-          <div style={{ width: '100%' }}>
+        <article
+          className="glass-hero continue-hero"
+          data-testid="continue-reading-hero"
+        >
+          <div className="continue-hero-cover">
             <BookCover
               book={continueReadingBook}
               compact
-              onClick={() => void openBook(continueReadingBook)}
+              showBadges={false}
             />
           </div>
-          <div style={{ minWidth: 0 }}>
+          <div className="continue-hero-body">
             <div className="continue-kicker">Continuer la lecture</div>
-            <h2 style={{ margin: '0 0 4px', fontSize: 22, lineHeight: 1.2 }}>
-              {continueReadingBook.title}
+            <h2 className="continue-hero-title">
+              <button
+                type="button"
+                className="continue-hero-trigger"
+                onClick={() => void openBook(continueReadingBook)}
+              >
+                {continueReadingBook.title}
+              </button>
             </h2>
             {continueReadingBook.author && (
-              <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 12 }}>
+              <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
                 {continueReadingBook.author}
               </div>
             )}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, maxWidth: 380 }}>
-              <div className="progress-track">
-                <div
-                  className="progress-fill"
-                  style={{ width: `${computeBookProgressPercent(continueReadingBook)}%` }}
-                />
+            <div className="continue-hero-meta">
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <span className="continue-hero-format">
+                  {continueReadingBook.format.toUpperCase()}
+                </span>
+                <span>
+                  {downloadingBookIds[continueReadingBook.id]
+                    ? 'Téléchargement…'
+                    : statusLabelFr(continueReadingBook.status)}
+                </span>
               </div>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+              <strong style={{ color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>
                 {computeBookProgressPercent(continueReadingBook)} %
-              </span>
+              </strong>
             </div>
-          </div>
-          <div className="continue-hero-action">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void openBook(continueReadingBook)}
-            >
-              {downloadingBookIds[continueReadingBook.id]
-                ? 'Téléchargement…'
-                : 'Reprendre la lecture'}
-            </button>
+            <div className="progress-track" style={{ marginTop: 4 }}>
+              <div
+                className="progress-fill"
+                style={{ width: `${computeBookProgressPercent(continueReadingBook)}%` }}
+              />
+            </div>
           </div>
         </article>
       )}
 
-      {/* Search, Sort & Filters */}
-      <div
-        className="glass-card"
-        style={{
-          padding: '14px 16px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
-        }}
-      >
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', flex: '1 1 240px' }}>
+      {/* Unboxed Search, Sort & Single-Line Filter Strip (matching iOS) */}
+      <div className="library-controls">
+        <div className="library-search-row">
+          <div className="library-search-wrap">
             <Search
-              size={16}
+              size={15}
               style={{
                 position: 'absolute',
-                left: 12,
+                left: 13,
                 top: '50%',
                 transform: 'translateY(-50%)',
                 color: 'var(--text-secondary)',
@@ -424,32 +442,28 @@ export const LibraryTab: React.FC = () => {
             <input
               type="search"
               className="input"
-              style={{ paddingLeft: 36 }}
-              placeholder="Rechercher par titre ou auteur…"
+              style={{ paddingLeft: 36, borderRadius: 999 }}
+              placeholder="Rechercher un titre ou un auteur"
               aria-label="Rechercher un livre"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Trier :</span>
-            <select
-              className="select"
-              aria-label="Trier les livres"
-              value={sortOption}
-              onChange={(e) => setSortOption(e.target.value as LibrarySortOption)}
-            >
-              <option value="recentlyRead">Récemment lus</option>
-              <option value="recentlyAdded">Ajoutés récemment</option>
-              <option value="title">Titre (A–Z)</option>
-              <option value="author">Auteur (A–Z)</option>
-            </select>
-          </label>
+          <select
+            className="select"
+            aria-label="Trier les livres"
+            value={sortOption}
+            onChange={(e) => setSortOption(e.target.value as LibrarySortOption)}
+          >
+            <option value="recentlyRead">Récemment lus</option>
+            <option value="recentlyAdded">Ajoutés récemment</option>
+            <option value="title">Titre (A–Z)</option>
+            <option value="author">Auteur (A–Z)</option>
+          </select>
         </div>
 
-        {/* Status pills */}
-        <div className="pill-row" role="group" aria-label="Filtrer par statut">
+        <div className="library-filter-strip" role="group" aria-label="Filtres de bibliothèque">
           {STATUS_FILTERS.map((f) => (
             <button
               key={f.id}
@@ -461,49 +475,34 @@ export const LibraryTab: React.FC = () => {
               {f.label}
             </button>
           ))}
-        </div>
 
-        {/* Shelf pills */}
-        <div className="pill-row" role="group" aria-label="Filtrer par étagère">
-          <button
-            type="button"
-            className="pill"
-            aria-pressed={selectedShelfId === null}
-            onClick={() => setSelectedShelfId(null)}
-          >
-            Toutes les étagères
-          </button>
-          {shelves.map((shelf) => (
-            <button
-              key={shelf.id}
-              type="button"
-              className="pill"
-              aria-pressed={selectedShelfId === shelf.id}
-              onClick={() =>
-                setSelectedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
-              }
-            >
-              {shelf.name}
-            </button>
-          ))}
-          <button
-            type="button"
-            className="pill"
-            onClick={() => setShelfManagerOpen(true)}
-            aria-label="Gérer les étagères"
-          >
-            <FolderPlus size={14} />
-            Étagères
-          </button>
+          {shelves.length > 0 && (
+            <>
+              <span className="filter-divider" aria-hidden="true" />
+              {shelves.map((shelf) => (
+                <button
+                  key={shelf.id}
+                  type="button"
+                  className="pill"
+                  aria-pressed={selectedShelfId === shelf.id}
+                  onClick={() =>
+                    setSelectedShelfId((prev) => (prev === shelf.id ? null : shelf.id))
+                  }
+                >
+                  {shelf.name}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
 
-      {/* Book Grid */}
+      {/* Borderless Editorial Book Grid (matching iOS LibraryView) */}
       {filteredBooks.length === 0 ? (
         <div
           className="glass-card"
           style={{
-            marginTop: 20,
+            marginTop: 12,
             padding: '44px 24px',
             textAlign: 'center',
             display: 'flex',
@@ -512,15 +511,13 @@ export const LibraryTab: React.FC = () => {
             gap: 12,
           }}
         >
-          <p style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
-            {books.length === 0
-              ? 'Votre bibliothèque est vide'
-              : 'Aucun livre ne correspond à vos filtres'}
+          <p className="editorial-heading" style={{ margin: 0, fontSize: 19 }}>
+            {books.length === 0 ? 'Votre bibliothèque est vide' : 'Aucun livre trouvé'}
           </p>
-          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 420 }}>
+          <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 380 }}>
             {books.length === 0
-              ? 'Glissez-déposez des fichiers PDF ou EPUB ici, ou cliquez sur « Importer un livre ».'
-              : 'Essayez de modifier votre recherche ou de réinitialiser le filtre actif.'}
+              ? 'Déposez un fichier EPUB ou PDF ici pour commencer.'
+              : 'Aucun livre ne correspond à ce filtre.'}
           </p>
           {books.length === 0 && (
             <button
@@ -528,7 +525,7 @@ export const LibraryTab: React.FC = () => {
               className="btn btn-primary"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={16} />
+              <Upload size={15} />
               Importer un livre
             </button>
           )}
@@ -542,7 +539,7 @@ export const LibraryTab: React.FC = () => {
             return (
               <article
                 key={book.id}
-                className={`glass-card book-card${isSelected ? ' is-selected' : ''}`}
+                className={`book-grid-item${isSelected ? ' is-selected' : ''}`}
                 data-testid={`book-card-${book.id}`}
               >
                 <BookCover
@@ -556,79 +553,24 @@ export const LibraryTab: React.FC = () => {
                   }}
                 />
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                    }}
-                  >
-                    <h3
-                      style={{
-                        margin: 0,
-                        fontSize: 14.5,
-                        fontWeight: 700,
-                        lineHeight: 1.25,
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {book.title}
-                    </h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <h3 className="book-grid-title">{book.title}</h3>
+                  {book.author && <div className="book-grid-author">{book.author}</div>}
+
+                  <div className="book-grid-meta-row">
+                    <span>
+                      {isDownloading
+                        ? 'Téléchargement…'
+                        : `${statusLabelFr(book.status)} · ${pct} %`}
+                    </span>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-icon"
-                      style={{ width: 28, height: 28, flexShrink: 0 }}
+                      className="btn btn-ghost btn-icon-compact"
                       aria-label={`Détails de ${book.title}`}
                       onClick={() => openDetails(book)}
                     >
                       <MoreHorizontal size={16} />
                     </button>
-                  </div>
-
-                  {book.author && (
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: 'var(--text-secondary)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {book.author}
-                    </div>
-                  )}
-
-                  <div style={{ marginTop: 'auto', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div className="progress-track">
-                      <div className="progress-fill" style={{ width: `${pct}%` }} />
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span className={`status-pill status-${book.status}`}>
-                        {statusLabelFr(book.status)}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 11.5,
-                          color: 'var(--text-secondary)',
-                          fontVariantNumeric: 'tabular-nums',
-                        }}
-                      >
-                        {isDownloading ? 'Téléchargement…' : `${pct} %`}
-                      </span>
-                    </div>
                   </div>
                 </div>
               </article>
@@ -706,10 +648,12 @@ export const LibraryTab: React.FC = () => {
           onDrop={(e) => void handleDrop(e)}
         >
           <div className="glass-sheet drop-overlay-box">
-            <Upload size={34} style={{ color: 'var(--accent-fill)', marginBottom: 10 }} />
-            <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>Déposez vos livres ici</h2>
-            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
-              Formats PDF et EPUB chiffrés automatiquement dans votre coffre local.
+            <Upload size={32} style={{ color: 'var(--accent-fill)', marginBottom: 10 }} />
+            <h2 className="editorial-heading" style={{ margin: '0 0 6px', fontSize: 20 }}>
+              Déposez vos livres ici
+            </h2>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)' }}>
+              Formats PDF et EPUB
             </p>
           </div>
         </div>
@@ -728,9 +672,16 @@ export const LibraryTab: React.FC = () => {
             }
           }}
         >
-          <div className="glass-sheet drawer-panel" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div
+            ref={detailDrawerRef}
+            tabIndex={-1}
+            className="glass-sheet drawer-panel"
+            style={{ display: 'flex', flexDirection: 'column', gap: 18 }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ margin: 0, fontSize: 19 }}>Détails du livre</h2>
+              <h2 className="editorial-heading" style={{ margin: 0, fontSize: 19 }}>
+                Détails
+              </h2>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"
@@ -742,23 +693,28 @@ export const LibraryTab: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-              <div style={{ width: 78, flexShrink: 0 }}>
-                <BookCover book={detailBook} compact />
+              <div style={{ width: 68, flexShrink: 0 }}>
+                <BookCover book={detailBook} compact showBadges={false} />
               </div>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: 15 }}>{detailBook.title}</div>
+                <div className="editorial-heading" style={{ fontSize: 16 }}>
+                  {detailBook.title}
+                </div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
                   {detailBook.format.toUpperCase()} · {formatFileSizeFr(detailBook.fileSizeBytes)}
                 </div>
                 {detailBook.isEvicted && (
-                  <div style={{ fontSize: 12, color: 'var(--accent-text)', marginTop: 4 }}>
-                    Stocké sur le serveur (non téléchargé localement)
+                  <div style={{ fontSize: 12.5, color: 'var(--accent-text)', marginTop: 4 }}>
+                    Non téléchargé localement
                   </div>
                 )}
               </div>
             </div>
 
-            <form onSubmit={(e) => void handleSaveDetails(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <form
+              onSubmit={(e) => void handleSaveDetails(e)}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
                 <span style={{ color: 'var(--text-secondary)' }}>Titre</span>
                 <input
@@ -779,14 +735,12 @@ export const LibraryTab: React.FC = () => {
               </label>
               <button type="submit" className="btn btn-primary" disabled={busyAction}>
                 <Edit3 size={15} />
-                Enregistrer les modifications
+                Enregistrer
               </button>
             </form>
 
             <div>
-              <div className="section-kicker" style={{ marginBottom: 8 }}>
-                Statut de lecture
-              </div>
+              <div className="section-label">Statut</div>
               <div className="pill-row">
                 {ALL_STATUSES.map((st) => (
                   <button
@@ -813,17 +767,15 @@ export const LibraryTab: React.FC = () => {
                   size={15}
                   fill={detailBook.isFavorite ? 'var(--favorite-star)' : 'none'}
                 />
-                {detailBook.isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                {detailBook.isFavorite ? 'Retirer' : 'Ajouter'}
               </button>
             </div>
 
             <div>
-              <div className="section-kicker" style={{ marginBottom: 8 }}>
-                Étagères
-              </div>
+              <div className="section-label">Étagères</div>
               {shelves.length === 0 ? (
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Aucune étagère créée pour le moment.
+                  Aucune étagère.
                 </p>
               ) : (
                 <div className="pill-row">
@@ -845,7 +797,16 @@ export const LibraryTab: React.FC = () => {
               )}
             </div>
 
-            <div style={{ marginTop: 'auto', paddingTop: 14, borderTop: '1px solid var(--hairline)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              style={{
+                marginTop: 'auto',
+                paddingTop: 14,
+                borderTop: '1px solid var(--hairline)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
               <button
                 type="button"
                 className="btn btn-destructive"
@@ -865,14 +826,24 @@ export const LibraryTab: React.FC = () => {
           className="modal-scrim"
           role="dialog"
           aria-modal="true"
-          aria-label="Supprimer le livre"
+          aria-labelledby="delete-book-modal-title"
           data-testid="delete-book-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setDeleteTargetBook(null);
+            }
+          }}
         >
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div
+            ref={deleteModalRef}
+            tabIndex={-1}
+            className="glass-sheet modal-dialog"
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ margin: 0, fontSize: 19 }}>
+              <h2 id="delete-book-modal-title" className="editorial-heading" style={{ margin: 0, fontSize: 19 }}>
                 {syncStatus.isConfigured && deleteTargetBook.canEvict
-                  ? 'Que souhaitez-vous faire ?'
+                  ? 'Retirer ce livre'
                   : 'Supprimer ce livre ?'}
               </h2>
               <button
@@ -885,25 +856,27 @@ export const LibraryTab: React.FC = () => {
               </button>
             </div>
 
-            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              <strong>{deleteTargetBook.title}</strong>
-              {syncStatus.isConfigured
-                ? ' — Vos statistiques de lecture historiques seront toujours préservées.'
-                : ' sera retiré de votre bibliothèque locale (vos statistiques de lecture sont conservées).'}
+            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              <strong>{deleteTargetBook.title}</strong> — Vos statistiques de lecture sont conservées.
             </p>
 
             {syncStatus.isConfigured && deleteTargetBook.canEvict && (
               <div
-                className="glass-card"
-                style={{ padding: 14, borderRadius: 14, display: 'flex', flexDirection: 'column', gap: 8 }}
+                style={{
+                  padding: 14,
+                  borderRadius: 14,
+                  background: 'var(--glass-subtle-bg)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
-                  <HardDrive size={16} />
-                  <span>Libérer l’espace sur cet appareil</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 14 }}>
+                  <HardDrive size={15} />
+                  <span>Garder dans le catalogue</span>
                 </div>
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Supprime uniquement le fichier chiffré local. Le livre reste dans votre catalogue et
-                  pourra être retéléchargé depuis votre serveur à tout moment.
+                  Retire le fichier local ; retéléchargeable à tout moment.
                 </p>
                 <button
                   type="button"
@@ -918,22 +891,12 @@ export const LibraryTab: React.FC = () => {
             )}
 
             {syncStatus.isConfigured && !deleteTargetBook.canEvict && !deleteTargetBook.isEvicted && (
-              <p
-                style={{
-                  margin: 0,
-                  fontSize: 12.5,
-                  color: 'var(--text-secondary)',
-                  padding: '8px 12px',
-                  borderRadius: 10,
-                  background: 'var(--glass-subtle-bg)',
-                }}
-              >
-                Synchronisez d’abord ce livre sur votre serveur si vous souhaitez libérer uniquement
-                l’espace local sans le supprimer.
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Synchronisez d’abord ce livre pour pouvoir libérer uniquement l’espace local.
               </p>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
               <button
                 type="button"
                 className="btn"
@@ -948,27 +911,39 @@ export const LibraryTab: React.FC = () => {
                 onClick={() => void handleDeleteEverywhere()}
               >
                 <Trash2 size={15} />
-                {syncStatus.isConfigured ? 'Supprimer partout' : 'Supprimer de la bibliothèque'}
+                {syncStatus.isConfigured ? 'Supprimer partout' : 'Supprimer'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* SHA-256 Duplicate Confirmation Modal */}
+      {/* Duplicate Confirmation Modal */}
       {pendingDuplicate && (
         <div
           className="modal-scrim"
           role="dialog"
           aria-modal="true"
-          aria-label="Doublon détecté"
+          aria-labelledby="duplicate-modal-title"
           data-testid="duplicate-import-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              cancelDuplicate();
+            }
+          }}
         >
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <h2 style={{ margin: 0, fontSize: 19 }}>Ce livre est déjà dans votre bibliothèque</h2>
-            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Un fichier identique (même empreinte SHA-256) existe déjà sous le titre{' '}
-              <strong>« {pendingDuplicate.existingBook.title} »</strong>.
+          <div
+            ref={duplicateModalRef}
+            tabIndex={-1}
+            className="glass-sheet modal-dialog"
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          >
+            <h2 id="duplicate-modal-title" className="editorial-heading" style={{ margin: 0, fontSize: 19 }}>
+              Livre déjà présent
+            </h2>
+            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              <strong>« {pendingDuplicate.existingBook.title} »</strong> existe déjà dans votre
+              bibliothèque.
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
               <button type="button" className="btn" onClick={cancelDuplicate}>
@@ -992,7 +967,7 @@ export const LibraryTab: React.FC = () => {
                 className="btn btn-primary"
                 onClick={() => void confirmDuplicate()}
               >
-                Importer quand même une copie
+                Importer une copie
               </button>
             </div>
           </div>
@@ -1012,9 +987,16 @@ export const LibraryTab: React.FC = () => {
             }
           }}
         >
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div
+            ref={shelfModalRef}
+            tabIndex={-1}
+            className="glass-sheet modal-dialog"
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ margin: 0, fontSize: 19 }}>Gérer les étagères</h2>
+              <h2 className="editorial-heading" style={{ margin: 0, fontSize: 19 }}>
+                Étagères
+              </h2>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"
@@ -1039,20 +1021,9 @@ export const LibraryTab: React.FC = () => {
               </button>
             </form>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="grouped-list">
               {shelves.map((shelf) => (
-                <div
-                  key={shelf.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '8px 12px',
-                    borderRadius: 12,
-                    background: 'var(--glass-subtle-bg)',
-                  }}
-                >
+                <div key={shelf.id} className="grouped-row">
                   {editingShelfId === shelf.id ? (
                     <>
                       <input
@@ -1072,25 +1043,25 @@ export const LibraryTab: React.FC = () => {
                   ) : (
                     <>
                       <span style={{ fontWeight: 600, fontSize: 14 }}>{shelf.name}</span>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 4 }}>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-icon"
+                          className="btn btn-ghost btn-icon-compact"
                           aria-label={`Renommer ${shelf.name}`}
                           onClick={() => {
                             setEditingShelfId(shelf.id);
                             setEditingShelfName(shelf.name);
                           }}
                         >
-                          <Edit3 size={14} />
+                          <Edit3 size={15} />
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-icon"
+                          className="btn btn-ghost btn-icon-compact"
                           aria-label={`Supprimer ${shelf.name}`}
                           onClick={() => void deleteShelf(shelf.id)}
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={15} />
                         </button>
                       </div>
                     </>

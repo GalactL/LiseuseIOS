@@ -304,7 +304,7 @@ struct BookDetailsSheet: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(textSecondary)
                         .frame(width: 32, height: 32)
                         .background(
@@ -315,6 +315,8 @@ struct BookDetailsSheet: View {
                             Circle()
                                 .strokeBorder(hairlineColor, lineWidth: 0.75)
                         )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Fermer")

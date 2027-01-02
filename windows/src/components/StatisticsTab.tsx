@@ -23,18 +23,14 @@ export const StatisticsTab: React.FC = () => {
   return (
     <section id="panel-statistiques" role="tabpanel" aria-labelledby="tab-statistiques">
       <header className="page-header">
-        <div>
-          <h1 className="page-title">Statistiques</h1>
-          <p className="page-subtitle">
-            Temps de lecture actif fusionné sur l’ensemble de vos appareils
-          </p>
-        </div>
+        <h1 className="page-title">Statistiques</h1>
       </header>
 
+      <div className="section-label">Vue d’ensemble</div>
       <div className="stats-cards-grid">
         <div className="glass-card stat-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 13 }}>
-            <Clock size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--text-secondary)', fontSize: 13 }}>
+            <Clock size={15} style={{ color: 'var(--accent-text)' }} />
             <span>Aujourd’hui</span>
           </div>
           <div className="stat-value" data-testid="stat-today">
@@ -43,8 +39,8 @@ export const StatisticsTab: React.FC = () => {
         </div>
 
         <div className="glass-card stat-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 13 }}>
-            <Calendar size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--text-secondary)', fontSize: 13 }}>
+            <Calendar size={15} style={{ color: 'var(--accent-text)' }} />
             <span>Cette semaine</span>
           </div>
           <div className="stat-value" data-testid="stat-week">
@@ -53,22 +49,22 @@ export const StatisticsTab: React.FC = () => {
         </div>
 
         <div className="glass-card stat-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 13 }}>
-            <BookOpen size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--text-secondary)', fontSize: 13 }}>
+            <BookOpen size={15} style={{ color: 'var(--accent-text)' }} />
             <span>Total</span>
           </div>
           <div className="stat-value" data-testid="stat-total">
             {formatReadingDuration(summary.totalDurationSeconds)}
           </div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
             {summary.totalSessionCount} session{summary.totalSessionCount > 1 ? 's' : ''}
           </div>
         </div>
 
         <div className="glass-card stat-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 13 }}>
-            <Flame size={16} />
-            <span>Série actuelle</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--text-secondary)', fontSize: 13 }}>
+            <Flame size={15} style={{ color: 'var(--accent-text)' }} />
+            <span>Série en cours</span>
           </div>
           <div className="stat-value" data-testid="stat-streak">
             {formatStreakDays(summary.currentStreakDays)}
@@ -78,7 +74,7 @@ export const StatisticsTab: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               gap: 5,
-              fontSize: 12,
+              fontSize: 12.5,
               color: 'var(--text-secondary)',
               marginTop: 4,
             }}
@@ -90,8 +86,8 @@ export const StatisticsTab: React.FC = () => {
       </div>
 
       {/* 7-day activity chart */}
-      <div className="glass-card" style={{ padding: '20px 22px', marginBottom: 20 }}>
-        <div className="section-kicker">Activité des 7 derniers jours</div>
+      <div className="section-label">7 derniers jours</div>
+      <div className="glass-card" style={{ padding: '18px 22px', marginBottom: 22 }}>
         <div className="chart-bars" role="img" aria-label="Graphique de lecture sur les 7 derniers jours">
           {summary.last7Days.map((day) => {
             const pct =
@@ -102,7 +98,7 @@ export const StatisticsTab: React.FC = () => {
               <div key={day.dayKey} className="chart-col">
                 <div
                   style={{
-                    fontSize: 11,
+                    fontSize: 11.5,
                     color: 'var(--text-secondary)',
                     fontVariantNumeric: 'tabular-nums',
                     minHeight: 16,
@@ -135,43 +131,31 @@ export const StatisticsTab: React.FC = () => {
       </div>
 
       {/* Per-book stats */}
-      <div className="glass-card" style={{ padding: '20px 22px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-          <div className="section-kicker">Par livre</div>
-          {summary.orphanedSessionCount > 0 && (
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              Inclut {formatReadingDuration(summary.orphanedDurationSeconds)} d’historique de livres supprimés dans les totaux
-            </span>
-          )}
-        </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+        <div className="section-label">Par livre</div>
+        {summary.orphanedSessionCount > 0 && (
+          <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+            Inclut {formatReadingDuration(summary.orphanedDurationSeconds)} de livres supprimés dans les totaux
+          </span>
+        )}
+      </div>
 
+      <div className="glass-card" style={{ padding: '12px 20px' }}>
         {summary.perBookStats.length === 0 ? (
-          <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: 0 }}>
-            Aucune session de lecture enregistrée pour vos livres actuels. Ouvrez un livre pour commencer le suivi automatique.
+          <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '8px 0' }}>
+            Aucune séance enregistrée.
           </p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="grouped-list">
             {summary.perBookStats.map((stat) => {
               const book = books.find((b) => b.id === stat.bookID);
               return (
-                <div
-                  key={stat.bookID}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '12px 14px',
-                    borderRadius: 14,
-                    background: 'var(--glass-subtle-bg)',
-                  }}
-                >
+                <div key={stat.bookID} className="grouped-row">
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 14.5 }}>{stat.title}</div>
-                    <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    <div className="editorial-heading" style={{ fontSize: 15.5 }}>{stat.title}</div>
+                    <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
                       {stat.author ? `${stat.author} · ` : ''}
-                      {stat.sessionCount} session{stat.sessionCount > 1 ? 's' : ''} · Dernière lecture :{' '}
-                      {formatTimestampFr(stat.lastReadAt)}
+                      {stat.sessionCount} session{stat.sessionCount > 1 ? 's' : ''} · {formatTimestampFr(stat.lastReadAt)}
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
@@ -182,7 +166,6 @@ export const StatisticsTab: React.FC = () => {
                       <button
                         type="button"
                         className="btn"
-                        style={{ padding: '6px 12px', fontSize: 12.5 }}
                         onClick={() => void openBook(book)}
                       >
                         Lire

@@ -288,6 +288,68 @@ describe('Keyboard & ARIA accessibility regressions', () => {
       expect(screen.queryByTestId('qr-pairing-modal')).not.toBeInTheDocument();
     });
   });
+
+  it('traps Tab/Shift+Tab inside dialogs and restores focus to the trigger on close', async () => {
+    render(<App />);
+    await screen.findByTestId('books-grid');
+
+    const shelvesTrigger = screen.getByRole('button', { name: /Gérer les étagères/i });
+    shelvesTrigger.focus();
+    expect(document.activeElement).toBe(shelvesTrigger);
+
+    fireEvent.click(shelvesTrigger);
+    const dialog = await screen.findByRole('dialog', { name: /Gérer les étagères/i });
+
+    const buttons = within(dialog).getAllByRole('button');
+    const firstCloseBtn = buttons[0];
+    const lastBtn = buttons[buttons.length - 1];
+
+    await waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+
+    // Tab on last focusable element wraps back to first focusable element inside dialog
+    lastBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(firstCloseBtn);
+
+    // Shift+Tab on first focusable element wraps to last focusable element inside dialog
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+
+    // Escape closes modal and restores focus to original trigger
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Gérer les étagères/i })).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(shelvesTrigger);
+  });
+
+  it('marks background <main> inert and aria-hidden while a full-screen reader is open', async () => {
+    render(<App />);
+    await screen.findByTestId('books-grid');
+
+    const mainEl = document.querySelector('main.app-main-scroll') as HTMLElement;
+    expect(mainEl).not.toBeNull();
+    expect(mainEl.hasAttribute('inert')).toBe(false);
+    expect(mainEl).not.toHaveAttribute('aria-hidden', 'true');
+
+    // Open EPUB reader via the Continue Reading hero trigger button
+    const hero = screen.getByTestId('continue-reading-hero');
+    fireEvent.click(within(hero).getByRole('button', { name: 'Les Misérables' }));
+    const reader = await screen.findByTestId('epub-reader-view');
+
+    expect(mainEl.hasAttribute('inert')).toBe(true);
+    expect(mainEl).toHaveAttribute('aria-hidden', 'true');
+
+    // Close reader -> <main> is interactive again
+    fireEvent.click(within(reader).getByRole('button', { name: /Fermer le lecteur/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('epub-reader-view')).not.toBeInTheDocument();
+    });
+    expect(mainEl.hasAttribute('inert')).toBe(false);
+    expect(mainEl).not.toHaveAttribute('aria-hidden', 'true');
+  });
 });
 
 describe('Active reader sync, PDF pageCount=0 clamping, PDF search highlight & theme mode sync', () => {
@@ -464,10 +526,14 @@ describe('Active reader sync, PDF pageCount=0 clamping, PDF search highlight & t
     render(<App />);
     await screen.findByTestId('books-grid');
 
+    const getLibrarySpy = vi.spyOn(demoBridge, 'getLibraryState');
+    getLibrarySpy.mockClear();
+
     fireEvent.click(screen.getByRole('tab', { name: /Réglages/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^Sombre$/i }));
 
     await waitFor(async () => {
+      expect(getLibrarySpy).toHaveBeenCalledTimes(1);
       const updated = await demoBridge.getLibraryState();
       const updatedPapier = updated.books.find((b) => b.id === bookPapier.id);
       const updatedSepia = updated.books.find((b) => b.id === bookSepia.id);

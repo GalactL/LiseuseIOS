@@ -698,10 +698,12 @@ private struct LiquidGlassSurfaceModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     func body(content: Content) -> some View {
@@ -724,10 +726,12 @@ private struct LiquidGlassCapsuleModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     func body(content: Content) -> some View {
@@ -900,10 +904,12 @@ private struct ReaderGlassSurfaceModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     func body(content: Content) -> some View {
@@ -924,10 +930,12 @@ private struct ReaderGlassCapsuleModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     func body(content: Content) -> some View {
@@ -947,10 +955,12 @@ private struct LiquidGlassScrollHeaderModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     private var reducedGlassHeaderBackground: Color {
@@ -1051,10 +1061,12 @@ private struct LiquidGlassAccentCapsuleRimModifier: ViewModifier {
 
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var isReducedGlass: Bool {
-        appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
+        let base = appearanceStore?.effectiveReducedGlass(systemReduceTransparency: systemReduceTransparency)
             ?? systemReduceTransparency
+        return base || colorSchemeContrast == .increased
     }
 
     func body(content: Content) -> some View {

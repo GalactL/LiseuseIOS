@@ -32,6 +32,7 @@ import {
 } from '../lib/readerTapZones';
 import { ActiveReadingSessionTracker } from '../lib/sessionTracker';
 import { EDITORIAL_THEMES, getReaderShellStyle } from '../lib/theme';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 import type {
   Book,
@@ -129,6 +130,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   }
   const pointerDownRef = useRef<{ x: number; y: number; hadSelection: boolean } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
   const trackerRef = useRef<ActiveReadingSessionTracker | null>(null);
   const scrollSaveTimerRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
@@ -146,6 +148,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
   const lastBookIdRef = useRef(book.id);
 
   const prefs = localPrefs.readerPreferences;
+  useDialogFocusTrap(drawerPanelRef, activeDrawer !== 'none');
   const effectiveTheme: ReadingTheme = book.preferredTheme ?? prefs.theme;
   const isReducedGlass =
     localPrefs.appearance.reducedGlass ||
@@ -892,9 +895,14 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
             }
           }}
         >
-          <div className="glass-sheet drawer-panel" style={{ color: 'var(--text-primary)' }}>
+          <div
+            ref={drawerPanelRef}
+            tabIndex={-1}
+            className="glass-sheet drawer-panel"
+            style={{ color: 'var(--text-primary)' }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 id="epub-drawer-title" style={{ margin: 0, fontSize: 18 }}>
+              <h3 id="epub-drawer-title" className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
                 {activeDrawer === 'toc'
                   ? 'Sommaire'
                   : activeDrawer === 'bookmarks'
@@ -916,7 +924,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
             {activeDrawer === 'display' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 <div>
-                  <div className="section-kicker" style={{ marginBottom: 8 }}>Thème éditorial</div>
+                  <div className="section-label">Thème éditorial</div>
                   <div className="segmented-control">
                     {(['papier', 'sepia', 'nuit'] as ReadingTheme[]).map((t) => (
                       <button
@@ -939,7 +947,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
                 </div>
 
                 <div>
-                  <div className="section-kicker" style={{ marginBottom: 8 }}>Police</div>
+                  <div className="section-label">Police</div>
                   <div className="segmented-control">
                     {(
                       [
@@ -968,7 +976,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
 
                 <div>
                   <div className="setting-row" style={{ marginBottom: 6 }}>
-                    <span className="section-kicker">Taille</span>
+                    <span className="section-label" style={{ margin: 0 }}>Taille</span>
                     <strong>{Math.round(prefs.fontSizePoints)} pt</strong>
                   </div>
                   <input
@@ -992,7 +1000,7 @@ export const EPUBReaderView: React.FC<EPUBReaderViewProps> = ({ book, onClose })
                 </div>
 
                 <div>
-                  <div className="section-kicker" style={{ marginBottom: 8 }}>Interligne</div>
+                  <div className="section-label">Interligne</div>
                   <div className="segmented-control">
                     {(
                       [

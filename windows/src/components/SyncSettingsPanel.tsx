@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getBridge } from '../lib/bridge';
 import { formatTimestampFr } from '../lib/libraryHelpers';
+import { useDialogFocusTrap } from '../lib/useDialogFocusTrap';
 import { useLiseuseStore } from '../lib/useLiseuseStore';
 
 export const SyncSettingsPanel: React.FC = () => {
@@ -27,6 +28,10 @@ export const SyncSettingsPanel: React.FC = () => {
     resetRemoteVault,
     pushToast,
   } = useLiseuseStore();
+
+  const qrModalRef = useRef<HTMLDivElement | null>(null);
+  const disconnectModalRef = useRef<HTMLDivElement | null>(null);
+  const resetModalRef = useRef<HTMLDivElement | null>(null);
 
   // Unconfigured setup state
   const [setupMode, setSetupMode] = useState<'manual' | 'uri'>('manual');
@@ -46,6 +51,10 @@ export const SyncSettingsPanel: React.FC = () => {
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
   const [resetConfirmText, setResetConfirmText] = useState('');
+
+  useDialogFocusTrap(qrModalRef, qrStep !== 'closed');
+  useDialogFocusTrap(disconnectModalRef, confirmDisconnect);
+  useDialogFocusTrap(resetModalRef, resetStep > 0);
 
   useEffect(() => {
     if (qrStep === 'closed' && !confirmDisconnect && resetStep === 0) {
@@ -89,7 +98,7 @@ export const SyncSettingsPanel: React.FC = () => {
         await navigator.clipboard.writeText(text);
       }
       onDone?.();
-      pushToast('Copié dans le presse-papiers.', 'success');
+      pushToast('Copié.', 'success');
     } catch {
       pushToast('Impossible de copier automatiquement.', 'error');
     }
@@ -104,11 +113,11 @@ export const SyncSettingsPanel: React.FC = () => {
       return;
     }
     if (!accessToken.trim()) {
-      setFormError("Le jeton d'accès serveur (Bearer Token) est obligatoire.");
+      setFormError("Le jeton d'accès serveur est obligatoire.");
       return;
     }
     if (syncSecretKey.trim().length < 16) {
-      setFormError('La clé secrète de chiffrement doit contenir au moins 16 caractères.');
+      setFormError('La clé secrète doit contenir au moins 16 caractères.');
       return;
     }
 
@@ -131,7 +140,7 @@ export const SyncSettingsPanel: React.FC = () => {
     e.preventDefault();
     setFormError(null);
     if (!pairingUriInput.trim().startsWith('liseuse-sync://pair')) {
-      setFormError('Collez une URI commençant par liseuse-sync://pair…');
+      setFormError('Collez un lien commençant par liseuse-sync://pair…');
       return;
     }
     setSubmitting(true);
@@ -177,40 +186,226 @@ export const SyncSettingsPanel: React.FC = () => {
 
   if (!syncStatus.isConfigured) {
     return (
-      <div className="glass-card settings-section" style={{ gridColumn: '1 / -1' }} data-testid="sync-settings-unconfigured">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <div>
-            <div className="section-kicker">Synchronisation (VPS chiffré E2EE)</div>
-            <h2 style={{ margin: '4px 0 0', fontSize: 18 }}>Connecter votre serveur personnel</h2>
+      <div className="settings-group" style={{ gridColumn: '1 / -1' }} data-testid="sync-settings-unconfigured">
+        <div className="section-label">Synchronisation</div>
+        <div className="glass-card settings-section">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h2 className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
+              Serveur personnel
+            </h2>
+
+            <div className="segmented-control" role="group" aria-label="Mode de configuration">
+              <button
+                type="button"
+                className="segmented-btn"
+                aria-pressed={setupMode === 'manual'}
+                onClick={() => {
+                  setSetupMode('manual');
+                  setFormError(null);
+                }}
+              >
+                Manuelle
+              </button>
+              <button
+                type="button"
+                className="segmented-btn"
+                aria-pressed={setupMode === 'uri'}
+                onClick={() => {
+                  setSetupMode('uri');
+                  setFormError(null);
+                }}
+              >
+                Code de jumelage
+              </button>
+            </div>
           </div>
 
-          <div className="segmented-control" role="group" aria-label="Mode de configuration">
-            <button
-              type="button"
-              className="segmented-btn"
-              aria-pressed={setupMode === 'manual'}
-              onClick={() => {
-                setSetupMode('manual');
-                setFormError(null);
+          {formError && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 14px',
+                borderRadius: 12,
+                background: 'var(--destructive-tint-bg)',
+                color: 'var(--destructive)',
+                fontSize: 13.5,
+                fontWeight: 600,
               }}
             >
-              Configuration manuelle
-            </button>
-            <button
-              type="button"
-              className="segmented-btn"
-              aria-pressed={setupMode === 'uri'}
-              onClick={() => {
-                setSetupMode('uri');
-                setFormError(null);
+              {formError}
+            </div>
+          )}
+
+          {setupMode === 'manual' ? (
+            <form onSubmit={(e) => void handleManualSetup(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Adresse HTTPS du serveur</span>
+                  <input
+                    className="input"
+                    type="url"
+                    placeholder="https://sync.mon-domaine.fr"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                    required
+                  />
+                </label>
+
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Nom de cet appareil</span>
+                  <input
+                    className="input"
+                    value={deviceName}
+                    onChange={(e) => setDeviceName(e.target.value)}
+                    placeholder="PC Windows"
+                  />
+                </label>
+              </div>
+
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Jeton d’accès serveur</span>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="Jeton configuré sur votre serveur"
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  required
+                />
+              </label>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+                  <span style={{ color: 'var(--text-secondary)' }}>Clé secrète de chiffrement</span>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: '1 1 240px', fontFamily: 'monospace' }}
+                      placeholder="Générez ou collez votre clé secrète"
+                      value={syncSecretKey}
+                      onChange={(e) => setSyncSecretKey(e.target.value)}
+                      required
+                    />
+                    <button type="button" className="btn" onClick={() => void handleGenerateKey()}>
+                      <KeyRound size={15} />
+                      Générer une clé sécurisée
+                    </button>
+                    {syncSecretKey && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleCopyText(syncSecretKey, () => setCopiedKey(true))}
+                      >
+                        {copiedKey ? <Check size={15} /> : <Copy size={15} />}
+                        {copiedKey ? 'Copiée' : 'Copier'}
+                      </button>
+                    )}
+                  </div>
+                </label>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <ShieldAlert size={15} style={{ color: 'var(--bookmark-gold)', flexShrink: 0 }} />
+                  <span>Conservez cette clé : elle ne peut pas être récupérée depuis le serveur.</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>
+                  <Cloud size={15} />
+                  {submitting ? 'Connexion…' : 'Activer'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={(e) => void handlePairUri(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Lien de jumelage</span>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  style={{ fontFamily: 'monospace', fontSize: 12.5 }}
+                  placeholder="liseuse-sync://pair?v=1&payload=..."
+                  value={pairingUriInput}
+                  onChange={(e) => setPairingUriInput(e.target.value)}
+                  required
+                />
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>
+                  <Link2 size={15} />
+                  {submitting ? 'Jumelage…' : 'Relier cet appareil'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="settings-group" style={{ gridColumn: '1 / -1' }} data-testid="sync-settings-configured">
+      <div className="section-label">Synchronisation</div>
+      <div className="glass-card settings-section">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <h2 className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
+            {syncStatus.serverUrl}
+          </h2>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={syncStatus.isSyncing}
+            onClick={() => void syncNow(false)}
+          >
+            <RefreshCw size={15} />
+            {syncStatus.isSyncing ? 'Synchronisation…' : 'Synchroniser'}
+          </button>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+            gap: 12,
+            paddingTop: 4,
+            fontSize: 13,
+          }}
+        >
+          <div>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Appareil</div>
+            <strong>{syncStatus.deviceName}</strong>
+          </div>
+          <div>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Dernière synchro</div>
+            <strong>{formatTimestampFr(syncStatus.lastSyncedAt)}</strong>
+          </div>
+          <div>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>En attente</div>
+            <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{syncStatus.pendingChangesCount}</strong>
+          </div>
+          <div>
+            <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Conflits</div>
+            <strong
+              style={{
+                fontVariantNumeric: 'tabular-nums',
+                color: syncStatus.unresolvedConflictsCount > 0 ? 'var(--destructive)' : undefined,
               }}
             >
-              Relier via un code/URI de jumelage
-            </button>
+              {syncStatus.unresolvedConflictsCount}
+            </strong>
           </div>
         </div>
 
-        {formError && (
+        {syncStatus.lastError && (
           <div
             role="alert"
             style={{
@@ -218,379 +413,241 @@ export const SyncSettingsPanel: React.FC = () => {
               borderRadius: 12,
               background: 'var(--destructive-tint-bg)',
               color: 'var(--destructive)',
-              fontSize: 13.5,
-              fontWeight: 600,
+              fontSize: 13,
             }}
           >
-            {formError}
+            {syncStatus.lastError}
           </div>
         )}
 
-        {setupMode === 'manual' ? (
-          <form onSubmit={(e) => void handleManualSetup(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                <span style={{ color: 'var(--text-secondary)' }}>URL HTTPS du serveur VPS</span>
-                <input
-                  className="input"
-                  type="url"
-                  placeholder="https://sync.mon-domaine.fr"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  required
-                />
-              </label>
+        <hr className="hairline-divider" />
 
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                <span style={{ color: 'var(--text-secondary)' }}>Nom de cet appareil</span>
-                <input
-                  className="input"
-                  value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                  placeholder="PC Windows"
-                />
-              </label>
-            </div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button type="button" className="btn" onClick={() => setQrStep('confirm')}>
+            <QrCode size={15} />
+            Afficher le QR code de jumelage
+          </button>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-              <span style={{ color: 'var(--text-secondary)' }}>Jeton d’accès serveur (Bearer Token)</span>
-              <input
-                className="input"
-                type="password"
-                placeholder="Jeton configuré sur votre VPS"
-                value={accessToken}
-                onChange={(e) => setAccessToken(e.target.value)}
-                required
-              />
-            </label>
+          <button type="button" className="btn" onClick={() => setConfirmDisconnect(true)}>
+            <Unlink size={15} />
+            Déconnecter
+          </button>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-                <span style={{ color: 'var(--text-secondary)' }}>Clé secrète de chiffrement (E2EE)</span>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <input
-                    className="input"
-                    style={{ flex: '1 1 240px', fontFamily: 'monospace' }}
-                    placeholder="Générez ou collez votre clé secrète"
-                    value={syncSecretKey}
-                    onChange={(e) => setSyncSecretKey(e.target.value)}
-                    required
-                  />
-                  <button type="button" className="btn" onClick={() => void handleGenerateKey()}>
-                    <KeyRound size={15} />
-                    Générer une clé sécurisée
-                  </button>
-                  {syncSecretKey && (
+          <button
+            type="button"
+            className="btn btn-destructive"
+            onClick={() => setResetStep(1)}
+          >
+            <AlertTriangle size={15} />
+            Réinitialiser le coffre distant
+          </button>
+        </div>
+
+        {/* QR Code Confirmation & Display Modal */}
+        {qrStep !== 'closed' && (
+          <div
+            className="modal-scrim"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="qr-modal-title"
+            data-testid="qr-pairing-modal"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setQrStep('closed');
+                setQrDataUrl(null);
+                setQrUri(null);
+              }
+            }}
+          >
+            <div
+              ref={qrModalRef}
+              tabIndex={-1}
+              className="glass-sheet modal-dialog"
+              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 id="qr-modal-title" className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
+                  Jumeler un appareil
+                </h3>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Fermer"
+                  onClick={() => {
+                    setQrStep('closed');
+                    setQrDataUrl(null);
+                    setQrUri(null);
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {qrStep === 'confirm' ? (
+                <>
+                  <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    Ce QR code inclut votre <strong>clé secrète de chiffrement</strong>. Vérifiez que
+                    votre écran est à l’abri des regards.
+                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                    <button type="button" className="btn" onClick={() => setQrStep('closed')}>
+                      Annuler
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={() => void handleRevealQr()}>
+                      Confirmer et afficher le QR code
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                  {qrDataUrl && (
+                    <img
+                      src={qrDataUrl}
+                      alt="QR code de jumelage Liseuse"
+                      style={{
+                        width: 220,
+                        height: 220,
+                        borderRadius: 14,
+                        background: 'var(--qr-surface-bg)',
+                        padding: 8,
+                      }}
+                    />
+                  )}
+                  <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', textAlign: 'center' }}>
+                    Scannez depuis iOS ou copiez le lien pour Windows.
+                  </p>
+                  {qrUri && (
                     <button
                       type="button"
                       className="btn"
-                      onClick={() => void handleCopyText(syncSecretKey, () => setCopiedKey(true))}
+                      onClick={() => void handleCopyText(qrUri)}
                     >
-                      {copiedKey ? <Check size={15} /> : <Copy size={15} />}
-                      {copiedKey ? 'Copiée' : 'Copier'}
+                      <Copy size={14} />
+                      Copier l’URI de jumelage
                     </button>
                   )}
                 </div>
-              </label>
+              )}
+            </div>
+          </div>
+        )}
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 8,
-                  padding: '10px 12px',
-                  borderRadius: 12,
-                  background: 'var(--glass-subtle-bg)',
-                  fontSize: 12.5,
-                  color: 'var(--text-secondary)',
-                  lineHeight: 1.45,
-                }}
-              >
-                <ShieldAlert size={16} style={{ color: 'var(--bookmark-gold)', flexShrink: 0, marginTop: 1 }} />
-                <span>
-                  <strong>Sauvegardez impérativement cette clé secrète :</strong> votre serveur VPS ne
-                  reçoit que des données chiffrées (zéro-connaissance). En cas de perte, la clé ne peut
-                  pas être récupérée depuis le serveur.
-                </span>
+        {/* Disconnect confirmation */}
+        {confirmDisconnect && (
+          <div
+            className="modal-scrim"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="disconnect-modal-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setConfirmDisconnect(false);
+              }
+            }}
+          >
+            <div
+              ref={disconnectModalRef}
+              tabIndex={-1}
+              className="glass-sheet modal-dialog"
+              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <h3 id="disconnect-modal-title" className="editorial-heading" style={{ margin: 0, fontSize: 18 }}>
+                Déconnecter cet appareil ?
+              </h3>
+              <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                Vos livres téléchargés sur cet appareil restent intacts.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button type="button" className="btn" onClick={() => setConfirmDisconnect(false)}>
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-destructive-solid"
+                  onClick={async () => {
+                    await disconnectSync();
+                    setConfirmDisconnect(false);
+                  }}
+                >
+                  Déconnecter
+                </button>
               </div>
             </div>
+          </div>
+        )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                <Cloud size={15} />
-                {submitting ? 'Connexion et chiffrement…' : 'Activer la synchronisation'}
-              </button>
+        {/* Double confirmation for Reset Remote Vault */}
+        {resetStep > 0 && (
+          <div
+            className="modal-scrim"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-vault-modal-title"
+          >
+            <div
+              ref={resetModalRef}
+              tabIndex={-1}
+              className="glass-sheet modal-dialog"
+              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <h3 id="reset-vault-modal-title" className="editorial-heading" style={{ margin: 0, fontSize: 18, color: 'var(--destructive)' }}>
+                {resetStep === 1
+                  ? 'Réinitialiser le coffre distant ?'
+                  : 'Confirmation définitive'}
+              </h3>
+              {resetStep === 1 ? (
+                <>
+                  <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    Remplace les données distantes par celles de cet appareil. Les autres appareils
+                    devront être rejumelés.
+                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                    <button type="button" className="btn" onClick={() => setResetStep(0)}>
+                      Annuler
+                    </button>
+                    <button type="button" className="btn btn-destructive" onClick={() => setResetStep(2)}>
+                      Continuer
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    Tapez <strong>REINITIALISER</strong> pour confirmer :
+                  </p>
+                  <input
+                    className="input"
+                    aria-label="Confirmation de réinitialisation (tapez REINITIALISER)"
+                    value={resetConfirmText}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    placeholder="REINITIALISER"
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setResetStep(0);
+                        setResetConfirmText('');
+                      }}
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-destructive-solid"
+                      disabled={resetConfirmText.trim().toUpperCase() !== 'REINITIALISER' || submitting}
+                      onClick={() => void handleConfirmReset()}
+                    >
+                      {submitting ? 'Réinitialisation…' : 'Réinitialiser'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
-          </form>
-        ) : (
-          <form onSubmit={(e) => void handlePairUri(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
-              <span style={{ color: 'var(--text-secondary)' }}>
-                Code / URI de jumelage généré depuis votre autre appareil
-              </span>
-              <textarea
-                className="textarea"
-                rows={3}
-                style={{ fontFamily: 'monospace', fontSize: 12.5 }}
-                placeholder="liseuse-sync://pair?v=1&payload=..."
-                value={pairingUriInput}
-                onChange={(e) => setPairingUriInput(e.target.value)}
-                required
-              />
-            </label>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                <Link2 size={15} />
-                {submitting ? 'Jumelage en cours…' : 'Relier cet appareil'}
-              </button>
-            </div>
-          </form>
+          </div>
         )}
       </div>
-    );
-  }
-
-  return (
-    <div className="glass-card settings-section" style={{ gridColumn: '1 / -1' }} data-testid="sync-settings-configured">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <div className="section-kicker">Synchronisation (VPS chiffré E2EE)</div>
-          <h2 style={{ margin: '4px 0 0', fontSize: 18 }}>Connecté — {syncStatus.serverUrl}</h2>
-        </div>
-
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={syncStatus.isSyncing}
-          onClick={() => void syncNow(false)}
-        >
-          <RefreshCw size={15} />
-          {syncStatus.isSyncing ? 'Synchronisation…' : 'Synchroniser maintenant'}
-        </button>
-      </div>
-
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-          gap: 10,
-          padding: '12px 14px',
-          borderRadius: 14,
-          background: 'var(--glass-subtle-bg)',
-          fontSize: 13,
-        }}
-      >
-        <div>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Appareil</div>
-          <strong>{syncStatus.deviceName}</strong>
-        </div>
-        <div>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Dernière synchro</div>
-          <strong>{formatTimestampFr(syncStatus.lastSyncedAt)}</strong>
-        </div>
-        <div>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Modifications en attente</div>
-          <strong>{syncStatus.pendingChangesCount}</strong>
-        </div>
-        <div>
-          <div style={{ color: 'var(--text-secondary)', fontSize: 12 }}>Conflits à résoudre</div>
-          <strong style={{ color: syncStatus.unresolvedConflictsCount > 0 ? 'var(--destructive)' : undefined }}>
-            {syncStatus.unresolvedConflictsCount}
-          </strong>
-        </div>
-      </div>
-
-      {syncStatus.lastError && (
-        <div
-          role="alert"
-          style={{
-            padding: '10px 14px',
-            borderRadius: 12,
-            background: 'var(--destructive-tint-bg)',
-            color: 'var(--destructive)',
-            fontSize: 13,
-          }}
-        >
-          Dernière erreur : {syncStatus.lastError}
-        </div>
-      )}
-
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        <button type="button" className="btn" onClick={() => setQrStep('confirm')}>
-          <QrCode size={15} />
-          Afficher le QR code de jumelage
-        </button>
-
-        <button type="button" className="btn" onClick={() => setConfirmDisconnect(true)}>
-          <Unlink size={15} />
-          Déconnecter
-        </button>
-
-        <button
-          type="button"
-          className="btn btn-destructive"
-          onClick={() => setResetStep(1)}
-        >
-          <AlertTriangle size={15} />
-          Réinitialiser le coffre distant
-        </button>
-      </div>
-
-      {/* QR Code Confirmation & Display Modal */}
-      {qrStep !== 'closed' && (
-        <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="QR code de jumelage" data-testid="qr-pairing-modal">
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 18 }}>Jumeler un autre appareil</h3>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label="Fermer"
-                onClick={() => {
-                  setQrStep('closed');
-                  setQrDataUrl(null);
-                  setQrUri(null);
-                }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {qrStep === 'confirm' ? (
-              <>
-                <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  Ce QR code contient l’URL de votre serveur, votre jeton d’accès et votre{' '}
-                  <strong>clé secrète de chiffrement</strong>. Assurez-vous que personne d’autre ne
-                  regarde votre écran avant de l’afficher.
-                </p>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                  <button type="button" className="btn" onClick={() => setQrStep('closed')}>
-                    Annuler
-                  </button>
-                  <button type="button" className="btn btn-primary" onClick={() => void handleRevealQr()}>
-                    Confirmer et afficher le QR code
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-                {qrDataUrl && (
-                  <img
-                    src={qrDataUrl}
-                    alt="QR code de jumelage Liseuse"
-                    style={{ width: 220, height: 220, borderRadius: 14, background: '#fff', padding: 8 }}
-                  />
-                )}
-                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', textAlign: 'center' }}>
-                  Scannez ce QR code depuis Liseuse sur iPhone/iPad, ou copiez l’URI pour un autre PC Windows.
-                </p>
-                {qrUri && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void handleCopyText(qrUri)}
-                  >
-                    <Copy size={14} />
-                    Copier l’URI de jumelage
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Disconnect confirmation */}
-      {confirmDisconnect && (
-        <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Déconnecter la synchronisation">
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <h3 style={{ margin: 0, fontSize: 18 }}>Déconnecter cet appareil ?</h3>
-            <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Les identifiants de synchronisation seront effacés de cet appareil. Tous vos livres
-              téléchargés localement resteront intacts.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" className="btn" onClick={() => setConfirmDisconnect(false)}>
-                Annuler
-              </button>
-              <button
-                type="button"
-                className="btn btn-destructive-solid"
-                onClick={async () => {
-                  await disconnectSync();
-                  setConfirmDisconnect(false);
-                }}
-              >
-                Déconnecter
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Double confirmation for Reset Remote Vault */}
-      {resetStep > 0 && (
-        <div className="modal-scrim" role="dialog" aria-modal="true" aria-label="Réinitialiser le coffre distant">
-          <div className="glass-sheet modal-dialog" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <h3 style={{ margin: 0, fontSize: 18, color: 'var(--destructive)' }}>
-              {resetStep === 1
-                ? 'Réinitialiser le coffre distant ? (Étape 1/2)'
-                : 'Confirmation définitive (Étape 2/2)'}
-            </h3>
-            {resetStep === 1 ? (
-              <>
-                <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  Cette action efface toutes les données chiffrées sur votre VPS puis réinitialise le
-                  coffre à partir de la bibliothèque locale de cet appareil. Les autres appareils
-                  devront être rejumelés.
-                </p>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                  <button type="button" className="btn" onClick={() => setResetStep(0)}>
-                    Annuler
-                  </button>
-                  <button type="button" className="btn btn-destructive" onClick={() => setResetStep(2)}>
-                    Continuer vers la confirmation
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  Tapez <strong>REINITIALISER</strong> pour confirmer la suppression et la
-                  recréation du coffre distant :
-                </p>
-                <input
-                  className="input"
-                  aria-label="Confirmation de réinitialisation (tapez REINITIALISER)"
-                  value={resetConfirmText}
-                  onChange={(e) => setResetConfirmText(e.target.value)}
-                  placeholder="REINITIALISER"
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setResetStep(0);
-                      setResetConfirmText('');
-                    }}
-                  >
-                    Annuler
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-destructive-solid"
-                    disabled={resetConfirmText.trim().toUpperCase() !== 'REINITIALISER' || submitting}
-                    onClick={() => void handleConfirmReset()}
-                  >
-                    {submitting ? 'Réinitialisation…' : 'Réinitialiser définitivement'}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
