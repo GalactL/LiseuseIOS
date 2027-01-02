@@ -119,9 +119,9 @@ final class FastReaderTapResolver {
 /// when a touch lands directly on text (short-delay highlight long-presses with
 /// `minimumPressDuration < 0.35`, `UITextMultiTapRecognizer`, `_UITextSelectionForceGesture`,
 /// `WKDeferringGestureRecognizer`, etc.). Allowing simultaneous recognition with those
-/// non-pan/non-pinch/short-delay recognizers while keeping genuine long-presses (`>= 0.35s`
-/// or active `.began`/`.changed`), pans, pinches, swipes, and multi-taps exclusive ensures
-/// single-tap edge turns work reliably directly on words without breaking text selection.
+/// non-pan/non-pinch/short-delay recognizers while keeping genuine long-presses (`>= 0.35s`),
+/// pans, pinches, swipes, and multi-taps exclusive ensures single-tap edge turns work reliably
+/// directly on words without breaking text selection.
 enum ReaderSingleTapGesturePolicy {
     /// Minimum `minimumPressDuration` (in seconds) for a `UILongPressGestureRecognizer`
     /// to be treated as a genuine text-selection / context-menu long-press that blocks
@@ -174,11 +174,9 @@ enum ReaderSingleTapGesturePolicy {
             return false
         case .tap(let requiredTaps):
             return requiredTaps < 2
-        case .longPress(let minimumPressDuration, let state):
-            if state == .began || state == .changed {
-                return false
-            }
+        case .longPress(let minimumPressDuration, _):
             return minimumPressDuration.isFinite
+                && minimumPressDuration >= 0
                 && minimumPressDuration < minimumBlockingLongPressDuration
         case .other:
             return true

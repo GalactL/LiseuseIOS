@@ -310,6 +310,7 @@ extension EPUBPageWebView {
         private static let offlineRuleListIdentifier = "com.galactl.liseuse.epub.offline-blocklist"
         private static let selectionMessageName = "liseuseSelection"
         private static let selectionDismissSuppressionWindow: TimeInterval = 0.45
+        private static let transientSelectionSuppressionWindow: TimeInterval = 0.35
         private static let maxContentProcessCrashRecoveries = 3
         private static let crashRecoveryCooldownSeconds: TimeInterval = 10.0
         private static let pinchPreviewDeltaThreshold: Double = 0.015
@@ -381,6 +382,7 @@ extension EPUBPageWebView {
         private var loadGeneration: UInt64 = 0
         private var hasActiveDOMSelection: Bool = false
         private var lastSelectionClearedAt: Date? = nil
+        private var suppressTransientSelectionUntil: Date? = nil
         private var hadSelectionAtSingleTapTouchDown: Bool = false
         private var hadRecentlyClearedSelectionAtTouchDown: Bool = false
 
@@ -515,6 +517,7 @@ extension EPUBPageWebView {
             isChapterLoaded = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            suppressTransientSelectionUntil = nil
             hadSelectionAtSingleTapTouchDown = false
             hadRecentlyClearedSelectionAtTouchDown = false
             webView = nil
@@ -559,6 +562,7 @@ extension EPUBPageWebView {
                 isChapterLoaded = false
                 hasActiveDOMSelection = false
                 lastSelectionClearedAt = nil
+                suppressTransientSelectionUntil = nil
                 hadSelectionAtSingleTapTouchDown = false
                 hadRecentlyClearedSelectionAtTouchDown = false
                 (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
@@ -741,6 +745,7 @@ extension EPUBPageWebView {
             needsInitialPaginationAfterLayout = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            suppressTransientSelectionUntil = nil
             hadSelectionAtSingleTapTouchDown = false
             hadRecentlyClearedSelectionAtTouchDown = false
             chapterHasLinks = true
@@ -987,15 +992,26 @@ extension EPUBPageWebView {
             }
 
             let text = body["text"] as? String
-            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = active
-                && ReaderDictionaryPolicy.isLookupCandidate(text)
+            let isWithinTransientWindow = suppressTransientSelectionUntil.map { Date() <= $0 } ?? false
 
             if active {
+                if isWithinTransientWindow {
+                    hasActiveDOMSelection = false
+                    (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
+                    Task { @MainActor [weak self] in
+                        await self?.clearDOMSelection(recordDismissSuppression: false)
+                    }
+                    return
+                }
+
+                (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection =
+                    ReaderDictionaryPolicy.isLookupCandidate(text)
                 tapResolver.cancel()
                 hasActiveDOMSelection = true
                 lastSelectionClearedAt = nil
             } else {
-                if hasActiveDOMSelection {
+                (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
+                if hasActiveDOMSelection && !isWithinTransientWindow {
                     lastSelectionClearedAt = Date()
                 }
                 hasActiveDOMSelection = false
@@ -1023,8 +1039,15 @@ extension EPUBPageWebView {
             }
             let wasActive = hasActiveDOMSelection
             hasActiveDOMSelection = false
-            if recordDismissSuppression && wasActive {
-                lastSelectionClearedAt = Date()
+            if recordDismissSuppression {
+                suppressTransientSelectionUntil = nil
+                if wasActive {
+                    lastSelectionClearedAt = Date()
+                }
+            } else {
+                suppressTransientSelectionUntil = Date().addingTimeInterval(
+                    Self.transientSelectionSuppressionWindow
+                )
             }
             (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
             let clearSelectionScript = """
@@ -1751,6 +1774,8 @@ extension EPUBPageWebView {
             (function(params) {
               var body = document.body;
               if (!body) { return false; }
+              var sel = window.getSelection ? window.getSelection() : null;
+              if (sel && sel.rangeCount > 0) { sel.removeAllRanges(); }
               body.style.transformOrigin = '';
               body.style.transition = params.animated
                 ? 'transform ' + params.duration + 's cubic-bezier(0.22, 1, 0.36, 1)'
@@ -1927,17 +1952,34 @@ extension EPUBPageWebView {
                 return
             }
 
-            if shouldClearTransientSelection && hasActiveDOMSelection {
-                Task { @MainActor [weak self] in
-                    await self?.clearDOMSelection(recordDismissSuppression: false)
-                }
+            if shouldClearTransientSelection {
+                suppressTransientSelectionUntil = Date().addingTimeInterval(
+                    Self.transientSelectionSuppressionWindow
+                )
             }
 
             switch action {
             case .toggleHUD:
+                if shouldClearTransientSelection && hasActiveDOMSelection {
+                    Task { @MainActor [weak self] in
+                        await self?.clearDOMSelection(recordDismissSuppression: false)
+                    }
+                }
                 state.handleDoubleTap()
 
             case .previousPage:
+                if shouldClearTransientSelection && hasActiveDOMSelection {
+                    let willClearDuringTurn = isChapterLoaded
+                        && (currentPageIndex > 0 || state.canGoToPreviousChapter)
+                    if willClearDuringTurn {
+                        hasActiveDOMSelection = false
+                        (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
+                    } else {
+                        Task { @MainActor [weak self] in
+                            await self?.clearDOMSelection(recordDismissSuppression: false)
+                        }
+                    }
+                }
                 state.handleEdgeTap(
                     zone: .previousPage,
                     onPreviousPage: { [weak self] in
@@ -1946,6 +1988,18 @@ extension EPUBPageWebView {
                 )
 
             case .nextPage:
+                if shouldClearTransientSelection && hasActiveDOMSelection {
+                    let willClearDuringTurn = isChapterLoaded
+                        && (currentPageIndex < totalPages - 1 || state.canGoToNextChapter)
+                    if willClearDuringTurn {
+                        hasActiveDOMSelection = false
+                        (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
+                    } else {
+                        Task { @MainActor [weak self] in
+                            await self?.clearDOMSelection(recordDismissSuppression: false)
+                        }
+                    }
+                }
                 state.handleEdgeTap(
                     zone: .nextPage,
                     onNextPage: { [weak self] in
@@ -2043,6 +2097,9 @@ extension EPUBPageWebView {
                         return
                     }
                     if result.hasSelection {
+                        self.suppressTransientSelectionUntil = Date().addingTimeInterval(
+                            Self.transientSelectionSuppressionWindow
+                        )
                         Task { @MainActor [weak self] in
                             await self?.clearDOMSelection(recordDismissSuppression: false)
                         }

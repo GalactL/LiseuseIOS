@@ -310,7 +310,7 @@ final class FastReaderTapResolverTests: XCTestCase {
         )
     }
 
-    func testGesturePolicyBlocksGenuineLongPressActiveLongPressPanPinchSwipeAndDoubleTap() {
+    func testGesturePolicyBlocksGenuineLongPressPanPinchSwipeAndDoubleTap() {
         let singleTap = UITapGestureRecognizer()
         singleTap.numberOfTapsRequired = 1
 
@@ -390,30 +390,109 @@ final class FastReaderTapResolverTests: XCTestCase {
             )
         )
 
-        // Active .began or .changed long-press blocks simultaneous recognition even for short delays
+        let states: [UIGestureRecognizer.State] = [.possible, .began, .changed]
+
+        // Short-delay highlight long-presses (< 0.35s) stay simultaneous in .possible, .began, and .changed
+        for state in states {
+            XCTAssertTrue(
+                ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    with: .longPress(minimumPressDuration: 0.0, state: state)
+                )
+            )
+            XCTAssertTrue(
+                ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    with: .longPress(minimumPressDuration: 0.12, state: state)
+                )
+            )
+            XCTAssertTrue(
+                ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    with: .longPress(minimumPressDuration: 0.34, state: state)
+                )
+            )
+        }
+
+        // Genuine long-presses (>= 0.35s) are blocked in .possible, .began, and .changed
+        for state in states {
+            XCTAssertFalse(
+                ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    with: .longPress(minimumPressDuration: 0.35, state: state)
+                )
+            )
+            XCTAssertFalse(
+                ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    with: .longPress(minimumPressDuration: 0.5, state: state)
+                )
+            )
+        }
+
+        // Negative, NaN, and infinite durations are always blocked
+        let invalidDurations: [TimeInterval] = [-0.01, -0.5, .nan, .infinity, -TimeInterval.infinity]
+        for invalidDuration in invalidDurations {
+            for state in states {
+                XCTAssertFalse(
+                    ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                        with: .longPress(minimumPressDuration: invalidDuration, state: state)
+                    )
+                )
+            }
+        }
+    }
+
+    func testGesturePolicyReturnsFalseWhenSingleTapRecognizerIsNilOrMismatched() {
+        let singleTap = UITapGestureRecognizer()
+        singleTap.numberOfTapsRequired = 1
+
+        let unrelatedTap = UITapGestureRecognizer()
+        unrelatedTap.numberOfTapsRequired = 1
+
+        let doubleTap = UITapGestureRecognizer()
+        doubleTap.numberOfTapsRequired = 2
+
+        let textRecognizer = StubTextInteractionRecognizer(target: nil, action: nil)
+
+        // singleTapRecognizer == nil
         XCTAssertFalse(
             ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
-                with: .longPress(minimumPressDuration: 0.1, state: .began)
+                singleTapRecognizer: nil,
+                gestureRecognizer: singleTap,
+                with: textRecognizer
             )
         )
         XCTAssertFalse(
-            ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
-                with: .longPress(minimumPressDuration: 0.1, state: .changed)
-            )
-        )
-        XCTAssertTrue(
-            ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
-                with: .longPress(minimumPressDuration: 0.1, state: .possible)
+            ReaderSingleTapGesturePolicy.shouldRequireFailureOf(
+                singleTapRecognizer: nil,
+                gestureRecognizer: singleTap,
+                otherGestureRecognizer: doubleTap
             )
         )
         XCTAssertFalse(
+            ReaderSingleTapGesturePolicy.shouldBeRequiredToFailBy(
+                singleTapRecognizer: nil,
+                gestureRecognizer: singleTap,
+                otherGestureRecognizer: doubleTap
+            )
+        )
+
+        // gestureRecognizer !== singleTapRecognizer
+        XCTAssertFalse(
             ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
-                with: .longPress(minimumPressDuration: .nan, state: .possible)
+                singleTapRecognizer: singleTap,
+                gestureRecognizer: unrelatedTap,
+                with: textRecognizer
             )
         )
         XCTAssertFalse(
-            ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
-                with: .longPress(minimumPressDuration: .infinity, state: .possible)
+            ReaderSingleTapGesturePolicy.shouldRequireFailureOf(
+                singleTapRecognizer: singleTap,
+                gestureRecognizer: unrelatedTap,
+                otherGestureRecognizer: doubleTap
+            )
+        )
+        XCTAssertFalse(
+            ReaderSingleTapGesturePolicy.shouldBeRequiredToFailBy(
+                singleTapRecognizer: singleTap,
+                gestureRecognizer: unrelatedTap,
+                otherGestureRecognizer: doubleTap
             )
         )
     }

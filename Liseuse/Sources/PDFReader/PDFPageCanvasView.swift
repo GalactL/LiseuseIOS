@@ -254,6 +254,7 @@ extension PDFPageCanvasView {
         private var singleTapRecognizer: UITapGestureRecognizer?
         private let tapResolver = FastReaderTapResolver()
         private var hadSelectionAtSingleTapTouchDown: Bool = false
+        private var hadLinkAnnotationAtSingleTapTouchDown: Bool = false
 
         private var currentSpreadMode: PDFSpreadMode?
         private var currentTransitionStyle: PageTransitionStyle = .slide
@@ -361,6 +362,7 @@ extension PDFPageCanvasView {
             highlightClearTask = nil
             lastAppliedHighlightID = nil
             hadSelectionAtSingleTapTouchDown = false
+            hadLinkAnnotationAtSingleTapTouchDown = false
             pdfView?.highlightedSelections = nil
             pdfView?.onDefineTerm = nil
             observerBag.removeAll()
@@ -413,6 +415,7 @@ extension PDFPageCanvasView {
                 highlightClearTask = nil
                 lastAppliedHighlightID = nil
                 hadSelectionAtSingleTapTouchDown = false
+                hadLinkAnnotationAtSingleTapTouchDown = false
                 pdfView.highlightedSelections = nil
                 restoreAllOriginalCropBoxes()
                 croppedDocument = document
@@ -703,7 +706,9 @@ extension PDFPageCanvasView {
             }
 
             let hadSelection = hadSelectionAtSingleTapTouchDown
+            let hadLinkAnnotation = hadLinkAnnotationAtSingleTapTouchDown
             hadSelectionAtSingleTapTouchDown = false
+            hadLinkAnnotationAtSingleTapTouchDown = false
             if ReaderSingleTapGesturePolicy.shouldSuppressTapForSelection(
                 hadSelectionAtTouchDown: hadSelection,
                 hasActiveSelectionNow: pdfView.currentSelection != nil,
@@ -716,7 +721,7 @@ extension PDFPageCanvasView {
             }
 
             let location = recognizer.location(in: pdfView)
-            if isInteractiveLinkAnnotation(at: location, in: pdfView) {
+            if hadLinkAnnotation || isInteractiveLinkAnnotation(at: location, in: pdfView) {
                 tapResolver.cancel()
                 state.onUserActivity?()
                 return
@@ -757,17 +762,7 @@ extension PDFPageCanvasView {
             }
         }
 
-        private func isInteractiveLinkAnnotation(
-            at viewPoint: CGPoint,
-            in pdfView: PDFView
-        ) -> Bool {
-            guard let page = pdfView.page(for: viewPoint, nearest: false) else {
-                return false
-            }
-            let pagePoint = pdfView.convert(viewPoint, to: page)
-            guard let annotation = page.annotation(at: pagePoint) else {
-                return false
-            }
+        private func isInteractiveLinkAnnotation(_ annotation: PDFAnnotation) -> Bool {
             let normalizedType = annotation.type?
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 .lowercased()
@@ -779,12 +774,32 @@ extension PDFPageCanvasView {
                 || annotation.destination != nil
         }
 
+        private func isInteractiveLinkAnnotation(
+            at viewPoint: CGPoint,
+            in pdfView: PDFView
+        ) -> Bool {
+            guard let page = pdfView.page(for: viewPoint, nearest: false) else {
+                return false
+            }
+            let pagePoint = pdfView.convert(viewPoint, to: page)
+            if let topAnnotation = page.annotation(at: pagePoint),
+               isInteractiveLinkAnnotation(topAnnotation) {
+                return true
+            }
+            return page.annotations.contains { annotation in
+                annotation.bounds.contains(pagePoint) && isInteractiveLinkAnnotation(annotation)
+            }
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldReceive touch: UITouch
         ) -> Bool {
             if gestureRecognizer === singleTapRecognizer {
                 hadSelectionAtSingleTapTouchDown = (pdfView?.currentSelection != nil)
+                hadLinkAnnotationAtSingleTapTouchDown = pdfView.map {
+                    isInteractiveLinkAnnotation(at: touch.location(in: $0), in: $0)
+                } ?? false
             }
             return true
         }
@@ -894,6 +909,7 @@ extension PDFPageCanvasView {
             highlightClearTask = nil
             lastAppliedHighlightID = nil
             hadSelectionAtSingleTapTouchDown = false
+            hadLinkAnnotationAtSingleTapTouchDown = false
             pdfView?.highlightedSelections = nil
             restoreAllOriginalCropBoxes()
             croppedDocument = nil
