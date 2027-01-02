@@ -35,6 +35,7 @@ struct EPUBReaderView: View {
     @State private var fallbackReadingPrefs: ReadingDisplayPreferencesStore
     @State private var dictionaryLookupRequest: DictionaryLookupRequest? = nil
     @State private var hasEnteredOrientationLock: Bool = false
+    @State private var hasEnteredIdleTimer: Bool = false
     @State private var periodicSyncTask: Task<Void, Never>? = nil
     @State private var remoteJumpToastDismissTask: Task<Void, Never>? = nil
 
@@ -47,6 +48,7 @@ struct EPUBReaderView: View {
     @Environment(EyeProtectionController.self) private var eyeProtection: EyeProtectionController?
     @Environment(ReadingDisplayPreferencesStore.self) private var readingDisplayPrefs: ReadingDisplayPreferencesStore?
     @Environment(ReaderOrientationLockController.self) private var orientationLock: ReaderOrientationLockController?
+    @Environment(ReaderIdleTimerController.self) private var idleTimer: ReaderIdleTimerController?
     @Environment(SyncStore.self) private var syncStore: SyncStore?
 
     init(book: Book, store: LibraryStore) {
@@ -63,6 +65,10 @@ struct EPUBReaderView: View {
 
     private var activeOrientationLock: ReaderOrientationLockController {
         orientationLock ?? ReaderOrientationLockController.shared
+    }
+
+    private var activeIdleTimer: ReaderIdleTimerController {
+        idleTimer ?? ReaderIdleTimerController.shared
     }
 
     private var liveBook: Book {
@@ -157,7 +163,7 @@ struct EPUBReaderView: View {
                             twoColumns: twoColumns,
                             previousPageTrigger: previousPageTrigger,
                             onRequestDictionaryLookup: { term in
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dictionaryLookupRequest = DictionaryLookupRequest(term: term)
                             }
                         )
@@ -203,7 +209,7 @@ struct EPUBReaderView: View {
                                 textColor: glass.textPrimary,
                                 isHUDVisible: readerState.isHUDVisible,
                                 onCycleTap: {
-                                    sessionTracker.registerActivity()
+                                    registerUserActivity()
                                 }
                             )
                         }
@@ -214,29 +220,29 @@ struct EPUBReaderView: View {
                             state: readerState,
                             onClose: closeReader,
                             onOpenTypographySettings: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dismissBookmarkToast()
                                 isTypographySettingsPresented = true
                             },
                             isCurrentPositionBookmarked: isCurrentPositionBookmarked,
                             onToggleBookmark: handleToggleBookmark,
                             onOpenBookmarks: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dismissBookmarkToast()
                                 activeNavigationTab = .bookmarks
                             },
                             onOpenOutline: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dismissBookmarkToast()
                                 activeNavigationTab = .outline
                             },
                             onOpenSearch: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dismissBookmarkToast()
                                 isSearchPresented = true
                             },
                             onOpenBookActions: {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 dismissBookmarkToast()
                                 actionMenuBook = liveBook
                             },
@@ -344,6 +350,7 @@ struct EPUBReaderView: View {
                 readerState.didDeleteCurrentBook = true
                 isDismissing = true
                 exitOrientationLockIfNeeded()
+                exitIdleTimerIfNeeded()
                 endBrightnessDragAdjustment()
                 dismissBookmarkToast()
                 dismissPinchPill()
@@ -384,7 +391,7 @@ struct EPUBReaderView: View {
                         currentEPUBChapterIndex: readerState.currentChapterIndex,
                         onSelectOutline: { destination in
                             if case .epubChapter(let chapterIndex, let fragment) = destination {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 readerState.isHUDVisible = false
                                 readerState.goToOutlineDestination(
                                     chapterIndex: chapterIndex,
@@ -393,7 +400,7 @@ struct EPUBReaderView: View {
                             }
                         },
                         onSelectBookmark: { bookmark in
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             readerState.isHUDVisible = false
                             let targetProgress = bookmark.chapterProgressFraction ?? 0.0
                             readerState.recordJumpReturnPoint(
@@ -408,7 +415,7 @@ struct EPUBReaderView: View {
                             )
                         },
                         onDeleteBookmark: { bookmarkID in
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             store.deleteBookmark(id: bookmarkID)
                         },
                         appliesEyeProtectionOverlay: false
@@ -424,7 +431,7 @@ struct EPUBReaderView: View {
                     BookSearchSheet(
                         theme: readerState.theme,
                         performSearch: { query in
-                            sessionTracker.registerActivity()
+                            registerUserActivity()
                             guard let session = readerState.session, !session.isClosed else {
                                 return []
                             }
@@ -442,7 +449,7 @@ struct EPUBReaderView: View {
                         },
                         onSelectResult: { result in
                             if case .epub(let chapterIndex, let occurrenceIndex, let matchedQuery) = result.target {
-                                sessionTracker.registerActivity()
+                                registerUserActivity()
                                 readerState.jumpToSearchResult(
                                     chapterIndex: chapterIndex,
                                     occurrenceIndexInChapter: occurrenceIndex,
@@ -484,6 +491,9 @@ struct EPUBReaderView: View {
             } else if isHUDScrubbing {
                 isHUDScrubbing = false
             }
+            if !isDismissing {
+                activeIdleTimer.registerActivity()
+            }
         }
         .onChange(of: store.pendingRemoteJumpReverts[readerState.bookID]) { _, newRevert in
             guard !isDismissing else {
@@ -507,12 +517,15 @@ struct EPUBReaderView: View {
         .onAppear {
             isDismissing = false
             enterOrientationLockIfNeeded()
+            enterIdleTimerIfNeeded()
             if let screen = activeScreen() {
                 readerState.brightness = Double(screen.brightness)
             }
             let tracker = sessionTracker
-            readerState.onUserActivity = { [weak tracker] in
+            let controller = activeIdleTimer
+            readerState.onUserActivity = { [weak tracker, weak controller] in
                 tracker?.registerActivity()
+                controller?.registerActivity()
             }
             readerState.openAsync()
             sessionTracker.start()
@@ -529,6 +542,7 @@ struct EPUBReaderView: View {
             remoteJumpToastDismissTask?.cancel()
             remoteJumpToastDismissTask = nil
             exitOrientationLockIfNeeded()
+            exitIdleTimerIfNeeded()
             endBrightnessDragAdjustment()
             dismissBookmarkToast()
             dismissPinchPill()
@@ -552,6 +566,7 @@ struct EPUBReaderView: View {
             case .inactive:
                 endBrightnessDragAdjustment()
                 dismissPinchPill()
+                activeIdleTimer.handleScenePhaseInactiveOrBackground()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                     readerState.persistReadingState()
@@ -560,6 +575,7 @@ struct EPUBReaderView: View {
                 endBrightnessDragAdjustment()
                 dismissPinchPill()
                 dismissDoubleTapHint()
+                activeIdleTimer.handleScenePhaseInactiveOrBackground()
                 if !readerState.didDeleteCurrentBook {
                     sessionTracker.handleScenePhaseInactiveOrBackground()
                 }
@@ -570,6 +586,7 @@ struct EPUBReaderView: View {
                 if !isDismissing && !readerState.didDeleteCurrentBook {
                     readerState.handleScenePhaseActiveAsync()
                     sessionTracker.handleScenePhaseActive()
+                    activeIdleTimer.handleScenePhaseActive()
                 }
             @unknown default:
                 break
@@ -660,6 +677,7 @@ struct EPUBReaderView: View {
             return
         }
 
+        activeIdleTimer.registerActivity()
         let startBrightness = brightnessGestureStart ?? readerState.brightness
         let trackHeight = max(containerHeight * 0.65, 220)
         let updated = PDFBrightnessGesture.updatedBrightness(
@@ -677,6 +695,7 @@ struct EPUBReaderView: View {
 
     private func handleBrightnessDragEnded(value: DragGesture.Value) {
         if readerState.isAdjustingBrightness {
+            activeIdleTimer.registerActivity()
             endBrightnessDragAdjustment()
             return
         }
@@ -701,7 +720,7 @@ struct EPUBReaderView: View {
     private func jumpBackPill(_ returnPoint: ReaderJumpReturnPoint) -> some View {
         HStack(spacing: 4) {
             Button {
-                sessionTracker.registerActivity()
+                registerUserActivity()
                 readerState.returnToPreviousJumpPosition()
             } label: {
                 HStack(spacing: 7) {
@@ -730,7 +749,7 @@ struct EPUBReaderView: View {
                 .accessibilityHidden(true)
 
             Button {
-                sessionTracker.registerActivity()
+                registerUserActivity()
                 readerState.dismissJumpReturnPoint()
             } label: {
                 Image(systemName: "xmark")
@@ -884,7 +903,7 @@ struct EPUBReaderView: View {
     // MARK: - Bookmark Feedback & Helpers
 
     private func handleToggleBookmark() {
-        sessionTracker.registerActivity()
+        registerUserActivity()
         let excerpt: String?
         if let cachedText = epubSearchTextCache[readerState.currentChapterIndex] {
             excerpt = BookSearchEngine.makeEPUBExcerpt(
@@ -943,7 +962,7 @@ struct EPUBReaderView: View {
 
             if bookmarkFeedbackShowsViewAction {
                 Button {
-                    sessionTracker.registerActivity()
+                    registerUserActivity()
                     dismissBookmarkToast()
                     activeNavigationTab = .bookmarks
                 } label: {
@@ -1000,6 +1019,27 @@ struct EPUBReaderView: View {
         activeOrientationLock.exitReader()
     }
 
+    private func enterIdleTimerIfNeeded() {
+        guard !hasEnteredIdleTimer else {
+            return
+        }
+        hasEnteredIdleTimer = true
+        activeIdleTimer.enterReader(isSceneActive: scenePhase == .active)
+    }
+
+    private func exitIdleTimerIfNeeded() {
+        guard hasEnteredIdleTimer else {
+            return
+        }
+        hasEnteredIdleTimer = false
+        activeIdleTimer.exitReader()
+    }
+
+    private func registerUserActivity() {
+        sessionTracker.registerActivity()
+        activeIdleTimer.registerActivity()
+    }
+
     private func closeReader() {
         isDismissing = true
         periodicSyncTask?.cancel()
@@ -1007,6 +1047,7 @@ struct EPUBReaderView: View {
         remoteJumpToastDismissTask?.cancel()
         remoteJumpToastDismissTask = nil
         exitOrientationLockIfNeeded()
+        exitIdleTimerIfNeeded()
         endBrightnessDragAdjustment()
         dismissBookmarkToast()
         dismissPinchPill()
@@ -1061,7 +1102,7 @@ struct EPUBReaderView: View {
     private func revertSyncRemoteJump() {
         remoteJumpToastDismissTask?.cancel()
         remoteJumpToastDismissTask = nil
-        sessionTracker.registerActivity()
+        registerUserActivity()
         if let updatedBook = syncStore?.revertRemoteJump(for: readerState.bookID) {
             readerState.goToChapter(
                 updatedBook.currentChapterIndex,
@@ -1085,7 +1126,7 @@ struct EPUBReaderView: View {
     }
 
     private func resolveSyncConflict(chooseRemote: Bool) {
-        sessionTracker.registerActivity()
+        registerUserActivity()
         if let updatedBook = syncStore?.resolveConflict(for: readerState.bookID, chooseRemote: chooseRemote) {
             readerState.goToChapter(
                 updatedBook.currentChapterIndex,

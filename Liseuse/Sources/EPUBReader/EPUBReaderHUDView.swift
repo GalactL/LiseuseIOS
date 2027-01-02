@@ -36,6 +36,7 @@ struct EPUBReaderHUDView: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppAppearanceStore.self) private var appearanceStore: AppAppearanceStore?
+    @Environment(ReaderIdleTimerController.self) private var idleTimer: ReaderIdleTimerController?
 
     init(
         state: EPUBReaderState,
@@ -340,6 +341,7 @@ struct EPUBReaderHUDView: View {
                     if scrubSnapshot != nextSnapshot {
                         scrubSnapshot = nextSnapshot
                     }
+                    (idleTimer ?? ReaderIdleTimerController.shared).registerActivity()
                 },
                 onScrubEnded: { finalProgress, _ in
                     let wasScrubbing = isScrubbing || scrubSnapshot != nil || activeScrubTooltipTitle != nil
