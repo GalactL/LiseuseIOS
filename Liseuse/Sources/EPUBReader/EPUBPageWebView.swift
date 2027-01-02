@@ -381,6 +381,8 @@ extension EPUBPageWebView {
         private var loadGeneration: UInt64 = 0
         private var hasActiveDOMSelection: Bool = false
         private var lastSelectionClearedAt: Date? = nil
+        private var hadSelectionAtSingleTapTouchDown: Bool = false
+        private var hadRecentlyClearedSelectionAtTouchDown: Bool = false
 
         init(
             state: EPUBReaderState,
@@ -513,6 +515,8 @@ extension EPUBPageWebView {
             isChapterLoaded = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            hadSelectionAtSingleTapTouchDown = false
+            hadRecentlyClearedSelectionAtTouchDown = false
             webView = nil
             containerView = nil
         }
@@ -555,6 +559,8 @@ extension EPUBPageWebView {
                 isChapterLoaded = false
                 hasActiveDOMSelection = false
                 lastSelectionClearedAt = nil
+                hadSelectionAtSingleTapTouchDown = false
+                hadRecentlyClearedSelectionAtTouchDown = false
                 (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
                 return
             }
@@ -735,6 +741,8 @@ extension EPUBPageWebView {
             needsInitialPaginationAfterLayout = false
             hasActiveDOMSelection = false
             lastSelectionClearedAt = nil
+            hadSelectionAtSingleTapTouchDown = false
+            hadRecentlyClearedSelectionAtTouchDown = false
             chapterHasLinks = true
             cachedLinkRects.removeAll(keepingCapacity: true)
             linkRectsOverflow = false
@@ -983,7 +991,7 @@ extension EPUBPageWebView {
                 && ReaderDictionaryPolicy.isLookupCandidate(text)
 
             if active {
-                cancelPendingTaps()
+                tapResolver.cancel()
                 hasActiveDOMSelection = true
                 lastSelectionClearedAt = nil
             } else {
@@ -994,21 +1002,31 @@ extension EPUBPageWebView {
             }
         }
 
-        private func shouldSuppressPageTurnForSelection() -> Bool {
-            if hasActiveDOMSelection {
-                return true
+        private func isWithinSelectionDismissSuppressionWindow(now: Date = Date()) -> Bool {
+            guard let clearedAt = lastSelectionClearedAt else {
+                return false
             }
-            if let clearedAt = lastSelectionClearedAt,
-               Date().timeIntervalSince(clearedAt) <= Self.selectionDismissSuppressionWindow {
-                return true
-            }
-            return false
+            return now.timeIntervalSince(clearedAt) <= Self.selectionDismissSuppressionWindow
         }
 
-        private func clearDOMSelection() async {
+        private func shouldSuppressPageTurnForSelection() -> Bool {
+            ReaderSingleTapGesturePolicy.shouldSuppressTapForSelection(
+                hadSelectionAtTouchDown: hasActiveDOMSelection,
+                hasActiveSelectionNow: hasActiveDOMSelection,
+                recentlyClearedSelection: isWithinSelectionDismissSuppressionWindow()
+            )
+        }
+
+        private func clearDOMSelection(recordDismissSuppression: Bool = true) async {
             guard let webView else {
                 return
             }
+            let wasActive = hasActiveDOMSelection
+            hasActiveDOMSelection = false
+            if recordDismissSuppression && wasActive {
+                lastSelectionClearedAt = Date()
+            }
+            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
             let clearSelectionScript = """
             (function() {
               var sel = window.getSelection ? window.getSelection() : null;
@@ -1023,11 +1041,6 @@ extension EPUBPageWebView {
                 in: nil,
                 contentWorld: .defaultClient
             )
-            if hasActiveDOMSelection {
-                lastSelectionClearedAt = Date()
-            }
-            hasActiveDOMSelection = false
-            (webView as? EPUBDictionaryWebView)?.canDefineCurrentSelection = false
         }
 
         // MARK: - Pagination & Live Reflow (.defaultClient)
@@ -1878,8 +1891,7 @@ extension EPUBPageWebView {
                 let isLink = dict?["isLink"] as? Bool ?? false
                 let hasSelection = dict?["hasSelection"] as? Bool ?? false
 
-                if (isLink || hasSelection),
-                   self.latestTapToken == tapToken {
+                if isLink, self.latestTapToken == tapToken {
                     self.tapResolver.cancel()
                 }
 
@@ -1907,9 +1919,18 @@ extension EPUBPageWebView {
             return false
         }
 
-        private func executeResolvedTapAction(_ action: ReaderTapAction) {
-            guard !state.isPinchingFontSize, !shouldSuppressPageTurnForSelection() else {
+        private func executeResolvedTapAction(
+            _ action: ReaderTapAction,
+            shouldClearTransientSelection: Bool
+        ) {
+            guard !state.isPinchingFontSize else {
                 return
+            }
+
+            if shouldClearTransientSelection && hasActiveDOMSelection {
+                Task { @MainActor [weak self] in
+                    await self?.clearDOMSelection(recordDismissSuppression: false)
+                }
             }
 
             switch action {
@@ -1942,8 +1963,22 @@ extension EPUBPageWebView {
                 return
             }
 
-            if shouldSuppressPageTurnForSelection() {
+            let hadSelection = hadSelectionAtSingleTapTouchDown
+            let recentlyClearedBeforeTouchDown = hadRecentlyClearedSelectionAtTouchDown
+            hadSelectionAtSingleTapTouchDown = false
+            hadRecentlyClearedSelectionAtTouchDown = false
+
+            if ReaderSingleTapGesturePolicy.shouldSuppressTapForSelection(
+                hadSelectionAtTouchDown: hadSelection,
+                hasActiveSelectionNow: hasActiveDOMSelection,
+                recentlyClearedSelection: recentlyClearedBeforeTouchDown
+            ) {
                 cancelPendingTaps()
+                if hasActiveDOMSelection {
+                    Task { @MainActor [weak self] in
+                        await self?.clearDOMSelection(recordDismissSuppression: true)
+                    }
+                }
                 return
             }
 
@@ -1957,7 +1992,10 @@ extension EPUBPageWebView {
                     containerWidth: containerWidth,
                     isZoomed: false
                 ) { [weak self] action in
-                    self?.executeResolvedTapAction(action)
+                    self?.executeResolvedTapAction(
+                        action,
+                        shouldClearTransientSelection: true
+                    )
                 }
                 return
             }
@@ -2001,11 +2039,18 @@ extension EPUBPageWebView {
                           self.loadGeneration == capturedGeneration,
                           self.interactionGeneration == capturedInteractionGeneration,
                           !self.state.isPinchingFontSize,
-                          !result.isLink,
-                          !result.hasSelection else {
+                          !result.isLink else {
                         return
                     }
-                    self.executeResolvedTapAction(action)
+                    if result.hasSelection {
+                        Task { @MainActor [weak self] in
+                            await self?.clearDOMSelection(recordDismissSuppression: false)
+                        }
+                    }
+                    self.executeResolvedTapAction(
+                        action,
+                        shouldClearTransientSelection: !result.hasSelection
+                    )
                 }
             }
         }
@@ -2219,6 +2264,17 @@ extension EPUBPageWebView {
             turnToPreviousPage()
         }
 
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldReceive touch: UITouch
+        ) -> Bool {
+            if gestureRecognizer === singleTapRecognizer {
+                hadSelectionAtSingleTapTouchDown = hasActiveDOMSelection
+                hadRecentlyClearedSelectionAtTouchDown = isWithinSelectionDismissSuppressionWindow()
+            }
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
                 if state.isPinchingFontSize || shouldSuppressPageTurnForSelection() {
@@ -2243,17 +2299,16 @@ extension EPUBPageWebView {
             }
 
             if gestureRecognizer === singleTapRecognizer {
-                if otherGestureRecognizer === swipeLeftRecognizer
-                    || otherGestureRecognizer === swipeRightRecognizer
-                    || otherGestureRecognizer is UILongPressGestureRecognizer
-                    || otherGestureRecognizer is UIPanGestureRecognizer {
-                    return false
-                }
-                if let otherTap = otherGestureRecognizer as? UITapGestureRecognizer,
-                   otherTap.numberOfTapsRequired >= 2 {
-                    return false
-                }
-                return true
+                return ReaderSingleTapGesturePolicy.shouldRecognizeSimultaneously(
+                    singleTapRecognizer: singleTapRecognizer,
+                    gestureRecognizer: gestureRecognizer,
+                    with: otherGestureRecognizer,
+                    explicitlyBlockedRecognizers: [
+                        swipeLeftRecognizer,
+                        swipeRightRecognizer,
+                        pinchRecognizer
+                    ]
+                )
             }
 
             if gestureRecognizer === swipeLeftRecognizer || gestureRecognizer === swipeRightRecognizer {
@@ -2269,15 +2324,24 @@ extension EPUBPageWebView {
 
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            ReaderSingleTapGesturePolicy.shouldRequireFailureOf(
+                singleTapRecognizer: singleTapRecognizer,
+                gestureRecognizer: gestureRecognizer,
+                otherGestureRecognizer: otherGestureRecognizer
+            )
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            if gestureRecognizer === singleTapRecognizer,
-               let otherTap = otherGestureRecognizer as? UITapGestureRecognizer,
-               otherTap !== singleTapRecognizer,
-               otherTap.numberOfTapsRequired >= 2 {
-                return true
-            }
-            return false
+            ReaderSingleTapGesturePolicy.shouldBeRequiredToFailBy(
+                singleTapRecognizer: singleTapRecognizer,
+                gestureRecognizer: gestureRecognizer,
+                otherGestureRecognizer: otherGestureRecognizer
+            )
         }
 
         // MARK: - Appearance & Helpers
